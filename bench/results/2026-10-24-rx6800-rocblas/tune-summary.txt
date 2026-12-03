@@ -1,0 +1,261 @@
+meta device_arch=gfx1030 rocblas_version=5.2.0.dabb6df2b98-dirty shapes=112 min_gain=1.050
+case T=256 N=10240 K=2560 ldy=10240 default_ms=2.8253 default_padding_writes=0
+  solution=-1086328245 ms=0.5752 gain=4.91 relative_l2=1.97e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=0.5749 gain=4.91 relative_l2=1.97e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=0.5745 gain=4.92 relative_l2=1.97e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328475 ms=0.5943 gain=4.75 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=0.6070 gain=4.65 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328259 ms=0.5939 gain=4.76 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=0.5935 gain=4.76 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328275 ms=0.5957 gain=4.74 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+best T=256 N=10240 K=2560 ldy=10240 solution=-1086328261 ms=0.5745 default_ms=2.8253 gain=4.92
+case T=512 N=10240 K=2560 ldy=10240 default_ms=6.1386 default_padding_writes=0
+  solution=-1086328466 ms=1.0744 gain=5.71 relative_l2=1.85e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=1.0687 gain=5.74 relative_l2=1.85e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328245 ms=1.0989 gain=5.59 relative_l2=1.87e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=1.1004 gain=5.58 relative_l2=1.87e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=1.1081 gain=5.54 relative_l2=1.87e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328244 ms=1.2071 gain=5.09 relative_l2=1.85e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328276 ms=1.2185 gain=5.04 relative_l2=1.85e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328296 ms=1.2466 gain=4.92 relative_l2=1.85e-05 max_abs=0.0312 padding_writes=0 ok
+best T=512 N=10240 K=2560 ldy=10240 solution=-1086328243 ms=1.0687 default_ms=6.1386 gain=5.74
+case T=768 N=10240 K=2560 ldy=10240 default_ms=8.2137 default_padding_writes=0
+  solution=-1086328245 ms=1.8613 gain=4.41 relative_l2=1.91e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=1.8829 gain=4.36 relative_l2=1.91e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=1.7315 gain=4.74 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=1.5662 gain=5.24 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328271 ms=1.6793 gain=4.89 relative_l2=1.99e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=1.6703 gain=4.92 relative_l2=1.91e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328238 ms=1.6462 gain=4.99 relative_l2=1.99e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328254 ms=1.6163 gain=5.08 relative_l2=1.99e-05 max_abs=0.0312 padding_writes=0 ok
+best T=768 N=10240 K=2560 ldy=10240 solution=-1086328466 ms=1.5662 default_ms=8.2137 gain=5.24
+case T=1024 N=10240 K=2560 ldy=10240 default_ms=11.2066 default_padding_writes=0
+  solution=-1086328466 ms=2.1327 gain=5.25 relative_l2=1.96e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=2.0966 gain=5.35 relative_l2=1.96e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=2.1448 gain=5.23 relative_l2=2.04e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=2.2273 gain=5.03 relative_l2=1.96e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=2.2581 gain=4.96 relative_l2=2.04e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=2.2637 gain=4.95 relative_l2=2.04e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328261 ms=2.1998 gain=5.09 relative_l2=1.96e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328296 ms=2.3832 gain=4.70 relative_l2=1.96e-05 max_abs=0.0625 padding_writes=0 ok
+best T=1024 N=10240 K=2560 ldy=10240 solution=-1086328243 ms=2.0966 default_ms=11.2066 gain=5.35
+case T=1536 N=10240 K=2560 ldy=10240 default_ms=2.9589 default_padding_writes=0
+  solution=-1086328245 ms=2.9647 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328238 ms=3.0944 gain=0.96 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=3.1570 gain=0.94 relative_l2=1.51e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=3.1675 gain=0.93 relative_l2=1.51e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=3.2329 gain=0.92 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=3.2012 gain=0.92 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=3.2744 gain=0.90 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328465 ms=3.6003 gain=0.82 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=1536 N=10240 K=2560 ldy=10240 (237 solutions; best 2.9647 ms vs default 2.9589)
+case T=2048 N=10240 K=2560 ldy=10240 default_ms=4.0224 default_padding_writes=0
+  solution=-1086328238 ms=4.0747 gain=0.99 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=4.1376 gain=0.97 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=4.1621 gain=0.97 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328243 ms=4.1290 gain=0.97 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=4.2601 gain=0.94 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=3.9583 gain=1.02 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=4.2364 gain=0.95 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=4.5989 gain=0.87 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=2048 N=10240 K=2560 ldy=10240 (237 solutions; best 3.9583 ms vs default 4.0224)
+case T=4096 N=10240 K=2560 ldy=10240 default_ms=7.7949 default_padding_writes=0
+  solution=-1086328238 ms=7.9373 gain=0.98 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=8.7073 gain=0.90 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328269 ms=9.1914 gain=0.85 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=7.9623 gain=0.98 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=8.1631 gain=0.95 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328252 ms=8.7814 gain=0.89 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328493 ms=8.8571 gain=0.88 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328275 ms=9.4025 gain=0.83 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=4096 N=10240 K=2560 ldy=10240 (237 solutions; best 7.9373 ms vs default 7.7949)
+case T=8192 N=10240 K=2560 ldy=10240 default_ms=16.3882 default_padding_writes=0
+  solution=-1086328236 ms=17.6403 gain=0.93 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=16.4102 gain=1.00 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=15.7337 gain=1.04 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=16.5026 gain=0.99 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=17.5534 gain=0.93 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=16.7560 gain=0.98 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328237 ms=19.2906 gain=0.85 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=17.1541 gain=0.96 relative_l2=0 max_abs=0 padding_writes=0 ok
+keep_default T=8192 N=10240 K=2560 ldy=10240 (237 solutions; best 15.7337 ms vs default 16.3882)
+case T=256 N=12288 K=2560 ldy=12288 default_ms=3.7910 default_padding_writes=0
+  solution=-1086328475 ms=0.6903 gain=5.49 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=0.6879 gain=5.51 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328259 ms=0.6878 gain=5.51 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328275 ms=0.6886 gain=5.51 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=0.6910 gain=5.49 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=0.7393 gain=5.13 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=0.7394 gain=5.13 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328245 ms=0.7389 gain=5.13 relative_l2=1.93e-05 max_abs=0.0312 padding_writes=0 ok
+best T=256 N=12288 K=2560 ldy=12288 solution=-1086328259 ms=0.6878 default_ms=3.7910 gain=5.51
+case T=512 N=12288 K=2560 ldy=12288 default_ms=1.4583 default_padding_writes=0
+  solution=-1086328466 ms=1.2648 gain=1.15 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=1.2752 gain=1.14 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328261 ms=1.2789 gain=1.14 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=1.2812 gain=1.14 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=1.2842 gain=1.14 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=1.3833 gain=1.05 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328322 ms=1.4300 gain=1.02 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328308 ms=1.4259 gain=1.02 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+best T=512 N=12288 K=2560 ldy=12288 solution=-1086328466 ms=1.2648 default_ms=1.4583 gain=1.15
+case T=768 N=12288 K=2560 ldy=12288 default_ms=1.9661 default_padding_writes=0
+  solution=-1086328245 ms=1.8514 gain=1.06 relative_l2=2.05e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=1.9475 gain=1.01 relative_l2=2.05e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=1.9084 gain=1.03 relative_l2=2.05e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=1.9124 gain=1.03 relative_l2=2.05e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=2.0227 gain=0.97 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328261 ms=1.9341 gain=1.02 relative_l2=2.05e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=1.9619 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=1.9607 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+best T=768 N=12288 K=2560 ldy=12288 solution=-1086328245 ms=1.8514 default_ms=1.9661 gain=1.06
+case T=1024 N=12288 K=2560 ldy=12288 default_ms=2.6691 default_padding_writes=0
+  solution=-1086328245 ms=2.3749 gain=1.12 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=2.5029 gain=1.07 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=2.5065 gain=1.06 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=2.5161 gain=1.06 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328261 ms=2.5763 gain=1.04 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=2.6722 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=2.4726 gain=1.08 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=2.6479 gain=1.01 relative_l2=0 max_abs=0 padding_writes=0 ok
+best T=1024 N=12288 K=2560 ldy=12288 solution=-1086328245 ms=2.3749 default_ms=2.6691 gain=1.12
+case T=1536 N=12288 K=2560 ldy=12288 default_ms=3.8779 default_padding_writes=0
+  solution=-1086328245 ms=3.6256 gain=1.07 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328238 ms=3.7304 gain=1.04 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328466 ms=3.7282 gain=1.04 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=3.7397 gain=1.04 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=3.7509 gain=1.03 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328254 ms=3.9199 gain=0.99 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=3.8389 gain=1.01 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=4.1975 gain=0.92 relative_l2=0 max_abs=0 padding_writes=0 ok
+best T=1536 N=12288 K=2560 ldy=12288 solution=-1086328245 ms=3.6256 default_ms=3.8779 gain=1.07
+case T=2048 N=12288 K=2560 ldy=12288 default_ms=5.1071 default_padding_writes=0
+  solution=-1086328238 ms=4.8548 gain=1.05 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328243 ms=4.9503 gain=1.03 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=4.9478 gain=1.03 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=4.6921 gain=1.09 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=5.4195 gain=0.94 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328465 ms=5.3081 gain=0.96 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=5.0147 gain=1.02 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328269 ms=5.6240 gain=0.91 relative_l2=0 max_abs=0 padding_writes=0 ok
+best T=2048 N=12288 K=2560 ldy=12288 solution=-1086328245 ms=4.6921 default_ms=5.1071 gain=1.09
+case T=4096 N=12288 K=2560 ldy=12288 default_ms=9.8976 default_padding_writes=0
+  solution=-1086328238 ms=9.5723 gain=1.03 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328236 ms=10.3753 gain=0.95 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328245 ms=9.4835 gain=1.04 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328269 ms=10.5655 gain=0.94 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328254 ms=9.9303 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328296 ms=11.1255 gain=0.89 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=10.1540 gain=0.97 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328252 ms=10.5395 gain=0.94 relative_l2=0 max_abs=0 padding_writes=0 ok
+keep_default T=4096 N=12288 K=2560 ldy=12288 (237 solutions; best 9.4835 ms vs default 9.8976)
+case T=8192 N=12288 K=2560 ldy=12288 default_ms=20.2823 default_padding_writes=0
+  solution=-1086328271 ms=21.1304 gain=0.96 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328252 ms=21.9705 gain=0.92 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328269 ms=22.0263 gain=0.92 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328238 ms=20.1176 gain=1.01 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328245 ms=20.0015 gain=1.01 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=22.2240 gain=0.91 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328254 ms=20.5484 gain=0.99 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328261 ms=20.6342 gain=0.98 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=8192 N=12288 K=2560 ldy=12288 (237 solutions; best 20.0015 ms vs default 20.2823)
+case T=256 N=6144 K=2560 ldy=6144 default_ms=1.4621 default_padding_writes=0
+  solution=-1086328277 ms=0.3898 gain=3.75 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328261 ms=0.3891 gain=3.76 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=0.3898 gain=3.75 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328280 ms=0.4033 gain=3.62 relative_l2=2.01e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=0.4068 gain=3.59 relative_l2=1.96e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=0.4064 gain=3.60 relative_l2=1.96e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328275 ms=0.4102 gain=3.56 relative_l2=1.96e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328238 ms=0.4185 gain=3.49 relative_l2=2.01e-05 max_abs=0.0312 padding_writes=0 ok
+best T=256 N=6144 K=2560 ldy=6144 solution=-1086328261 ms=0.3891 default_ms=1.4621 gain=3.76
+case T=512 N=6144 K=2560 ldy=6144 default_ms=2.7369 default_padding_writes=0
+  solution=-1086328466 ms=0.6971 gain=3.93 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=0.6974 gain=3.92 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328259 ms=0.7255 gain=3.77 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328275 ms=0.7366 gain=3.72 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328475 ms=0.7391 gain=3.70 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328245 ms=0.7483 gain=3.66 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=0.7491 gain=3.65 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328277 ms=0.7503 gain=3.65 relative_l2=1.98e-05 max_abs=0.0312 padding_writes=0 ok
+best T=512 N=6144 K=2560 ldy=6144 solution=-1086328466 ms=0.6971 default_ms=2.7369 gain=3.93
+case T=768 N=6144 K=2560 ldy=6144 default_ms=0.9443 default_padding_writes=0
+  solution=-1086328245 ms=0.9445 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=0.9800 gain=0.96 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328243 ms=0.9896 gain=0.95 relative_l2=1.48e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=0.9861 gain=0.96 relative_l2=1.48e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328261 ms=0.9807 gain=0.96 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328259 ms=1.0351 gain=0.91 relative_l2=1.48e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328475 ms=1.0453 gain=0.90 relative_l2=1.48e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328254 ms=1.1246 gain=0.84 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=768 N=6144 K=2560 ldy=6144 (237 solutions; best 0.9445 ms vs default 0.9443)
+case T=1024 N=6144 K=2560 ldy=6144 default_ms=1.3028 default_padding_writes=0
+  solution=-1086328243 ms=1.2917 gain=1.01 relative_l2=1.49e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328466 ms=1.2905 gain=1.01 relative_l2=1.49e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328245 ms=1.3021 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328261 ms=1.3151 gain=0.99 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=1.3277 gain=0.98 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328238 ms=1.4195 gain=0.92 relative_l2=2.03e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328296 ms=1.4356 gain=0.91 relative_l2=1.49e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328244 ms=1.4413 gain=0.90 relative_l2=1.49e-05 max_abs=0.0312 padding_writes=0 ok
+keep_default T=1024 N=6144 K=2560 ldy=6144 (237 solutions; best 1.2905 ms vs default 1.3028)
+case T=1536 N=6144 K=2560 ldy=6144 default_ms=1.8689 default_padding_writes=0
+  solution=-1086328245 ms=1.8424 gain=1.01 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328261 ms=1.8827 gain=0.99 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328466 ms=1.9220 gain=0.97 relative_l2=1.5e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328243 ms=1.9237 gain=0.97 relative_l2=1.5e-05 max_abs=0.0312 padding_writes=0 ok
+  solution=-1086328238 ms=1.9538 gain=0.96 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=2.0590 gain=0.91 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=2.0733 gain=0.90 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=2.1373 gain=0.87 relative_l2=2.01e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=1536 N=6144 K=2560 ldy=6144 (237 solutions; best 1.8424 ms vs default 1.8689)
+case T=2048 N=6144 K=2560 ldy=6144 default_ms=2.9352 default_padding_writes=0
+  solution=-1086328245 ms=2.4072 gain=1.22 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=2.5365 gain=1.16 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328243 ms=2.5299 gain=1.16 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328238 ms=2.5550 gain=1.15 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=2.6442 gain=1.11 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=2.6971 gain=1.09 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=2.6867 gain=1.09 relative_l2=2e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328261 ms=2.6756 gain=1.10 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+best T=2048 N=6144 K=2560 ldy=6144 solution=-1086328245 ms=2.4072 default_ms=2.9352 gain=1.22
+case T=4096 N=6144 K=2560 ldy=6144 default_ms=4.7812 default_padding_writes=0
+  solution=-1086328238 ms=4.8861 gain=0.98 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=4.9882 gain=0.96 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=4.7720 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328277 ms=4.9453 gain=0.97 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328271 ms=5.0245 gain=0.95 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=4.9943 gain=0.96 relative_l2=1.52e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=5.5042 gain=0.87 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328254 ms=5.0359 gain=0.95 relative_l2=2.03e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=4096 N=6144 K=2560 ldy=6144 (237 solutions; best 4.7720 ms vs default 4.7812)
+case T=8192 N=6144 K=2560 ldy=6144 default_ms=9.3826 default_padding_writes=0
+  solution=-1086328238 ms=9.4808 gain=0.99 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328236 ms=10.4340 gain=0.90 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=9.3779 gain=1.00 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328275 ms=11.0724 gain=0.85 relative_l2=1.51e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=9.9309 gain=0.94 relative_l2=0 max_abs=0 padding_writes=0 ok
+  solution=-1086328254 ms=9.8292 gain=0.95 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328269 ms=10.5647 gain=0.89 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328271 ms=9.9566 gain=0.94 relative_l2=2.02e-05 max_abs=0.0625 padding_writes=0 ok
+keep_default T=8192 N=6144 K=2560 ldy=6144 (237 solutions; best 9.3779 ms vs default 9.3826)
+case T=256 N=2560 K=6144 ldy=2560 default_ms=2.1419 default_padding_writes=0
+  solution=-1086328281 ms=0.4882 gain=4.39 relative_l2=1.78e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328282 ms=0.4877 gain=4.39 relative_l2=1.78e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328283 ms=0.4877 gain=4.39 relative_l2=1.78e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328242 ms=0.5235 gain=4.09 relative_l2=2.44e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328258 ms=0.5337 gain=4.01 relative_l2=2.44e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328245 ms=0.5156 gain=4.15 relative_l2=2.45e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328277 ms=0.5188 gain=4.13 relative_l2=2.45e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328261 ms=0.5198 gain=4.12 relative_l2=2.45e-05 max_abs=0.0625 padding_writes=0 ok
+best T=256 N=2560 K=6144 ldy=2560 solution=-1086328282 ms=0.4877 default_ms=2.1419 gain=4.39
+case T=512 N=2560 K=6144 ldy=2560 default_ms=1.3512 default_padding_writes=0
+  solution=-1086328259 ms=0.7731 gain=1.75 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328243 ms=0.7630 gain=1.77 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328475 ms=0.7748 gain=1.74 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328466 ms=0.7704 gain=1.75 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328275 ms=0.7728 gain=1.75 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328244 ms=0.8218 gain=1.64 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328260 ms=0.8125 gain=1.66 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+  solution=-1086328322 ms=0.8146 gain=1.66 relative_l2=2.33e-05 max_abs=0.0625 padding_writes=0 ok
+best T=512 N=2560 K=6144 ldy=2560 solution=-1086328243 ms=0

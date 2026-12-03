@@ -1,0 +1,27 @@
+{
+ "exe": "./build-x3d/src/inkling2/strata-inkling",
+ "arch": "inkling2_loop",
+ "cwd": ".",
+ "backend": "hip",
+ "args": [
+  "--native",
+  "./models/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
+  "--max-context",
+  "65536",
+  "--vram-reserve-mib",
+  "2048"
+ ],
+ "drafting": "auto",
+ "parallel": 1,
+ "tokenizer": "tokenizer-inkling2",
+ "log": "logs/strata-inkling-2-mini-upstream-serve.log",
+ "model_name": "inkling-2-mini",
+ "reasoning_effort": 0.2,
+ "think_end": "<|content_text|>",
+ "sampling": {
+  "temperature": 1.0,
+  "top_p": 1.0,
+  "min_p": 0.0,
+  "presence_penalty": 0.0
+ }
+}

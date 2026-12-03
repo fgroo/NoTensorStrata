@@ -1,0 +1,15 @@
+{
+  "class": "amd-gfx1030-cu60-16g",
+  "gfx": "gfx1030",
+  "cu": 60,
+  "vram_bytes_min": 16000000000,
+  "roofline": {
+    "decode_tps_max": 200,
+    "prefill_tps_max": 600,
+    "kv_bytes_per_token": 45056,
+    "dma_bytes_per_prefill_token": 4096
+  },
+  "tol": { "decode": 0.25, "prefill": 0.35, "ttft": 2.0 },
+  "bands_source": "submission",
+  "notes": "P-v1 operator-reviewed constants for the reference box (RX 6800 16 GB, gfx1030, 60 CU per rocminfo). Rooflines are anti-fabrication ceilings, not expectations: measured production medians are decode ~70-75 tok/s, prefill ~220-235 tok/s (69-76 / 225-352 documented). kv_bytes_per_token from the shipped 6144 MiB conversation cache at 140K context. Bands anchor to the submission's medians (bands_source=submission) and re-anchor only by counted confirmations, per protocol §5."
+}

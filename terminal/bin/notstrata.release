@@ -1,0 +1,561 @@
+#!/usr/bin/env bash
+# RELEASE LAUNCHER (preserved by the re-cut): the release's own launcher - models-root selection (select / doctor / --models) and config
+# derivation, written for the pre-0.2.16 layout. The promoted tree's layout-aware launcher is terminal/bin/notstrata (the
+# family switch, the glibc posture, the new layout); which one the release ships is the release owner's call.
+# notstrata — one-command launch of the measured UD 3.1 posture.
+#
+# The defaults encode the reference box (RX 6800 16 GB, gfx1030, 64 GB
+# RAM). On other hardware, AGENTS.md's metrics-alignment rule applies:
+# run it, measure it, and only trust it once your numbers align.
+#
+# usage:
+#   notstrata                    serve the selected model at the measured posture
+#   notstrata models             scan the models root: candidates, connectors, engrams
+#   notstrata use <N|NAME|DIR>   select the model to serve (persists across launchers)
+#   notstrata vision             serve with the vision block forced on
+#   notstrata no-vision          serve without the vision block
+#   notstrata parallel           2 slots x 64K ctx (the measured 16 GiB ceiling)
+#   notstrata ink                serve Inkling-2-Mini on upstream's engine (quality: the fp32-faithful path); ink-fast = the fork's engine
+#                                 - its own pick ($NOTENSOR_INKLING_MODEL as a path
+#                                substring, else the mainline UD-Q2_K_XL), text only - build-vision has no
+#                                inkling2v reader yet.  Refuses, naming what is missing, until the engine
+#                                build runs the family (docs/inkling2-rdna2/serve-integration-spec.md).
+#   notstrata build              the verified HIP build (internet at configure time)
+#   notstrata pack               build pack/swift15-ud31 from the selected shards
+#   notstrata doctor             verify every path/tool the launch needs; print what's missing
+#   notstrata select <DIR>       remember the models root
+#   notstrata stop               stop this repo's engine/server/vision processes
+#   notstrata heal               full remediation: stop, kill orphans, free the port,
+#                                wait for VRAM+RAM drain, print state.  NEVER starts
+#                                a session - start explicitly afterwards.
+#   notstrata -p PORT            listen port (default 23420)
+#
+# The models root is resolved in this order: --models DIR · $MODELS_ROOT ·
+# $NOTENSOR_MODELS · ~/.notensor/models-dir (set by `select`) · ./models.
+# Which model to serve is resolved by "$TERMINAL"/bin/shard_scan.py from the files'
+# GGUF headers (experts split / engram / connector / mtp): the selection
+# set with `use` is shared with NoTensorLlama's launcher; with no
+# selection, a single complete candidate is picked automatically.
+set -euo pipefail
+# The tree root is the launcher's working directory: every path below is root-relative (build-x3d, pack, data,
+# tokenizer-*, tools, logs). Since upstream's 0.2.16 layout move the launcher lives in terminal/bin/ and the serve
+# package in terminal/serve/, so the root is two levels up and the serve module runs from terminal/; in the old
+# layout (bin/ + serve/ at the root) it is one level up.
+_here="$(dirname "$(readlink -f "$0")")"
+if [ -d "$_here/../../engine" ] && [ -d "$_here/../serve" ]; then cd "$_here/../.."; SERVE_RUN_DIR=terminal; TERMINAL=terminal
+else cd "$_here/.."; SERVE_RUN_DIR=.; TERMINAL=.; fi
+REPO_ROOT=$PWD
+# ROCm 10.x + RDNA2 (gfx103x): the 10.x runtime's pinned-copy path segfaults the engine during load
+# (use-after-free inside libamdhip64; upstream rocm-systems#14258 family + our crash, see
+# experiments/rocmten/FINDINGS.md).  Setup provisions a known-good ROCm 7.2.4 user-space runtime into
+# <repo>/rocm-user-space/rocm-7.2.4; the serve runs the engine on its libs first.  NOTENSOR_ROCM_FALLBACK=0
+# keeps the system ROCm; =1 forces the fallback.  The lib-minor threshold (10) is the packaging line where
+# libamdhip64 went 7.16 (= rocm 10.1, crashes) vs 7.2 (= rocm 7.2.4, known-good).
+ROCM_FALLBACK_LIBS="$REPO_ROOT/rocm-user-space/rocm-7.2.4/opt/rocm/lib"
+ROCM_FALLBACK_LIB_MINOR_MIN=10
+
+STATE="$HOME/.notensor/models-dir"        # models root (shared with notllama)
+MODEL_STATE="$HOME/.notensor/model"       # selected model dir (shared with notllama)
+SCAN="$TERMINAL"/bin/shard_scan.py
+
+die() { echo "notstrata: $*" >&2; exit 1; }
+ok()  { printf "  ✓ %s\n" "$*"; }
+bad() { printf "  ✗ %s\n" "$*"; }
+warn(){ printf "  ! %s\n" "$*"; }
+
+resolve_root() {
+  if [ -n "${MODELS_ROOT:-}" ]; then echo "$MODELS_ROOT"; return; fi
+  if [ -n "${NOTENSOR_MODELS:-}" ]; then echo "$NOTENSOR_MODELS"; return; fi
+  if [ -f "$STATE" ]; then cat "$STATE"; return; fi
+  echo "./models"
+}
+
+scan_json() {  # $1 = root -> one JSON object on stdout
+  MODELS_ROOT=$1 python3 "$SCAN" --json
+}
+
+rocm_fallback_needed() {  # gfx103x RDNA2 + a system libamdhip64 at/after the broken line + the provisioned libs present
+  [ "${NOTENSOR_ROCM_FALLBACK:-1}" = "1" ] || return 1
+  [ -d "$ROCM_FALLBACK_LIBS" ] || return 1
+  local gfx minor
+  gfx=$(rocminfo 2>/dev/null | grep -om1 'gfx[0-9a-z]*')
+  case "$gfx" in gfx1030|gfx1031|gfx1032|gfx1034|gfx1035|gfx1036) ;; *) return 1;; esac
+  minor=$(ls /opt/rocm/lib/libamdhip64.so.7.* 2>/dev/null | sed -En 's/.*\.so\.7\.([0-9]+)\..*/\1/p' | head -1)
+  case "$minor" in ''|*[!0-9]*) return 1;; esac
+  [ "$minor" -ge "$ROCM_FALLBACK_LIB_MINOR_MIN" ]
+}
+
+# pick_model <root> [dir] -> candidate dir on stdout (empty when ambiguous)
+pick_model() {
+  local root=$1 want=${2:-}
+  local json cands n sel
+  json=$(scan_json "$root")
+  cands=$(jq -c '[.candidates[] | select(.complete and .serves_experts)]' <<<"$json")
+  n=$(jq 'length' <<<"$cands")
+  [ "$n" -gt 0 ] || return 1
+  if [ -n "$want" ]; then
+    jq -r --arg d "$want" '.[] | select(.dir == $d) | .dir' <<<"$cands" | head -1
+    return 0
+  fi
+  sel=""
+  local src
+  for src in "${NOTENSOR_MODEL:-}" "$([ -f "$MODEL_STATE" ] && cat "$MODEL_STATE")"; do
+    if [ -n "$src" ]; then
+      sel=$(jq -r --arg d "$src" '.[] | select(.dir == $d) | .dir' <<<"$cands" | head -1)
+      if [ -n "$sel" ]; then echo "$sel"; return 0; fi
+    fi
+  done
+  if [ "$n" -eq 1 ]; then jq -r '.[0].dir' <<<"$cands"; return 0; fi
+  return 2  # ambiguous: caller prints the list
+}
+
+# which picture reader (the mmproj's projector type) reads for a text model's architecture: Flash-Next and
+# Qwen3.6 through qwen3vl_merger, Inkling-2 through inkling2v.  Empty: none known.
+projector_for_arch() {
+  case "$1" in
+    qwen4exp|qwen35moe) echo qwen3vl_merger;;
+    inkling2|inkling2_loop) echo inkling2v;;
+  esac
+}
+
+# pick_connector <json> <dir> <arch> -> the mmproj for the model in <dir> on stdout (empty: none reads for it).
+# A reader beside the model itself first, else one of the model's projector type.  Never "the first under the
+# root": a reader of another family stops the serve at start (the inkling2v mmproj dropped beside the Flash-Next
+# models did exactly that - build-vision refused it and nothing served).
+pick_connector() {
+  local pt; pt=$(projector_for_arch "$3")
+  jq -r --arg d "$2" --arg pt "$pt" \
+     '([.connectors[] | select(.dir == $d)] + [.connectors[] | select(.dir != $d and $pt != "" and .projector_type == $pt)])
+      | .[0].path // empty' <<<"$1"
+}
+
+# pick_inkling <json> -> the Inkling-2-Mini GGUF to serve on stdout (empty: none under the root).  Its own
+# pick, never the shared Flash-Next selection: the quants share one dir, so that state could not tell them
+# apart.  $NOTENSOR_INKLING_MODEL picks by a path substring (IQ3_XXS, Mainline, ...); the default is UD-Q2_K_XL,
+# the parity reference.  Either way the mainline layout (inkling2_loop, the serve source) wins over the root
+# one where both match.
+pick_inkling() {
+  local want=${NOTENSOR_INKLING_MODEL:-} cands pick
+  cands=$(jq -c '[.candidates[] | select(.complete and .serves_experts and (.arch | test("^inkling2")))]' <<<"$1")
+  if [ -n "$want" ]; then
+    pick=$(jq -r --arg w "$want" '([.[] | select(.entry | ascii_downcase | contains($w | ascii_downcase))]) as $m
+                        | (($m | map(select(.arch == "inkling2_loop"))) + $m | .[0].entry) // empty' <<<"$cands")
+  else
+    pick=$(jq -r '([.[] | select(.entry | endswith("Inkling-2-Mini-UD-Q2_K_XL.gguf"))]) as $m
+                   | (($m | map(select(.arch == "inkling2_loop"))) + $m | .[0].entry) // empty' <<<"$cands")
+  fi
+  [ -n "$pick" ] && echo "$pick"
+}
+
+cmd_models() {
+  MODELS_ROOT=$(resolve_root) python3 "$SCAN"
+}
+
+cmd_use() {
+  local arg=${1:-} root; root=$(resolve_root)
+  [ -n "$arg" ] || die "use <N|NAME|DIR> — see: notstrata models"
+  local json cands sel=""
+  json=$(scan_json "$root")
+  cands=$(jq -c '[.candidates[] | select(.complete and .serves_experts)]' <<<"$json")
+  if [[ "$arg" =~ ^[0-9]+$ ]]; then
+    sel=$(jq -r --argjson i "$((arg - 1))" '.[$i].dir // empty' <<<"$cands")
+    [ -n "$sel" ] || die "no candidate #$arg (see: notstrata models)"
+  elif [ -d "$arg" ]; then
+    sel=$(cd "$arg" && pwd)
+  else
+    sel=$(jq -r --arg n "$arg" '.[] | select((.model_name | ascii_downcase | contains($n | ascii_downcase)) or (.dir | ascii_downcase | contains($n | ascii_downcase))) | .dir' <<<"$cands" | head -1)
+    [ -n "$sel" ] || die "no candidate matching '$arg' (see: notstrata models)"
+  fi
+  mkdir -p "$(dirname "$MODEL_STATE")"
+  printf '%s\n' "$sel" > "$MODEL_STATE"
+  echo "model set: $sel"
+  cmd_doctor || true
+}
+
+cmd_select() {
+  [ -n "${1:-}" ] || die "select <models root> — the dir containing your model shards"
+  mkdir -p "$(dirname "$STATE")"
+  printf '%s\n' "$1" > "$STATE"
+  echo "models root set: $1"
+  cmd_doctor || true
+}
+
+# ---- stop / heal (the process lifecycle; heal never starts anything) --------
+ENGINE_PATTERNS=("serve.server --engine strata" "build-x3d/strata --serve" "strata-inkling --serve" "strata-vision")
+
+repo_pids() {  # $@: patterns -> pids matching any pattern, excluding ourselves
+  local pat pid
+  for pat in "$@"; do
+    for pid in $(pgrep -f -- "$pat" 2>/dev/null || true); do
+      if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ]; then echo "$pid"; fi
+    done
+  done | sort -u
+}
+
+cmd_stop() {
+  local pids i
+  pids=$(repo_pids "${ENGINE_PATTERNS[@]}")
+  if [ -z "$pids" ]; then echo "nothing running for $REPO_ROOT"; return 0; fi
+  echo "stopping: $(echo "$pids" | tr '\n' ' ')"
+  kill -TERM $pids 2>/dev/null || true
+  for i in $(seq 1 10); do
+    sleep 1
+    pids=$(repo_pids "${ENGINE_PATTERNS[@]}")
+    if [ -z "$pids" ]; then break; fi
+  done
+  if [ -n "$pids" ]; then
+    echo "survivors after SIGTERM — SIGKILL: $(echo "$pids" | tr '\n' ' ')"
+    kill -KILL $pids 2>/dev/null || true
+    sleep 1
+  fi
+  pids=$(repo_pids "${ENGINE_PATTERNS[@]}")
+  if [ -z "$pids" ]; then echo "stopped clean"; else bad "still alive after SIGKILL: $pids"; return 1; fi
+}
+
+cmd_heal() {
+  echo "[heal] WARNING if another launcher is retrying in some terminal —"
+  echo "[heal] it will respawn engines while heal works and re-create the load race."
+  echo "[heal] clean stop (targeted)..."
+  cmd_stop || true
+  echo "[heal] orphan sweep (stop already covers it; re-checking)..."
+  sleep 1
+  echo "[heal] freeing port $PORT (stale serve wrappers hold it after engine crashes)..."
+  local hp still="" i
+  for i in 1 2 3; do
+    hp=$(fuser "$PORT"/tcp 2>/dev/null | tr -s ' ' | cut -d' ' -f2- || true)
+    if [ -z "$hp" ]; then break; fi
+    for p in $hp; do
+      echo "[heal]   port holder pid $p: $(ps -o args= -p "$p" 2>/dev/null | cut -c1-90)"
+      kill -TERM "$p" 2>/dev/null || true
+      if kill -0 "$p" 2>/dev/null; then
+        sleep 3
+        if kill -0 "$p" 2>/dev/null; then echo "[heal]   pid $p survived SIGTERM - SIGKILL"; kill -KILL "$p" 2>/dev/null || true; fi
+      fi
+    done
+    sleep 2
+  done
+  hp=$(fuser "$PORT"/tcp 2>/dev/null | tr -s ' ' | cut -d' ' -f2- || true)
+  if [ -n "$hp" ]; then
+    bad "[heal] port $PORT is STILL held - fuser -k $PORT/tcp manually"
+  else
+    echo "[heal] port $PORT: closed"
+  fi
+  echo "[heal] waiting for VRAM drain (target < 2 GiB used, 90 s max)..."
+  local used=0 i
+  for i in $(seq 1 30); do
+    used=$(rocm-smi --showmeminfo vram 2>/dev/null | grep -m1 "Used" | grep -oE "[0-9]+" | tail -1 || true)
+    used=${used:-0}
+    if [ "$used" -lt 2147483648 ]; then break; fi
+    sleep 3
+  done
+  echo "[heal] VRAM used: $((used / 1000000)) MiB"
+  echo "[heal] waiting for RAM drain (target MemAvailable >= 40 GiB, 120 s max)..."
+  local avail=0
+  for i in $(seq 1 40); do
+    avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
+    if [ "$avail" -ge 40 ]; then break; fi
+    sleep 3
+  done
+  echo "[heal] RAM available: ${avail} GiB"
+  local left; left=$(pgrep -fc "build-x3d/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  echo "[heal] engine processes left: ${left}"
+  echo "[heal] done — start explicitly when ready (e.g. notstrata)."
+}
+
+cmd_doctor() {
+  local root; root=$(resolve_root)
+  local fail=0 t=""
+  echo "models root: $root"
+  echo "engine:"
+  [ -x "$TERMINAL/build-x3d/strata" ] && ok "$TERMINAL/build-x3d/strata" || { bad "$TERMINAL/build-x3d/strata missing — run: notstrata build"; fail=1; }
+  for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
+    if [ -f "$t" ]; then ok "rocBLAS table $t"; break; fi
+  done
+  command -v jq >/dev/null && ok "jq" || { bad "jq missing (the hw tools and this launcher need it)"; fail=1; }
+  command -v openssl >/dev/null && ok "openssl" || { bad "openssl missing"; fail=1; }
+  echo "host memory:"
+  # With the 31 GiB expert arena on THP pages every engine start/end scrambles the Normal zone's 2 MiB blocks, and the
+  # KFD then evicts the engine's GPU work under the desktop's page faults (26-35 tok/s instead of 42-46). The engine
+  # takes hugetlb pages when vm.nr_hugepages holds its 15,951 (all-or-nothing): reserve them at boot (systemd-sysctl
+  # runs before the desktop), e.g. /etc/sysctl.d/90-strata-hugepages.conf - see README, "Host memory"
+  local hp sw
+  hp=$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)
+  if [ "$hp" -ge 15951 ]; then ok "vm.nr_hugepages=$hp - the expert arena takes hugetlb 2 MiB pages"
+  else warn "vm.nr_hugepages=$hp < 15951 - the arena falls back to THP pages; engine starts/ends fragment the zone and the KFD evicts the GPU under desktop load (26-35 instead of 42-46 tok/s). Fix: vm.nr_hugepages=16000 in /etc/sysctl.d/, reboot (README: Host memory)"; fi
+  sw=$(sysctl -n vm.swappiness 2>/dev/null || echo "?")
+  if [ "$sw" != "?" ] && [ "$sw" -le 60 ]; then ok "vm.swappiness=$sw"; else warn "vm.swappiness=$sw - with zram it churns the engine's pageable memory (60 measured better on the reference box)"; fi
+  echo "pack:"
+  [ -e pack/swift15-ud31/native_experts.txt ] && ok "pack/swift15-ud31 built" || { bad "pack not built — run: notstrata pack"; fail=1; }
+  [ -e "pack/mtp-rt-final/dense.txt" ] && ok "MTP drafter pack" || { bad "pack/mtp-rt-final missing — drafting disabled unless built (README step 2c)"; }
+  echo "model:"
+  local json cands n sel
+  json=$(scan_json "$root")
+  cands=$(jq -c '[.candidates[] | select(.complete and .serves_experts)]' <<<"$json")
+  n=$(jq 'length' <<<"$cands")
+  if [ "$n" -eq 0 ]; then
+    bad "no complete model in the root — see: notstrata models"; fail=1
+  else
+    if sel=$(pick_model "$root"); then
+      ok "selected: $sel"
+      local entry count mm
+      entry=$(jq -r --arg d "$sel" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$json")
+      [ -f "$entry" ] && ok "entry shard: $entry" || { bad "entry shard missing: $entry"; fail=1; }
+      local s2; s2=$(printf '%s' "$entry" | sed -E 's/-00001-of/-00002-of/')
+      if [ -f "$s2" ]; then
+        local sz; sz=$(stat -c %s "$s2")
+        if [ "$sz" = "37620524512" ]; then
+          ok "shard 2 is the homogenized re-quant (37,620,524,512 B)"
+        else
+          bad "shard 2 is $sz B — the documented UD rung wants the homogenized 37,620,524,512 B re-quant (README, UD section)"
+        fi
+      fi
+      local eng; eng=$(jq -r --arg d "$sel" '[.candidates[] | select(.dir == $d)][0].engrams | length' <<<"$json")
+      [ "$eng" -gt 0 ] && ok "engram: $eng variant(s) in the split set" || ok "no engram in the split set (standalone --ple-gguf would apply)"
+      mm=$(jq -r '.connectors[0].path // empty' <<<"$json")
+      [ -n "$mm" ] && ok "connector: $mm" || ok "no connector (vision disabled)"
+    else
+      bad "several complete candidates — pick one: notstrata models; notstrata use <N|NAME>"
+      jq -r '.[] | "  - \(.model_name): \(.dir)"' <<<"$cands"
+      fail=1
+    fi
+  fi
+  echo "ledger:"
+  if [ ! -d hardware ]; then
+    ok "no hardware ledger in this tree (release-authored; nothing to check)"
+  elif [ -f hardware/wordlist.txt ]; then
+    ok "hardware/wordlist.txt"
+  else
+    bad "hardware/wordlist.txt missing"; fail=1
+  fi
+  return $fail
+}
+
+ask_probe() {  # $1 = port -> "strata" | "llama" | ""
+  local h
+  h=$(curl -s -m 3 "http://127.0.0.1:$1/health" 2>/dev/null || true)
+  case "$h" in
+    *'"service": "strata"'*|*'"service":"strata"'*) echo strata;;
+    *'"status": "ok"'*|*'"status":"ok"'*) echo llama;;
+  esac
+}
+
+cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
+  local prompt=${1:-} tokens=${NOTENSOR_ASK_TOKENS:-2000}
+  [ -n "$prompt" ] || { bad "no prompt - usage: notstrata -q \"question\""; return 2; }
+  local a b pick port
+  a=$(ask_probe 23420); b=$(ask_probe 23421)
+  if [ -n "${NOTENSOR_ASK_PORT:-}" ]; then
+    pick=$(ask_probe "$NOTENSOR_ASK_PORT"); port=$NOTENSOR_ASK_PORT
+    [ -n "$pick" ] || { bad "no engine on NOTENSOR_ASK_PORT=$NOTENSOR_ASK_PORT"; return 1; }
+  elif [ "$a" = strata ]; then pick=strata; port=23420
+  elif [ "$b" = llama ]; then pick=llama; port=23421
+  elif [ -n "$a$b" ]; then
+    pick=${a:-$b}; port=${a:+23420}; port=${port:-23421}
+    echo "[ask] note: only a llama engine is online"
+  else
+    bad "no engine online - start one: notstrata ud (strata, port 23420) or notllama serve (llama, port 23421)"
+    return 1
+  fi
+  echo "[ask] -> $pick on port $port"
+  curl -s -m 600 "http://127.0.0.1:$port/v1/chat/completions" -H 'Content-Type: application/json' \
+       -d "$(jq -cn --arg p "$prompt" --argjson t "$tokens" '{messages:[{role:"user",content:$p}],max_tokens:$t}')" \
+    | jq -r '.choices[0].message.content // .choices[0].message.reasoning_content // "(empty reply)"'
+}
+
+MODE=ud
+PORT=23420
+HOST=127.0.0.1
+APIKEY=""
+MODELS_ROOT=""
+CTX=""
+FORCE_VISION=""
+NO_VISION=""
+ASK_PROMPT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    vision) die "not in this release: the vision path is untested on the 0.2.16 reader tower (the vision configs are not shipped; see README, 'What is not in this release')";;
+    ud|parallel|ink|ink-fast|build|pack|doctor|models|stop|heal) MODE=$1; shift;;
+    no-vision) MODE=ud; NO_VISION=1; shift;;
+    use) MODE=use; USE_ARG=$2; shift 2;;
+    select) MODE=select; SELECT_DIR=$2; shift 2;;
+    q|ask|-q|--ask) MODE=ask; shift; ASK_PROMPT=${1:-}; shift;;
+    -p|--port) PORT=$2; shift 2;;
+    --host) HOST=$2; shift 2;;
+    key|-k|--api-key) APIKEY=$2; shift 2;;
+    --ctx) CTX=$2; shift 2;;
+    --models) MODELS_ROOT=$2; shift 2;;
+    *) die "usage: notstrata [ud|no-vision|parallel|ink|ink-fast|build|pack|doctor|models|use ARG|select DIR|stop|heal] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
+  esac
+done
+
+case $MODE in
+  select) cmd_select "$SELECT_DIR"; exit 0;;
+  models) cmd_models; exit 0;;
+  use)    cmd_use "${USE_ARG:-}"; exit 0;;
+  ask)    cmd_ask "$ASK_PROMPT"; exit $?;;
+  doctor) cmd_doctor; exit $?;;
+  stop)   cmd_stop; exit $?;;
+  heal)   cmd_heal; exit $?;;
+  build)
+    # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
+    # those commands reproduce the gated binary
+    cd "$TERMINAL" || exit 1
+    cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+          -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
+          -DSTRATA_BUILD_INKLING=ON || exit 1
+    cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
+    exit 0;;
+  pack)
+    ROOT=$(resolve_root)
+    SEL=$(pick_model "$ROOT") || die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
+    ENTRY=$(MODELS_ROOT=$ROOT python3 "$SCAN" --json | jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry')
+    [ -n "$ENTRY" ] && [ -f "$ENTRY" ] || die "entry shard not found for $SEL"
+    export STRATA_GGUF_PY="${STRATA_GGUF_PY:-$TERMINAL/build-x3d/_deps/strata_llamacpp-src/gguf-py}"
+    python3 "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/swift15-ud31 --compat-bf16
+    exit 0;;
+esac
+
+# ---- serve: derive the launch config from the detected model ----------------
+ROOT=$(resolve_root)
+[ -x "$TERMINAL/build-x3d/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
+JSON=$(scan_json "$ROOT")
+if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
+  ENTRY=$(pick_inkling "$JSON") \
+    || die "no Inkling-2-Mini under $ROOT${NOTENSOR_INKLING_MODEL:+ for NOTENSOR_INKLING_MODEL=$NOTENSOR_INKLING_MODEL} (architecture inkling2 / inkling2_loop) — see: notstrata models"
+  SEL=$(dirname "$ENTRY")
+  # `ink` = upstream's Inkling-2 engine (strata-inkling: the fp32-faithful path - 98.3 % reference top-1 agreement
+  # against our engine's 86.2 % on the same 2062-token sequence, docs/inkling2-rdna2/inkling-kld/RESULT-20261129.md;
+  # ~34 t/s decode against our ~57: quality over quantity, the owner's call 29.11.). `ink-fast` = the fork's own engine.
+  if [ "$MODE" = ink ]; then CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini-upstream.json
+  else CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini.json; fi
+else
+  if ! SEL=$(pick_model "$ROOT"); then
+    die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
+  fi
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
+fi
+DERIVED=$(mktemp /tmp/notstrata-config-XXXXXX.json)
+jq --arg root "$SEL" \
+   '.args |= map(if type == "string" and startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) else . end)' \
+   "$CFGSRC" > "$DERIVED"
+if [ ! -e "pack/mtp-rt-final/dense.txt" ] && jq -e '.args | index("--mtp")' "$DERIVED" >/dev/null; then
+  jq '.args |= (del(.[index("--mtp")], .[index("--mtp") + 1], .[index("--spec")], .[index("--spec") + 1], .[index("--spec-min-p")], .[index("--spec-min-p") + 1]))' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+if [ -n "$CTX" ]; then
+  jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+# ROCm 10.x + RDNA2 (gfx103x): the provisioned known-good 7.2.4 user-space libs go FIRST in lib_dirs,
+# so the engine loads them before any system path (rocm-systems#14258 family; FINDINGS.md has the story).
+if rocm_fallback_needed; then
+  jq --arg d "$ROCM_FALLBACK_LIBS" '.lib_dirs = ([$d] + [(.lib_dirs // [])[] | select(. != $d)])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED" && \
+     echo "[rocm] gfx103x on ROCm 10.x: the engine runs on the provisioned ROCm 7.2.4 user-space libs (disable: NOTENSOR_ROCM_FALLBACK=0)"
+fi
+
+if [ "$MODE" = ink ]; then
+  # upstream's engine reads the GGUF itself (no pack); the serve routes a config that names it (arch inkling2_loop) to it
+  INKBIN=$TERMINAL/build-x3d/src/inkling2/strata-inkling   # the config's exe is made absolute against the same base
+  [ -x "$INKBIN" ] || die "$INKBIN is not built - from terminal/: cmake -S ../engine -B build-x3d the README's build block && cmake --build build-x3d --target strata-inkling"
+  jq --arg n "$ENTRY" '.args |= (del(.[index("--native")], .[index("--native") + 1]) + ["--native", $n])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+if [ "$MODE" = ink-fast ]; then
+  # the engine must know the family: without the switch (ModelFamily::Inkling2) --serve reads the file as
+  # Flash-Next, so the build is asked first, by the arch literal the switch keys on
+  grep -q -a -- 'inkling2_loop' "$TERMINAL/build-x3d/strata" \
+    || die "build-x3d/strata does not run Inkling-2 yet: its family switch (docs/inkling2-rdna2/serve-integration-spec.md) is not in this build - rebuild once it lands"
+  # the Strata-Pack of the selected quant (tools/convert/inkling2_gguf_to_pack.py; one dir per quant).
+  # The raw (GGUF-layout, --no-soa) pack is the serve source - the engine's loader reads the weights
+  # in their raw layout; the soa pack stays the fallback for older builds.
+  QUANT=$(basename "$ENTRY" .gguf); QUANT=${QUANT#Inkling-2-Mini-}
+  PACKS=${STRATA_INKLING_PACKS:-$REPO_ROOT/models/inkling2-packs}
+  if [ -d "$PACKS/$QUANT-raw" ]; then PACKDIR="$PACKS/$QUANT-raw";
+  elif [ -d "$PACKS/$QUANT" ]; then PACKDIR="$PACKS/$QUANT";
+  else die "no Strata-Pack for $QUANT under $PACKS"; fi
+  [ -f tokenizer-inkling2/vocab.json ] \
+    || die "tokenizer-inkling2/ is missing: export it from $(basename "$ENTRY") ("$TERMINAL"/tools/strata_tokenizer.py --gguf ... --out tokenizer-inkling2; the inkling2 pre-tokenizer, not Qwen's)"
+  jq --arg p "$PACKDIR" --arg n "$ENTRY" \
+     '.args |= (del(.[index("--pack")], .[index("--pack") + 1], .[index("--native")], .[index("--native") + 1]) + ["--pack", $p, "--native", $n])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+
+# vision: forced by `vision`, or automatic when the encoder exists and a picture reader for the model was
+# detected (pick_connector); `no-vision` and `ink` skip it - build-vision has no inkling2v reader yet
+want_vision=0
+case "$MODE" in
+  vision) want_vision=1;;
+  no-vision|ink|ink-fast) ;;
+  *) if [ -z "$NO_VISION" ]; then want_vision=1; fi;;
+esac
+if [ "$want_vision" = 1 ]; then
+  ARCH=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].arch // ""' <<<"$JSON")
+  MM=$(pick_connector "$JSON" "$SEL" "$ARCH")
+  if [ -x "$TERMINAL/build-vision/bin/strata-vision" ] && [ -n "$MM" ]; then
+    jq --arg mm "$MM" --arg entry "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$JSON")" \
+       '.vision = {"exe": "./build-vision/bin/strata-vision", "mmproj": $mm, "model": $entry, "threads": 8}' \
+       "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+  elif [ "$MODE" = "vision" ]; then
+    if [ ! -x "$TERMINAL/build-vision/bin/strata-vision" ]; then
+      die "vision needs build-vision/bin/strata-vision (cmake -S "$TERMINAL"/tools/vision -B "$TERMINAL/build-vision" -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=build-x3d/_deps/strata_llamacpp-src && cmake --build build-vision --target strata-vision)"
+    fi
+    die "vision needs a picture reader for the selected model ($ARCH reads through $(projector_for_arch "$ARCH")): none under $ROOT sits beside it or is of that type — see: notstrata models"
+  fi
+else
+  jq 'del(.vision)' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+
+# the measured environment posture (reference box; AGENTS.md canonical posture)
+# ROCm 10.x + RDNA2: when the fallback is engaged, the engine's loader sees the provisioned 7.2.4 libs
+# first (same effect as the lib_dirs entry above, for anything this server spawns besides the engine).
+if rocm_fallback_needed; then
+  export LD_LIBRARY_PATH="$ROCM_FALLBACK_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+export GPU_PINNED_MIN_XFER_SIZE=1048576
+# glibc allocation posture (climb R6, 29.11.2026, docs/inkling2-rdna2/climb-gate/R6-hunt-report.md 5.2): every prompt
+# allocates and frees a 112 MiB host buffer; glibc's 32 MiB mmap cap makes that an mmap/munmap per prompt, and with THP=always
+# each of its ~56 two-megabyte faults needs a free order-9 block - when the Normal zone has none the faults fall back to 4K,
+# kcompactd migrates pages, and the AMD KFD evicts the GPU for the duration (0.1-0.6 ms per page: 0.5-10 s per prompt, logged
+# as "the graphics driver paused the GPU"). Keeping the buffer resident removes it: steady state with zero pauses, same rates.
+export MALLOC_MMAP_THRESHOLD_=268435456
+export MALLOC_TRIM_THRESHOLD_=4294967296
+export MALLOC_TOP_PAD_=268435456
+export STRATA_L3_LOOKAHEAD=0
+export STRATA_ROUTE_RESIDENT=1.25
+export STRATA_ROUTE_RESIDENT_RANKS=6-9
+export STRATA_MTP_MIN_P=0
+export STRATA_HIP_PROMPT_F16=1
+# the 2026-12-03 posture: the serve chain's calibrated cumulative survival floor (the chain trims and grows under
+# --spec 6), the lookup cap, the Q8_0 rows layout, today's prefill cut (the equal cut is slower on this card; the chunk itself is --prefill auto in the config)
+export STRATA_SPEC_PCUM=1
+export STRATA_LOOKUP_CAP_T=3
+export STRATA_B6_MMVQ_ROWS=1
+export STRATA_PREFILL_EQUAL=0
+for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt \
+         "$TERMINAL"/tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt \
+         "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
+  if [ -f "$t" ]; then export STRATA_ROCBLAS_TUNING=$t; break; fi
+done
+
+case $MODE in
+  parallel)
+    CFG="$DERIVED"
+    jq '.args += ["--batch", "2", "--slots", "2", "--max-context", "65536"]' "$DERIVED" > "$DERIVED.p" && mv "$DERIVED.p" "$CFG";;
+  *) CFG="$DERIVED";;
+esac
+# the derived config's relative paths (exe, tokenizer, log) resolve against the serve process's cwd - which is
+# terminal/ in the new layout, not the root the fork's configs were written for: make them absolute (REPO_ROOT).
+# The engine's own relative args (./pack/..., data/...) resolve against the config's "cwd", set to the root.
+for f in "$CFG"; do
+  # the engine lives under terminal/ in the 0.2.16 layout (terminal/build-x3d, terminal/build-inkling): a relative exe
+  # resolves against $TERMINAL, not the tree root - the root's build-x3d is the pre-reorg binary there (29.11.: the
+  # promoted ud engine sat in terminal/build-x3d while the derived config named the root's old one)
+  jq --arg root "$REPO_ROOT" --arg term "$TERMINAL" '.cwd = $root
+      | .exe = (if (.exe | type == "string" and (startswith("/"))) then .exe else ($root + "/" + $term + "/" + .exe) end)
+      | .tokenizer = (if (.tokenizer | type == "string" and (startswith("/"))) then .tokenizer else ($root + "/" + .tokenizer) end)
+      | .log = (if (.log | type == "string" and (startswith("/"))) then .log else ($root + "/" + .log) end)' \
+     "$f" > "$f.abs" && mv "$f.abs" "$f"
+done
+mkdir -p logs   # the server and the engine write <root>/logs/*.log; a clean tree has no logs/ and the serve crashed on it
+cd "$SERVE_RUN_DIR" && exec python3 -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}
