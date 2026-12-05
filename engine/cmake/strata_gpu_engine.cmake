@@ -109,7 +109,8 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
       src/kernels/cuda/nvfp4_decode_sm120_absent.cpp
       src/kernels/hip/hip_unsloth_wmma.cu
-      src/kernels/hip/hip_unsloth_dp4a.cu)
+      src/kernels/hip/hip_unsloth_dp4a.cu
+      src/kernels/cuda/qsa_prompt_attn_w32.cu)
   endif()
   if(STRATA_ISA_FLOOR STREQUAL "avx")
     if(MSVC)

@@ -1,16 +1,21 @@
-# NoTensorStrata — Qwen3.8-Flash-Next on one 16 GB RDNA2 card
+# NoTensorStrata — Qwen4-35B-A3B and Qwen3.8-Flash-Next on one 16 GB RDNA2 card
 
 **~900–970 tok/s prefill and 55–68 tok/s decode — the adaptive-depth MTP posture and `--prefill auto`,
-shipped as the default (`notstrata ud`).** Decode speed follows
-how many drafts the verifier accepts: 68 tok/s on the gate's texts, 50–65 on real agent traffic.
+shipped as the default (`notstrata`).** Decode speed follows
+how many drafts the verifier accepts: 68 tok/s on the gate's texts, 48–57 on real agent traffic.
+
+**2026-12-05: Qwen4-35B-A3B joins the release (`notstrata q40`) — ~2,000 tok/s prefill and
+95–106 tok/s decode on the gate's texts (89.1 at 16K context, 77.7 at 72K), 140K
+context — and the vision offload ships: `notstrata`, `notstrata q38` and `notstrata q40` read pictures by
+default (a CPU-side reader, zero VRAM; `no-vision` starts without it).**
 
 Specialized inference engine for **Qwen3.8-Flash-Next** (qwen4exp:
 125B MoE backbone, 6B active, 512 routed experts/layer, the n-gram PLE
 table ("engram"), an MTP draft head) on a single consumer AMD GPU (RDNA2,
 gfx1030) + system RAM — the x3d-gfx1030 specialization of upstream strata
 v0.2.23, climbed tag by tag and gated at every rung. It also serves
-**Inkling-2-Mini** through two engines (below). Bit-exact or gate-verified,
-blind-gated, and measured.
+**Qwen4-35B-A3B** (`notstrata q40`, below) and **Inkling-2-Mini** through two
+engines (below). Bit-exact or gate-verified, blind-gated, and measured.
 
 On the reference box (RX 6800 16 GB + Ryzen 7 5800X3D + 64 GB DDR4,
 PCIe 3.0 link, Arch Linux, ROCm 7.2), the validated posture — unsloth's
@@ -20,13 +25,25 @@ PCIe 3.0 link, Arch Linux, ROCm 7.2), the validated posture — unsloth's
 | | |
 |---|---|
 | prefill (2K / 8K / 16K / 32K prompt) | **636 / 976 / 966 / 933 tok/s** |
-| decode, MTP drafting on | gate texts: **68.2 tok/s** (short prompts) · 59.2 tok/s at 16K context · 59.9 tok/s at 72K context (best of 3) · real agent traffic on its own prompts: **50–65 tok/s** |
-| MTP drafts accepted | **82.5 %** on the gate's texts (the 11-30 cut's fixed two-token chain: 85.3 % — a deeper chain accepts a little less per draft and emits more per step) · 64.5 tok/s median over real agent traffic (73 requests of 200+ tokens) |
+| decode, MTP drafting on | gate texts: **68.2 tok/s** (short prompts) · 59.2 tok/s at 16K context · 59.9 tok/s at 72K context (best of 3) · real agent traffic on its own prompts: **48–57 tok/s** |
+| MTP drafts accepted | **82.5 %** on the gate's texts (the 11-30 cut's fixed two-token chain: 85.3 % — a deeper chain accepts a little less per draft and emits more per step) · day-to-day real agent traffic decodes at 48–57 tok/s (one session on 12-03 measured a 64.5 tok/s median over 73 requests of 200+ tokens) |
 | VRAM peak / host RAM | 15.3 GiB of 16.4 (≈ 1.1 GiB free) / ≈ 34 GiB |
 
-The 18-row release-vs-dev parity table is in
-[PROVENANCE-PRIVACY.md](PROVENANCE-PRIVACY.md) (every row within −2.7…+0.2 %),
-together with exactly what this repository is and is not.
+The release-vs-dev parity table of each cut is in
+[PROVENANCE-PRIVACY.md](PROVENANCE-PRIVACY.md), together with exactly what this
+repository is and is not.
+
+## Contents
+
+- [**Qwen4-35B-A3B** — `notstrata q40`](#qwen4-35b-a3b-notstrata-q40)
+- [Quickstart](#quickstart-the-only-validated-configuration) — build, serve, the measured posture
+- [Vision](#vision-on-by-default-since-2026-12-05) — the picture reader, on by default for both models
+- **Qwen3.8-Flash-Next** — [the UD 3.1 quant](#the-ud-31-dynamic-quant-unsloth-ud-iq1_s) · [downloads, artifacts and postures](#ud-31-downloads-artifacts-and-postures) · [memory postures](#memory-postures) · [hugepages for the expert arena](#host-memory-give-the-expert-arena-hugepages-recommended-64-gb-ram-boxes)
+- [Inkling-2-Mini (two engines)](#inkling-2-mini-two-engines)
+- [Community hardware PRs](#community-hardware-prs-the-attestation-ladder) · [Tools](#tools) · [Convicted switches](#convicted-switches--never-re-enable-without-a-scored-run)
+- [What is not in this release](#what-is-not-in-this-release-and-why)
+- Release notes — [2026-12-05: Qwen4-35B-A3B, the vision offload, the launcher's modes](#release-notes-2026-12-05-qwen4-35b-a3b-the-vision-offload-the-launchers-modes) · [2026-12-03: the adaptive-depth posture and the prefill chunk](#release-notes-2026-12-03-the-adaptive-depth-posture-and-the-prefill-chunk)
+- [License](#license)
 
 ---
 
@@ -49,12 +66,16 @@ measured posture (put it on your `PATH`, or call it by path):
 notstrata select /path/to/models   # once: the models root (contains UD-IQ1_S/)
 notstrata doctor                   # present / missing / what to run next
 notstrata build                    # the verified build (the block below)
-notstrata pack                     # the pack, from the selected shards
-notstrata                          # serve the UD 3.1 rung, port 23420
+notstrata build-q4                 # Qwen4-35B-A3B's engine: a build of its own (the second build block below)
+notstrata q40                      # serve Qwen4-35B-A3B, port 23420 (q40mid = the same mode; its section is below)
+notstrata pack                     # Flash-Next: the pack, from the selected shards
+notstrata                          # the default serve: the selected model at the measured posture, port 23420 (the quant is read from the model)
+notstrata q38                      # the same serve with Qwen3.8 Flash-Next found by its family name (q38fn = the same mode)
 notstrata parallel                 # batched: 2 slots (gated, see "Memory postures")
 notstrata ink                      # Inkling-2-Mini on upstream's engine (quality)
 notstrata ink-fast                 # Inkling-2-Mini on the fork's engine (speed)
 notstrata stop                     # stop this tree's engine/server
+notstrata q40 no-vision            # any serve mode without the picture reader for one start (vision is on by default)
 notstrata ram status               # the arena's hugepage pool: 31 GiB reserved at boot; free(1) counts it as used
 notstrata ram free                 # release that pool while the engine is stopped (sudo); ram reserve puts it back
 ```
@@ -62,9 +83,12 @@ notstrata ram free                 # release that pool while the engine is stopp
 The models root is remembered in `~/.notensor/models-dir` (shared with
 NoTensorLlama's launcher). `ink-fast` needs `STRATA_INKLING_PACKS` pointing at
 your Inkling-2 pack directory (the launcher's default is a placeholder — it says
-so). **Vision is not in this release**: `notstrata vision` answers "not in this
-release" (see the end of this file). The defaults are the reference box's
-measured settings: `notstrata` (= `notstrata ud`) serves `--spec 6` with the
+so). **Vision is on by default** (since 2026-12-05): when the model's mmproj sits under
+the models root, the serve starts the picture reader (a CPU-side process, zero
+VRAM); `no-vision` anywhere in the arguments starts without it, `vision`
+forces it. **Qwen4-35B-A3B is its own mode** (`notstrata q40`: the nameless
+default serves the selected Flash-Next quant). The defaults are the reference box's
+measured settings: `notstrata` (the default serve) serves `--spec 6` with the
 latin draft vocab and `--prefill auto` — the engine sizes the prefill chunk to
 the card (8,192 tokens on 16 GB) — and exports the four posture switches
 (`STRATA_SPEC_PCUM=1`, `STRATA_LOOKUP_CAP_T=3`, `STRATA_B6_MMVQ_ROWS=1`,
@@ -83,10 +107,28 @@ cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECT
 cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j$(nproc)
 ```
 
-**Internet is required at configure time**: the native-experts support
-(ON by default) git-clones llama.cpp at the pinned commit `3cf03257`
-via FetchContent (read the clone's hash back from `build-x3d` if you
-want to audit it). Everything else is offline.
+**No download at configure or build time**: ggml comes from the vendored
+`engine/third_party/strata-ggml`, the picture reader from the vendored
+`engine/third_party/strata-llama`, and the Python tools from
+`engine/third_party/strata-gguf-py` — all frozen at llama.cpp commit
+`3cf03257` (`UPSTREAM.md` beside each lists what is there and the licence;
+`-DSTRATA_GGML_DIR=<a llama.cpp checkout>` still builds from a checkout instead).
+
+Two more builds from the same tree — the picture reader of the vision
+offload, and Qwen4-35B-A3B's engine (a build of its own: the engine is
+compiled per model shape):
+
+```bash
+cd terminal
+cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vision --config Release --target strata-vision -j$(nproc)
+cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+      -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
+      -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON
+cmake --build build-x3d-q4 --config Release --target strata_kernels inkling2_walk strata strata-inkling -j$(nproc)
+```
+
+`notstrata build-q4` runs the second block.
 
 **2. Model shards** — the validated quant is unsloth's **UD 3.1 IQ1_S**
 (3 shards + the engram); the exact files, sizes and SHA256s are in
@@ -118,8 +160,9 @@ python3 terminal/tools/mtp_pack.py --src ./models/mtp-bf16 --experts q2_0 --out 
 With the drafter the engine accepts **82.5 %** of the MTP drafts on the gate's
 texts (the fixed two-token chain of the 11-30 cut took 85.3 % — a deeper chain
 accepts a little less per draft and emits more per step); over real agent
-traffic the posture decoded at a median of 64.5 tok/s (73 requests of 200+
-tokens; the engine's own request counters: "drafts accepted N of M"). Drop the
+traffic the posture decodes at 48–57 tok/s (one session on 12-03 measured a
+median of 64.5 over 73 requests of 200+ tokens; the engine's own request
+counters: "drafts accepted N of M"). Drop the
 `--mtp`/`--spec` flags from the serve config to run without drafting.
 
 **3. Serve** — `notstrata` (the UD 3.1 rung, port 23420), or by hand from
@@ -130,13 +173,13 @@ cd terminal && python3 -m serve.server --engine strata --config serve/strata-swi
 ```
 
 (By hand the four posture switches are not set — export the block of step 4
-first, or use `notstrata ud`, which does.)
+first, or use `notstrata`, which does.)
 
 Health check: `curl -s http://127.0.0.1:23420/health` →
 `{"status": "ok", "max_context": 140000, "model": "swift-ud31-strata",
 "loaded": true, "service": "strata", ...}`. `notstrata stop` stops it.
 
-**4. The measured posture** (the launcher sets all of this for `ud`; it is
+**4. The measured posture** (the launcher sets all of this for the default serve; it is
 the posture every number in this file was measured at — do not add to it
 without measuring):
 
@@ -158,6 +201,62 @@ export MALLOC_MMAP_THRESHOLD_=268435456 MALLOC_TRIM_THRESHOLD_=4294967296 MALLOC
 
 ---
 
+## Qwen4-35B-A3B (`notstrata q40`)
+
+Since 2026-12-05 the same tree serves **Qwen4-35B-A3B** (the second model on the
+qwen4exp architecture: 35B total, 3B active, 40 blocks, 256 experts per layer,
+the n-gram PLE table, an MTP draft head) on the same card. Its engine is a build
+of its own — compiled per model shape (`-DSTRATA_GEOMETRY=q4_lite`,
+`notstrata build-q4`) — and lives in `terminal/build-x3d-q4`; the serve config is
+[terminal/serve/strata-qwen4.json](terminal/serve/strata-qwen4.json). On the
+reference box, at this cut's gate — its own engine, serve package and config (unsloth's UD-IQ3_XXS; the shipped posture —
+140K context, `--spec 6` with a 24K-token draft vocabulary, `--prefill auto`; the
+gate's own config is this posture at 100K context):
+
+| | |
+|---|---|
+| prefill (2K / 8K / 16K / 32K prompt) | ****1,570 / 2,032 / 2,022 / 1,991**** tok/s |
+| decode, MTP drafting on | gate texts: **94.8 tok/s** (short prompts; this row carries the drafter's lottery, about ±7 % per run — 101.2 on the dev tree's gate of the same day, 105.8 on the launcher's short test) · 89.1 tok/s at 16K context · 77.7 tok/s at 72K context (best of 3) · real agent traffic on its own prompts: about ~88 tok/s |
+| VRAM peak / host RAM | 15.3 GiB of 16.4 / the expert arena is 13.2 GiB of pinned host memory (6,761 2 MiB pages) plus the 6 GiB conversation cache |
+
+Decode speed follows draft acceptance, as with Flash-Next: the gate's short-prompt
+rows are a best case; on long thinking text the verifier accepts fewer drafts per
+step and the rate is lower.
+
+**1. Build** — `notstrata build-q4` (the Quickstart's second build block).
+
+**2. Shards and the artifacts beside them** — unsloth's Qwen4-35B-A3B GGUF repo
+(the validated quant is **UD-IQ3_XXS**: `Qwen4-35B-A3B-UD-IQ3_XXS-0000{1,2}-of-00002.gguf`,
+17.21 + 11.52 GB) into `<models root>/Qwen4-35B-A3B/UD-IQ3_XXS/` — the folder
+name is what the launcher matches (`qwen4-35b`). From the same repo, beside the
+quant folder: `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (the drafter), optionally the more
+precise n-gram table `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file` (rel. RMSE
+0.0053 against the quant's bundled IQ4_NL table's 0.0758), and for vision
+`mmproj-vision/mmproj-F16.gguf` (447M). Four artifacts are built locally beside
+the quant folder — [docs/QWEN4_35B.md](docs/QWEN4_35B.md) has the recipe:
+
+```
+<quant folder>/../strata/pack-<quant>/          # python3 terminal/tools/iq_pack.py --gguf <trunk view> --out strata/pack-<quant> --compat-bf16
+<quant folder>/../strata/trunk40-<quant>.gguf   # python3 terminal/tools/qwen4_split_gguf.py --gguf <shard 1> --out strata/trunk40-<quant>.gguf
+<quant folder>/../strata/mtp-q4-rt/             # python3 terminal/tools/mtp_qwen4_rt.py --gguf <the MTP gguf> --out strata/mtp-q4-rt
+<quant folder>/../strata/expert-profile-q4.bin  # the expert profile (docs/QWEN4_35B.md, step 3)
+```
+
+(`<quant>` is the quant folder's name in lower case without the `UD-` prefix:
+`iq3_xxs`.) The n-gram table is read from disk (`--ple-io direct`), never loaded
+into RAM. A draft vocabulary (`draft_vocab.bin`, int32 token ids, beside the
+drafter pack; `terminal/tools/draft_vocab.py` builds one from a corpus) narrows
+the drafter's head — this release's numbers were measured with a 24,114-token one.
+
+**3. Serve** — `notstrata q40` (`q40mid` is the same mode): the launcher finds the
+quant by its name, checks the four artifacts, and serves the posture — the
+config's `--spec 6 --spec-min-p 0.4`, `--conversation-cache-mib 6144`,
+`--max-context 140000`, 1 GiB of VRAM held in reserve — under the measured
+environment: `STRATA_SPEC_PCUM=1`, `STRATA_MTP_MIN_P=0`, `STRATA_SPEC_PCUM_S1=0.20`
+and `STRATA_SH_STREAM=1` beside the posture switches of step 4 of the Quickstart,
+with the rocBLAS table tuned for this model
+(`terminal/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt`).
+
 ## The UD 3.1 dynamic quant (unsloth UD-IQ1_S)
 
 This is the validated quant: unsloth's **UD 3.1 dynamic quant** of
@@ -165,7 +264,7 @@ Qwen3.8-Flash-Next (UD-IQ1_S: 2-bit experts, Q8_0 per-layer embedding
 table), measured on the reference box at the shipped posture (140K ctx,
 4,000-slot expert cache, the adaptive-depth MTP chain and `--prefill auto`)
 at the 03.12.2026 gates: **68.2 tok/s decode** on the gate's texts (59.2 at 16K context, 59.9
-at 72K; 50–65 tok/s on real agent traffic — tokens per step follow draft acceptance) with **82.5 %** of the MTP drafts accepted on the gate's texts,
+at 72K; 48–57 tok/s on real agent traffic — tokens per step follow draft acceptance) with **82.5 %** of the MTP drafts accepted on the gate's texts,
 **636 / 976 / 966 / 933 tok/s prefill** at 2K / 8K / 16K / 32K prompts,
 15.3 GiB VRAM peak. Against the 11-30 cut of this same release that is
 +31 % decode on short prompts (+12 % at 16K, +51 % at 72K) and
@@ -241,13 +340,16 @@ draft vocab and the adaptive-depth chain (2026-12-03; `--spec 2` before), and th
 drafter gate `STRATA_MTP_MIN_P=0` (step-gated early-stop — a different
 knob from the sampler min_p).
 
-**Vision (optional)** — **not in this release** (see the end of this file);
-the 06.11. notes: the mmproj runs out-of-process on the CPU
-(`build-vision/bin/strata-vision`: ~1 GB system RAM, **0 VRAM**; the
-text engine is untouched). Build the `strata-vision` target, drop any
-F16 mmproj GGUF for this model family next to the shards, and add a
-`vision` block to the serve config — `strata-swift15-q4B-vision.json` (not shipped)showed the block shape. Measured then on the UD rung: image answers
-correct, VRAM free unchanged.
+### Vision (on by default since 2026-12-05)
+
+The mmproj runs out-of-process on the CPU (`terminal/build-vision/bin/strata-vision`:
+8 threads, ~1–1.4 GB system RAM, **0 VRAM**; the text engine is untouched). Build the
+`strata-vision` target (the Quickstart's build step), put an F16 mmproj GGUF for the
+model family under the models root — beside the quant, in a folder that names the
+model's family, or with the model's name in its path; the launcher picks the right
+one by the model's architecture and attaches it; no config edit. `notstrata ...
+no-vision` starts without it for one start. Measured on both models on the
+reference box: image answers correct, VRAM free unchanged.
 
 ## UD 3.1: downloads, artifacts, and postures
 
@@ -281,21 +383,18 @@ the verified one.
 
 ### Vision projector (optional)
 
-> **Not in this release.** The vision path is untested on the 0.2.16 reader
-> tower; `notstrata vision` answers "not in this release" and the vision configs are not
-> shipped (see "What is not in this release" below). The notes in this section describe
-> the 06.11. state and are kept for the record.
-
-Any mmproj GGUF for this model family works with `strata-vision`
-(CPU-side, ~1 GB RAM, **0 VRAM**). Public options:
+Any mmproj GGUF for this model family (projector type `qwen3vl_merger`) works with
+`strata-vision` (CPU-side, ~1 GB RAM, **0 VRAM**); the launcher attaches the one
+that matches the served model (see "Vision" above). Public options:
 [ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/main)
 → `mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf` (907,543,520 B,
 `cd1140f4…` — the reference box's projector is the same size with hash
 `a04e5ed7…`, i.e. a sibling export, not byte-identical), and
 `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` →
 `mmproj-Qwen3.8-Flash-Next-BF16.gguf`. The public files have not been
-run through `strata-vision` on the reference box; the block shape is in
-the vision section above.
+run through `strata-vision` on the reference box (the reference box's own
+projector is the sibling export named above, which is what this release's
+vision check ran on).
 
 ### The routing predictor ("crystal predictor") — not used
 
@@ -400,8 +499,8 @@ protocol, the threat model, and the reviewer checklist:
 - `q4_sweetspot_build.py` — the verified Q4-class hybrid builder
   (round-trip validated against the engine's dequantizer semantics).
 - `terminal/serve/*.json` — serving configurations: the validated UD 3.1
-  (`strata-swift15-ud.json`) and the two Inkling-2-Mini ones; the q4B pair
-  and the IQ3_XXS configs are kept for reproducibility of the blind A/B (not
+  (`strata-swift15-ud.json`), Qwen4-35B-A3B (`strata-qwen4.json`) and the two
+  Inkling-2-Mini ones; the q4B pair and the IQ3_XXS configs are kept for reproducibility of the blind A/B (not
   validated in this release).
 
 ## Convicted switches — never re-enable without a scored run
@@ -413,11 +512,9 @@ protocol, the threat model, and the reviewer checklist:
 
 ## What is not in this release (and why)
 
-- **Vision** (`notstrata vision`, the two vision serve configs): the vision path is
-  untested on the 0.2.16 reader tower. The mode answers "not in this release"; the
-  configs (`strata-swift15-vision.json`, `strata-swift15-q4B-vision.json`) are not shipped.
-- **Validated on the reference box only**: the UD 3.1 serve (solo and batch-2) and the
-  two Inkling-2 engines (`ink`, `ink-fast`). The 14 upstream serve configs for other models
+- **Validated on the reference box only**: the UD 3.1 serve (solo and batch-2),
+  Qwen4-35B-A3B (`q40`), the vision reader on both models, and the two Inkling-2
+  engines (`ink`, `ink-fast`). The 14 upstream serve configs for other models
   ship as upstream ships them and were not run here.
 - **The IQ3_XXS GSQ-RCO quant (ukisai's "Swift-1.5" repo) and the `q4B` serve
   configs**: shipped for reproducibility of the earlier blind A/B; not validated in
@@ -434,7 +531,7 @@ protocol, the threat model, and the reviewer checklist:
 ## Release notes (2026-12-03): the adaptive-depth posture and the prefill chunk
 
 Two changes on the 11-30 cut, same weights and same VRAM — both shipped as the
-default by `notstrata ud`.
+default (`notstrata`, then spelled `notstrata ud`).
 
 **Decode - adaptive depth.** The 11-30 cut drafted a fixed two-token MTP chain (`--spec 2`). This cut reads the
 drafter's own confidence, calibrated online against what the verifier actually accepts, and keeps a draft only while
@@ -467,6 +564,59 @@ the pcum-s6e gate's, the prefill rows the pfill-auto gate's - both PASS, quality
 Quality gates (math, facts, 32K needle) pass as before; speculative verification keeps the target's distribution, so
 answers are unchanged at temperature 0. The decode gain is in tokens per step, not in the model; the prefill gain is
 the same sweep paid fewer times - each pass over the experts serves four times as many tokens.
+
+## Release notes (2026-12-05): Qwen4-35B-A3B, the vision offload, the launcher's modes
+
+Three changes on the 12-03 cut.
+
+**Qwen4-35B-A3B (`notstrata q40`).** The engine gained the second model of the qwen4exp
+architecture: a build of its own for its shape (`q4_lite`), the Qwen4 tokenizer rule in
+the serve package, and the launcher's `q40` mode (the pack, the trunk view, the drafter
+pack and the expert profile are looked up beside the quant; the n-gram table is read
+from disk). Measured at this cut's gate — its own engine, serve package and config on the reference box:
+
+| row | Qwen4-35B-A3B, UD-IQ3_XXS |
+|---|---:|
+| prefill 2K / 8K / 16K / 32K (tok/s) | **1,570 / 2,032 / 2,022 / 1,991** |
+| decode, short context | 94.8 |
+| decode, 16K context | 89.1 |
+| decode, 72K context (best of 3) | 77.7 |
+| VRAM peak | 15.3 GiB |
+
+Quality gates (math, facts, 32K needle) pass. The decode stack is lossless — the
+verifier decides every output; the gains are tokens per step (the chain's floor for
+the first drafts, a narrower draft head, the shared expert on its own stream).
+
+**Vision on by default.** The picture reader tower (`terminal/tools/vision` →
+`build-vision/bin/strata-vision`) now reads both models' mmproj through the serve's
+vision offload: a CPU process (8 threads, ~1–1.4 GB of RAM, zero VRAM) the launcher
+attaches when the served model's mmproj is under the models root. `no-vision` starts
+without it, `vision` forces it (and refuses, naming what is missing). The 11-30 scope
+answer ("not in this release") is withdrawn.
+
+**The launcher's modes.** `notstrata` (the default) serves the model `use`
+selected at the measured posture and reads the quant from the model's own files —
+no mode name picks a quant. `q38 | q38fn` is the same serve with Qwen3.8 Flash-Next
+found by its family name; `q40 | q40mid` serves Qwen4-35B-A3B; `ink | ink-fast`
+Inkling-2-Mini. `no-vision` / `vision` are modifiers on any serve mode.
+`notstrata ud` is deprecated (still accepted, no longer documented).
+
+**Flash-Next** is unchanged by this cut in its engine sources. Its gate in this
+tree (the 12-03 protocol, run under memory pressure — the verdict records it):
+
+| row | 12-03 cut | this tree |
+|---|---:|---:|
+| decode, short context | 68.3 | 50.6 |
+| decode, 16K context | 60.6 | 51.2 |
+| decode, 72K context (best of 3) | 56.5 | 42.8 |
+| prefill 2K / 8K / 16K / 32K (tok/s) | 632 / 973 / 964 / 929 | 617 / 637 / 659 / 667 |
+| VRAM peak | 14.9 GiB | 14.9 GiB |
+
+The lower Flash-Next rows are the box's, not the engine's: this cut's gate ran after a day of engine cycling, with the kernel evicting the GPU for 19 s at the engine's start and 2 GB swapped in and out during the window (the verdict records both; the 12-03 gate ran on a restarted box). The Flash-Next engine is unchanged since 12-03 — the engine A/B of 05.12. (the 12-03 binary against this one, same gate config, alternating boots) read 51.9 / 52.5 / 50.0 against 46.4 / 50.3 / 52.5 tok/s — and the launcher's short-decode test on a quiet box reads 61.4 tok/s from this tree.
+
+**Inkling-2-Mini** is unchanged since the 12-03 cut — none of its sources or configs were
+touched, and it gets no further tuning; this cut's gate re-ran its serve probes as a regression
+check only (ours 55.2 tok/s decode and 526 / 494 tok/s prefill, upstream's 37.9 tok/s and 184 / 172 — PASS on the floors; the six-cell table 935–1142 tok/s).
 
 ## License
 

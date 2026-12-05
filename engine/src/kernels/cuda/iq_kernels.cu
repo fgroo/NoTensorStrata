@@ -1465,17 +1465,18 @@ __device__ __forceinline__ void row_dot_160_sub8(const uint8_t* row, const block
     }
 }
 
-// 147-verify: row_dot_80_sub16 for two rows (a gate row and its up row) at once, both rows' weight loads of a step issued
-// before either is applied; each row's sums are row_dot_80_sub16's, in its order (the same bits).
-template<int TY, int NC, bool EXACT_N = false, bool STAGE_GRID = false>
-__device__ __forceinline__ void row_dot2_80_sub16(const uint8_t* ra, const uint8_t* rb, const block_q8_1* x, const int (&off)[NC],
+// 04.12. (q4_lite): the row has XB calls - 80 at n_embd 2560, 64 at 2048 - and both loops are bounded by XB: for 80 that is
+// the arithmetic the function had (t, t+32, t+64 | t+16, t+48: the second loop stops at t+80), for 64 the 64-dot tree
+// (t, t+32 | t+16, t+48).  The first tree step, sa + a16, is row_dot_multi's shfl_xor(16).
+template<int TY, int NC, int XB, bool EXACT_N = false, bool STAGE_GRID = false>
+__device__ __forceinline__ void row_dot2_xb_sub16(const uint8_t* ra, const uint8_t* rb, const block_q8_1* x, const int (&off)[NC],
                                                   int n, int t, float (&sa)[NC], float (&sb)[NC],
                                                   const uint32_t* __restrict__ s_grid = nullptr) {
     using F = Fmt<TY>;
     using S = Split<TY>;
 #pragma unroll
     for (int c = 0; c < NC; ++c) { sa[c] = 0.0f; sb[c] = 0.0f; }
-    for (int k = t; k < 80; k += 32) {
+    for (int k = t; k < XB; k += 32) {
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         const typename S::W wa = S::template load<STAGE_GRID>(ra, kbx, iqs, s_grid);
         const typename S::W wb = S::template load<STAGE_GRID>(rb, kbx, iqs, s_grid);
@@ -1489,7 +1490,7 @@ __device__ __forceinline__ void row_dot2_80_sub16(const uint8_t* ra, const uint8
     float a16[NC], b16[NC];
 #pragma unroll
     for (int c = 0; c < NC; ++c) { a16[c] = 0.0f; b16[c] = 0.0f; }
-    for (int k = t + 16; k < 64; k += 32) {
+    for (int k = t + 16; k < XB; k += 32) {
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         const typename S::W wa = S::template load<STAGE_GRID>(ra, kbx, iqs, s_grid);
         const typename S::W wb = S::template load<STAGE_GRID>(rb, kbx, iqs, s_grid);
@@ -2078,6 +2079,14 @@ __global__ void __launch_bounds__(256) native_gu_pair_kernel(const unsigned long
     }
 }
 
+// 147-verify: row_dot_80_sub16 for two rows (a gate row and its up row) at once, both rows' weight loads of a step issued
+// before either is applied; each row's sums are row_dot_80_sub16's, in its order (the same bits).
+template<int TY, int NC, bool EXACT_N = false, bool STAGE_GRID = false>
+__device__ __forceinline__ void row_dot2_80_sub16(const uint8_t* ra, const uint8_t* rb, const block_q8_1* x, const int (&off)[NC],
+                                                  int n, int t, float (&sa)[NC], float (&sb)[NC],
+                                                  const uint32_t* __restrict__ s_grid = nullptr) {
+    row_dot2_xb_sub16<TY, NC, 80, EXACT_N, STAGE_GRID>(ra, rb, x, off, n, t, sa, sb, s_grid);
+}
 template<int TG, int TU, bool STAGE_GRID = kStageIqGrid<TG> && kStageIqGrid<TU>, bool SUB16 = true>
 __global__ void __launch_bounds__(256) native_gu_pair_multi_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                    const int32_t* __restrict__ grp_start,
@@ -2864,7 +2873,7 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_kernel(const float* _
 // of those columns.  Every value is the separate kernels': the dots are the same calls, gate and up are the same floats
 // (written to memory before), the product is rounded on its own as in swiglu_q8_1_entries_kernel, and q8_1_store is the
 // same.  It saves the gate/up round trip through memory and one launch per layer.
-template<int TG, bool STAGE_GRID>
+template<int TG, int XB, bool STAGE_GRID>
 __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                                const int32_t* __restrict__ grp_start,
                                                                const int32_t* __restrict__ n_groups,
@@ -2876,6 +2885,7 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
 #endif
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
+    const int xb = (int) (L.n_embd / 32);   // the row's calls: 80 (n_embd 2560) or 64 (q4_lite, 2048)
     STRATA_SHARED_ALIGN16_U32(s_grid_buf, IqGridWords<TG, STAGE_GRID>::value);
     const uint32_t* s_grid = stage_iq_grid<TG, STAGE_GRID>(s_grid_buf, threadIdx.x, 512);
     __shared__ float sh[GRP_NC][32];
@@ -2892,26 +2902,26 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
             const int n = min(GRP_NC, e1 - e);
             float gv[GRP_NC], uv[GRP_NC];
             if (n == 1) {
-                const int off1[1] = { ent_tok[e] * 80 };
+                const int off1[1] = { ent_tok[e] * xb };
                 float a1[1], b1[1];
-                row_dot2_80_sub16<TG, 1, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off1, 1, t, a1, b1, s_grid);
+                row_dot2_xb_sub16<TG, 1, XB, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off1, 1, t, a1, b1, s_grid);
                 gv[0] = a1[0]; uv[0] = b1[0];
             } else if (n == 2) {
-                const int off2[2] = { ent_tok[e] * 80, ent_tok[e + 1] * 80 };
+                const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
                 float a2[2], b2[2];
-                row_dot2_80_sub16<TG, 2, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off2, 2, t, a2, b2, s_grid);
+                row_dot2_xb_sub16<TG, 2, XB, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off2, 2, t, a2, b2, s_grid);
 #pragma unroll
                 for (int c = 0; c < 2; ++c) { gv[c] = a2[c]; uv[c] = b2[c]; }
             } else if (n == 3) {
-                const int off3[3] = { ent_tok[e] * 80, ent_tok[e + 1] * 80, ent_tok[e + 2] * 80 };
+                const int off3[3] = { ent_tok[e] * xb, ent_tok[e + 1] * xb, ent_tok[e + 2] * xb };
                 float a3[3], b3[3];
-                row_dot2_80_sub16<TG, 3, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off3, 3, t, a3, b3, s_grid);
+                row_dot2_xb_sub16<TG, 3, XB, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off3, 3, t, a3, b3, s_grid);
 #pragma unroll
                 for (int c = 0; c < 3; ++c) { gv[c] = a3[c]; uv[c] = b3[c]; }
             } else {
-                const int off4[4] = { ent_tok[e] * 80, ent_tok[e + 1] * 80, ent_tok[e + 2] * 80, ent_tok[e + 3] * 80 };
+                const int off4[4] = { ent_tok[e] * xb, ent_tok[e + 1] * xb, ent_tok[e + 2] * xb, ent_tok[e + 3] * xb };
                 float a4[4], b4[4];
-                row_dot2_80_sub16<TG, 4, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off4, 4, t, a4, b4, s_grid);
+                row_dot2_xb_sub16<TG, 4, XB, true, STAGE_GRID>(blob + g_off, blob + u_off, xq, off4, 4, t, a4, b4, s_grid);
 #pragma unroll
                 for (int c = 0; c < 4; ++c) { gv[c] = a4[c]; uv[c] = b4[c]; }
             }
@@ -4357,7 +4367,10 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
 // run native_gu_multi_kernel's 16-lane path (n_embd 2560, the split formats); bitwise the same hq.  Unset: on for a compute
 // capability 12.0 card (sm120_series.hpp; RTX PRO 5000, 6 pairs: decode +0.6% story, +0.9% code, +0.5% 8K, 6/6 each, the
 // same tokens), off elsewhere; STRATA_GU_SWIGLU=0 turns it off.
+int g_gu_swiglu_override = -1;   // the parity test's A/B of the fused gate/up + SwiGLU + q8_1 launch (04.12.); -1: the rule below
+bool g_gu_swiglu_ran = false;    // set by launch_gu_swiglu when it launched (the parity test reads it)
 bool gu_swiglu_on() {
+    if (g_gu_swiglu_override >= 0) return g_gu_swiglu_override != 0;
     static const int env = [] { const char* v = std::getenv("STRATA_GU_SWIGLU"); return v != nullptr ? (std::atoi(v) != 0 ? 1 : 0) : -1; }();
     if (env >= 0) return env != 0;
 #if defined(__HIPCC__)
@@ -4383,19 +4396,26 @@ bool launch_gu_swiglu(const NativeExpertLayout& L, int64_t gy, cudaStream_t s, c
     if constexpr (!kSplit<TG>) {
         return false;
     } else {
-        if (g_old_kernels || split_off<TG>() || g_no_sub16_gu || L.had_block != 0 || L.n_embd != 2560 || L.n_ff % 32 != 0 || L.n_ff <= 0) return false;
-        // the 16-lane rows assume 80 dots a row (as launch_gu): the 256-value K-quants and the APR trellis types (TQ2_T /
-        // TQK6 gate/up: qk 128, ipb 8) have 160 at n_embd 2560 and take launch_gu's full-warp multi kernel.  Gyro-S (TQK6
-        // gate/up) went through here on every 12.0 card from 147-verify on: half of each gate/up row, looping answers.
-        if ((L.n_embd / Fmt<TG>::qk) * Fmt<TG>::ipb != 80) return false;
+        // 04.12. (q4_lite): a row of 80 calls (n_embd 2560) or 64 (2048); the 256-value K-quants and the APR trellis types (qk 128,
+        // ipb 8: 160 calls at 2560) take launch_gu's full-warp multi kernel, as before
+        const int gu_dots = (int) ((L.n_embd / Fmt<TG>::qk) * Fmt<TG>::ipb);
+        if (g_old_kernels || split_off<TG>() || g_no_sub16_gu || L.had_block != 0 || (gu_dots != 80 && gu_dots != 64) ||
+            L.n_ff % 32 != 0 || L.n_ff <= 0) return false;
         const dim3 grid((unsigned) (L.n_ff / 32), (unsigned) gy);
         bool stage = false;
         if constexpr (kStageIqGrid<TG>) stage = g_stage_grid && !((TG == 18 || TG == 21) && !stage_tables_on()) && !(kTqType<TG> && !tq_stage_on());
+        g_gu_swiglu_ran = true;
         if constexpr (kStageIqGrid<TG>) {
-            if (stage) native_gu_swiglu_kernel<TG, true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
-            else native_gu_swiglu_kernel<TG, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            if (gu_dots == 64) {
+                if (stage) native_gu_swiglu_kernel<TG, 64, true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+                else native_gu_swiglu_kernel<TG, 64, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            } else {
+                if (stage) native_gu_swiglu_kernel<TG, 80, true><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+                else native_gu_swiglu_kernel<TG, 80, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            }
         } else {
-            native_gu_swiglu_kernel<TG, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            if (gu_dots == 64) native_gu_swiglu_kernel<TG, 64, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            else native_gu_swiglu_kernel<TG, 80, false><<<grid, 512, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
         }
         return true;
     }
@@ -5428,6 +5448,9 @@ constexpr bool nib_layout(const NativeExpertLayout& L) {
 
 void iq_set_old_kernels(bool old) { g_old_kernels = old; }
 bool iq_old_kernels() { return g_old_kernels; }
+void iq_set_no_sub16_gu(bool v) { g_no_sub16_gu = v; }
+void iq_set_gu_swiglu(int v) { g_gu_swiglu_override = v; }
+bool native_expert_gu_swiglu_ran() { const bool r = g_gu_swiglu_ran; g_gu_swiglu_ran = false; return r; }   // the parity test: did the fused launch run?   // the parity test's A/B of the 16-lane gate/up rows (04.12.)
 
 bool iq_supported(int t) noexcept { return is_iq(t); }
 // BF16 and Q6_K: embedding only (dq_dispatch has them; no expert or prompt-path kernels take them)

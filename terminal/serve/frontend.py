@@ -202,6 +202,28 @@ def use_family(family: str | None) -> None:
     EFFORT.update(_EFFORT_QWEN)
 
 
+_EFFORT_MAP: dict = {}
+
+
+def use_effort_map(mapping: dict | None) -> None:
+    """The config's "reasoning_effort_map" (04.12.): a client's level word -> the level word THIS model's template
+    takes, read before the family table EFFORT.  For a model whose template names the levels its own way: Qwen4-35B-A3B's
+    knows xhigh / high / low / off and stops with 'Unexpected reasoning effort medium', where the Qwen table here makes
+    medium a template error, minimal 'thinking off' and high xhigh (Flash-Next's words).  {"minimal": "low", "medium":
+    "high", "max": "xhigh", ...} is the official Qwen4 fallback table; a null value is 'thinking off'.  Module state,
+    like use_family."""
+    global _EFFORT_MAP
+    _EFFORT_MAP = {str(k).strip().lower(): v for k, v in (mapping or {}).items()}
+
+
+def _template_level(key: str):
+    """A level word as the template takes it: the config's map first, else the family's table (the word itself when
+    the table lacks it: the old EFFORT.get('low', 'low') fallbacks).  None = the thinking off."""
+    if key in _EFFORT_MAP:
+        return _EFFORT_MAP[key]
+    return EFFORT.get(key, key)
+
+
 def effort_kwargs(value) -> dict:
     """A reasoning effort as given by a client -> the template's kwargs."""
     if value is None or value == "":
@@ -224,9 +246,9 @@ def effort_kwargs(value) -> dict:
             return {"reasoning_effort": num}
     except (TypeError, ValueError):
         pass
-    if key not in EFFORT:
+    if key not in EFFORT and key not in _EFFORT_MAP:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
-    level = EFFORT[key]
+    level = _template_level(key)
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
 
 
@@ -241,8 +263,9 @@ def budget_effort(tokens) -> dict:
         n = int(tokens)
     except (TypeError, ValueError):
         return {}
-    level = EFFORT.get("low", "low") if n < 2048 else EFFORT.get("medium", "medium") if n < 8192 else EFFORT["high"]
-    return {"reasoning_effort": level}
+    word = "low" if n < 2048 else "medium" if n < 8192 else "high"
+    level = _template_level(word)                   # the config's reasoning_effort_map first (04.12.), then the family's table
+    return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
 
 
 def _has_image(content) -> bool:
@@ -739,6 +762,10 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     given = req.get("reasoning_effort")
     # `false` is a level (thinking off, effort_kwargs): an `or` between the two fields dropped it
     kwargs.update(effort_kwargs(given if given is not None and given != "" else reasoning.get("effort")))
+    # 04.12.: a top-level enable_thinking (OpenAI-compatible agent clients send it beside the model) reads like the one
+    # in chat_template_kwargs below: false = the thinking off, whatever level was given
+    if req.get("enable_thinking") is False:
+        kwargs = {"enable_thinking": False}
     # the vLLM / llama.cpp convention: {"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "low"}}
     # A truthy non-object ("x", 5, [1]) has no .items(): name the field as a 400, as messages (#460) and tools (#592)
     # do, instead of an AttributeError caught by the generic malformed-request handler. Falsy values stay ignored.
@@ -750,6 +777,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
             kwargs = {"enable_thinking": False}
         elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
+        elif k == "preserve_thinking" and isinstance(v, bool):
+            kwargs["preserve_thinking"] = v      # 04.12.: Qwen4's template keeps earlier turns' reasoning by default; a client may say otherwise
     return _env_to_user(_late_system_to_user(messages)), tools, kwargs
 
 

@@ -29,6 +29,13 @@ namespace strata::kernels {
 bool qsa_prompt_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream);
 
+/// HIP only (qsa_prompt_attn_w32.cu): `qsa_prompt_attn_batch` for FP16 KV on a wave32 device - one block per (query,
+/// KV head), FP32 products on the pool values with the sums in another order (FP32-level, not bitwise; bounded by
+/// qsa_prompt_attn_parity).  False (nothing launched) off HIP, on wave64 devices, with STRATA_NO_WAVE32_PATTN set, or
+/// for any other KV format: the caller keeps qsa_decode_attn_batch.
+bool qsa_prompt_attn_batch_w32(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
+                               int64_t cap, const QsaShapes& s, float* attn, int64_t n_q, void* stream);
+
 /// HIP only (false in every other build and for every pool/device the matrix-core kernel does not take): the same attention
 /// with the layer's output gate applied in the epilogue - o16[t * ld16 + h * 256 + d] = half(attn * sigmoid(gate)) with
 /// gate = qf[t, h, 256 + d] (qf is [n_q, 24, 512], q | gate per head): the bits `qsa_prompt_attn_batch` followed by the

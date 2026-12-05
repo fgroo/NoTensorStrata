@@ -1,14 +1,15 @@
 // src/kernels/hc_persist_parity.cpp - the STRATA_HC_PERSIST=1 hyper-connection read (one persistent kernel) against the
 // default multi read (fused_gr_read_multi).
 //
-// Real geometry (n_embd 2560, hc 4, hc_lr 320), every T = 1..8, the pending write applied and the inject rows on, as the
-// verifier calls it. The persistent read sums in another order, so it is bounded, not bitwise: every output (the mixed
+// The compiled geometry (n_embd, hc, hc_lr from core/geometry.hpp), every T = 1..8, the pending write applied and the
+// inject rows on, as the verifier calls it. The persistent read sums in another order, so it is bounded, not bitwise: every output (the mixed
 // row, the inject outputs, the written R) must be finite and within 1e-4 of the default read relative to its largest
-// magnitude, and two runs of the persistent read must agree bit for bit. Where the card does not hold the 80 blocks at
+// magnitude, and two runs of the persistent read must agree bit for bit. Where the card does not hold all blocks at
 // once (or on CUDA, where the read is not built) the read reports that it did not run and the test passes as a skip.
 // `--off`: with STRATA_HC_PERSIST unset the persistent read must never run (the default path is untouched).
 // GPU, synthetic, no model.
 #include "strata/kernels/fused_gr.hpp"
+#include "strata/core/geometry.hpp"
 
 #include <cuda_runtime.h>
 
@@ -28,7 +29,9 @@
 namespace k = strata::kernels;
 
 namespace {
-constexpr int N = 2560, HC = 4, D = N * HC, LR = 320, TM = 8;
+constexpr int N = (int) strata::core::kCompiledGeometry.n_embd, HC = (int) strata::core::kCompiledGeometry.hc,
+              D = N * HC, LR = (int) strata::core::kCompiledGeometry.hc_lr, TM = k::kFusedGrMaxT;
+static_assert(TM == 8, "every T = 1..8");
 void ck(cudaError_t e, const char* w) {
     if (e != cudaSuccess) {
         std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e));

@@ -4829,10 +4829,11 @@ void hc_q8_to_bf16(const void* codes, const float* scales, uint16_t* out, long l
 }
 
 // ================================== the read as ONE persistent kernel (opt-in STRATA_HC_PERSIST=1, CUDA + HIP) ==============
-// 80 blocks that must all be resident (a start-up run per T decides; larger T keep the default read) and two grid
+// N / 32 blocks that must all be resident (80 for Flash-Next, 64 at q4_lite; a start-up run per T decides, larger T keep
+// the default read) and two grid
 // barriers on an atomic counter.  Block b: (A) stages R' * w_norm for columns [128 b, 128 b + 128) (one stream) and writes
-// that slice's sum of squares and the UNSCALED partial dots of the 320 down + 4 inject rows (the v3 identity
-// w . xn = sum_c rs[c] (w[:, c] . x'[c])); barrier; (B) rs per stream, then rows (k, r) = b + 80 j reduced to lo / inject;
+// that slice's sum of squares and the UNSCALED partial dots of the LR down + HC inject rows (the v3 identity
+// w . xn = sum_c rs[c] (w[:, c] . x'[c])); barrier; (B) rs per stream, then rows (k, r) = b + NB j reduced to lo / inject;
 // barrier; (C) the up projection read straight from VRAM, a thread pair per row, the epilogue as gr_up_kernel.
 // ANOTHER SUMMATION ORDER than the default read (not bitwise; the init check bounds the difference).  Only the verifier's hyper-connection reads use it: they run on one stream per card (both pipeline
 // verifiers share it), so two of these kernels never wait on each other; the drafter's reads keep the default kernels.
@@ -4855,6 +4856,10 @@ __device__ __forceinline__ T shfl_xor_persist(T v, int mask) {
 // gfx1030 and is gone: the 13 MB are read once from VRAM whichever way.
 constexpr int NB = N / 32, SL = D / NB, SPS = N / SL, UPC = N / NB, NR = LR + HC;   // 80 blocks for Flash-Next: 32 up columns a block
 static_assert(UPC * HC * 2 == THREADS, "a thread pair per up row");
+// (C): a thread pair covers an up row of LR values, LRH each; LRU uint4 of weights that is, LRB a batch (all of them at once
+// costs registers).  hc_lr 320: 20 chunks a thread, five a batch; 256: 16 a thread, four a batch - none stepped past
+constexpr int LRH = LR / 2, LRU = LRH / 8, LRB = (LRU % 5 == 0) ? 5 : 4;
+static_assert(LR % 16 == 0 && LRU % LRB == 0, "an up row in whole uint4 batches");
 struct PArgs {
     FusedGrArgs a[kFusedGrMaxT];
     float* part;        // [T][NR][NB]
@@ -4864,7 +4869,7 @@ struct PArgs {
     double* partd;      // STRATA_HC_PERSIST=3 (a reference only): the partial dots and sums of squares in double
     double* sspd;
 };
-// Returns false when the read was aborted: a block waited longer than `ticks` (the 80 blocks were not all resident - the
+// Returns false when the read was aborted: a block waited longer than `ticks` (the N / 32 blocks were not all resident - the
 // start-up check finds that out by running every T with a short timeout) or another block aborted.  Then every block
 // leaves the kernel; the outputs are not written completely and bar[48] stays set until the host clears the words.
 __device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned long long ticks) {
@@ -4958,7 +4963,7 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     const int tid = threadIdx.x, lane = tid & 31, b = blockIdx.x;
     const FusedGrArgs& a0 = f.a[0];
     // (A) block b: columns [128 b, 128 b + 128) of D (one stream): R' * w_norm into LDS, the slice's sum of squares, and
-    // the UNSCALED partial dots of the 320 down + 4 inject rows (w . xn = sum_c rs[c] (w[:, c] . x'[c]))
+    // the UNSCALED partial dots of the LR down + HC inject rows (w . xn = sum_c rs[c] (w[:, c] . x'[c]))
     const int c_b = b / SPS, col0 = b * SL;
     if (tid < T * (SL / 4)) {
         const int k = tid / (SL / 4), o4 = tid - k * (SL / 4);
@@ -5007,7 +5012,7 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
             }
     }
     if (!grid_sync(f.bar, f.timeout_ticks)) return;
-    // (B) rs per stream (every block), then rows (k, r) = b + 80 j reduced to lo / inject by the blocks in turn
+    // (B) rs per stream (every block), then rows (k, r) = b + NB j reduced to lo / inject by the blocks in turn
     if (tid < T * HC) {
         const int k = tid / HC, c = tid - k * HC;
         float rr;
@@ -5065,21 +5070,21 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     {
         const int d0 = b * UPC;
         const int ur = tid >> 1, uh = tid & 1, uc = ur / UPC, udd = ur - uc * UPC, ui = uc * N + d0 + udd;
-        const uint4* w4u = reinterpret_cast<const uint4*>(a0.w_up + (size_t) ui * LR) + uh * 20;
+        const uint4* w4u = reinterpret_cast<const uint4*>(a0.w_up + (size_t) ui * LR) + uh * LRU;
         A v[T];
 #pragma unroll
         for (int k = 0; k < T; ++k) v[k] = 0;
 #pragma unroll 1
-        for (int j0 = 0; j0 < 20; j0 += 5) {   // five chunks a batch (all twenty at once costs registers)
-            uint4 w[5];
+        for (int j0 = 0; j0 < LRU; j0 += LRB) {
+            uint4 w[LRB];
 #pragma unroll
-            for (int q = 0; q < 5; ++q) w[q] = __ldg(w4u + j0 + q);
+            for (int q = 0; q < LRB; ++q) w[q] = __ldg(w4u + j0 + q);
 #pragma unroll
-            for (int q = 0; q < 5; ++q)
+            for (int q = 0; q < LRB; ++q)
 #pragma unroll
                 for (int k = 0; k < T; ++k) {
-                    if constexpr (DP) v[k] += dot8d(w[q], &lo[k][uh * 160] + (j0 + q) * 8);
-                    else v[k] += dot8(w[q], &lo[k][uh * 160] + (j0 + q) * 8);
+                    if constexpr (DP) v[k] += dot8d(w[q], &lo[k][uh * LRH] + (j0 + q) * 8);
+                    else v[k] += dot8(w[q], &lo[k][uh * LRH] + (j0 + q) * 8);
                 }
         }
         float acc[T];
@@ -5290,14 +5295,14 @@ void fused_gr_persist_init() {
         return;
     }
     if (max_t == 0) {
-        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: 80 blocks are not resident at once on %d "
-                             "multiprocessors (the check timed out)\n", dev, mp);
+        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: %d blocks are not resident at once on %d "
+                             "multiprocessors (the check timed out)\n", dev, hcp::NB, mp);
         return;
     }
     st.max_t = max_t;
     std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1: the verifier's hyper-connection read runs as one "
-                         "persistent kernel (80 blocks on %d multiprocessors, up to %d tokens; %d token counts timed out in "
-                         "the check; checked against the default read, max relative difference %.2g)\n", dev, mp, max_t,
+                         "persistent kernel (%d blocks on %d multiprocessors, up to %d tokens; %d token counts timed out in "
+                         "the check; checked against the default read, max relative difference %.2g)\n", dev, hcp::NB, mp, max_t,
                  timeouts, worst);
 }
 

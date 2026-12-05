@@ -276,12 +276,81 @@ def convert(name: str, type_name: str, raw: np.ndarray, compat_bf16: bool):
     return "2", data, len(data), rec
 
 
+def qwen4_fused_splits(model: Model) -> dict:
+    """The Qwen4-35B-A3B GGUF merges tensors that the engine's layout keeps apart.  llama.cpp's
+    src/models/qwen4exp.cpp (create_merged) writes them in this order:
+
+      attn_qkv_gate.weight    = [attn_qkv | attn_gate]        QKV first, then the gate
+      ssm_beta_alpha.weight   = [ssm_beta | ssm_alpha]        beta first, then alpha
+      hc_*_down_inject.weight = [hc_*_down | hc_*_inject]     down first, then inject
+
+    All are row-major in the output dimension (GGUF ne1), so each part is a contiguous row range.  Returns
+    source name -> [(target name, first row, end row, target shape)]; empty for every other model.
+    """
+    meta = model.files[0].metadata
+    if meta.get("general.architecture") != "qwen4exp":
+        return {}
+    if "qwen4exp.nextn_predict_layers" not in meta or not any(
+            n.endswith(".attn_qkv_gate.weight") for n in model.where):
+        return {}
+    p = "qwen4exp."
+    n_layers = int(meta[p + "block_count"])
+    n_embd = int(meta[p + "embedding_length"])
+    state = int(meta[p + "ssm.state_size"])
+    group = int(meta[p + "ssm.group_count"])
+    inner = int(meta[p + "ssm.inner_size"])
+    hc = int(meta[p + "hyper_connection.count"])
+    lr = int(meta[p + "hyper_connection.low_rank"])
+    hc_dim = hc * n_embd
+    qkv_w = 2 * state * group + inner          # 2*128*16 + 4096 = 8192
+    gate_w = inner                             # 4096
+    beta_w = inner // state                    # time_step_rank = 32
+    out = {}
+    for l in range(n_layers):
+        b = "blk.%d." % l
+        qkv = model.where.get(b + "attn_qkv_gate.weight")
+        if qkv is not None and qkv[1].shape[1] == qkv_w + gate_w:
+            out[b + "attn_qkv_gate.weight"] = [
+                (b + "attn_qkv.weight", 0, qkv_w, (n_embd, qkv_w)),
+                (b + "attn_gate.weight", qkv_w, qkv_w + gate_w, (n_embd, gate_w)),
+            ]
+        ba = model.where.get(b + "ssm_beta_alpha.weight")
+        if ba is not None:
+            out[b + "ssm_beta_alpha.weight"] = [
+                (b + "ssm_beta.weight", 0, beta_w, (n_embd, beta_w)),
+                (b + "ssm_alpha.weight", beta_w, 2 * beta_w, (n_embd, beta_w)),
+            ]
+        for which, width in (("attn", lr), ("ffn", lr)):
+            src = b + "hc_%s_down_inject.weight" % which
+            fused = model.where.get(src)
+            if fused is not None and fused[1].shape[1] == width + hc:
+                out[src] = [
+                    (b + "hc_%s_down.weight" % which, 0, width, (hc_dim, width)),
+                    (b + "hc_%s_inject.weight" % which, width, width + hc, (hc_dim, hc)),
+                ]
+    return out
+
+
+def split_source_rows(model: Model, src: str, spec, compat_bf16: bool):
+    """Dequantize one fused tensor and yield (target name, target shape, kind, bytes, dst_bytes, record)."""
+    g, t, mm, p = model.where[src]
+    values = dequantize(tensor_bytes(mm, g, t), t.type_name).reshape(int(t.shape[1]), int(t.shape[0]))
+    for name, r0, r1, shape in spec:
+        part = np.ascontiguousarray(values[r0:r1, :])
+        got = convert(name, "F32", np.frombuffer(part.tobytes(), dtype=np.uint8), compat_bf16)
+        if isinstance(got, str):
+            raise ValueError(got)
+        kind, data, dst_bytes, rec = got
+        yield name, shape, kind, data, dst_bytes, rec
+
+
 def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     """Every non-expert tensor of the model: the floats the engine reads from the pack into dense.bin in the form it
     reads them (FORM; converted when stored otherwise, see above), quantized ones served natively from the GGUF."""
     todo, problems = [], []
+    splits = qwen4_fused_splits(model)
     for name, (g, t, mm, p) in model.where.items():
-        if is_expert(t.name) or t.name in NOT_IN_PACK:
+        if is_expert(t.name) or t.name in NOT_IN_PACK or name in splits:
             continue
         if len(t.shape) > 2:
             print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
@@ -335,6 +404,28 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
             pad = (-len(data)) % ALIGN
             fo.write(b"\0" * pad)
             at += len(data) + pad
+        for src_name, spec in splits.items():
+            g, t, mm, p = model.where[src_name]
+            src_sha = hashlib.sha256(tensor_bytes(mm, g, t).tobytes()).hexdigest()
+            try:
+                parts = list(split_source_rows(model, src_name, spec, compat_bf16))
+            except ValueError as e:
+                print(str(e))
+                fo.close()
+                (out / "dense.bin.tmp").unlink(missing_ok=True)
+                return 1
+            for name, shape, kind, data, dst_bytes, rec in parts:
+                ne0, ne1 = int(shape[0]), int(shape[1])
+                rec = {"name": name, "shard": p.name, **rec, "source_tensor": src_name, "source_sha256": src_sha}
+                records.append(rec)
+                if "--compat-bf16" in rec["method"]:
+                    converted.append({"name": name, "source_type": t.type_name, "bytes": len(data)})
+                rows.append([name, "0", kind, str(at), str(len(data)), "0", str(dst_bytes), str(ne0), str(ne1),
+                             "0", "0", "0", "1"] + ["0"] * 7)
+                fo.write(data)
+                pad = (-len(data)) % ALIGN
+                fo.write(b"\0" * pad)
+                at += len(data) + pad
     write_index(out, rows, src, served, 0, publish=False)
     conv = out / "conversions.json.tmp"
     conv.write_text(json.dumps({
@@ -437,7 +528,14 @@ def expert_layout(model: Model, src: pathlib.Path):
     shards do not start their data section at the same byte, so one role's data_start must not be used for
     another's (per-role data_start as in #255, gopinath87607)."""
     T = {n: w[1] for n, w in model.where.items()}
+    meta = model.files[0].metadata
     exps = [n for n in T if n.startswith("blk.") and n.endswith("_exps.weight")]
+    # An in-file MTP block is not a routing layer of the trunk: the engine's table has exactly n_layers entries
+    # (Qwen4-35B-A3B: block_count 41, nextn_predict_layers 1 -> 40).  Its experts come from the drafter, if any.
+    n_mtp = int(meta.get("qwen4exp.nextn_predict_layers", 0) or 0)
+    if n_mtp > 0:
+        trunk = int(meta["qwen4exp.block_count"]) - n_mtp
+        exps = [n for n in exps if int(n.split(".")[1]) < trunk]
     if not exps:
         return "the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)"
     n_layers = 1 + max(int(n.split(".")[1]) for n in exps)
@@ -660,7 +758,7 @@ def main() -> int:
         a.experts_bin = True   # the GGUF holds the weights without the scale tails: the engine must read experts.bin
     # ---- prism.hadamard: rotated experts need hadamard.txt beside native_experts.txt, which becomes v5 so an engine
     # that cannot rotate refuses the pack (instead of running the folded experts on unrotated activations)
-    t0 = layout[0][5]
+    t0 = layout[0][-1]   # the tensors tuple is the layout's LAST field: upstream's [5] was right for its 6-wide tuple; this tree's rung added up_type (7 wide) and [5] became blob, an int (04.12.: crashed on the first Qwen4 pack)
     had = hadamard_spec(g.metadata, layout, int(t0[0].shape[0]), int(t0[2].shape[0]))
     if isinstance(had, str) and not had.startswith("# strata hadamard"):
         print("prism.hadamard: " + had)

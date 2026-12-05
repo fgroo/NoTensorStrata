@@ -457,6 +457,48 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
             std::printf("          gpu decode-once vs per-entry kernels: %s\n", same ? "bitwise equal" : "MISMATCH");
             if (!same) ++failures;
         }
+        {   // 04.12.: the 16-lane sub-warp gate/up rows (native_gu_multi_kernel's SUB16 path) against the full-warp
+            // multi kernel on the same inputs, bitwise: the sub-warp rows claim row_dot_multi's addition tree
+            std::vector<float> full_g(got_g.size()), sub_g(got_g.size());
+            strata::kernels::iq_set_no_sub16_gu(true);
+            cudaMemset(dout, 0xFF, got_g.size() * 4);
+            strata::kernels::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, 1, NT, dxq, dscr, dout, s);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(full_g.data(), dout, full_g.size() * 4, cudaMemcpyDeviceToHost);
+            strata::kernels::iq_set_no_sub16_gu(false);
+            cudaMemset(dout, 0xFF, got_g.size() * 4);
+            strata::kernels::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, 1, NT, dxq, dscr, dout, s);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(sub_g.data(), dout, sub_g.size() * 4, cudaMemcpyDeviceToHost);
+            strata::kernels::iq_set_no_sub16_gu(false);   // the engine's default (the env is unset here)
+            size_t nd2 = 0;
+            for (size_t i = 0; i < sub_g.size(); ++i) nd2 += std::memcmp(&sub_g[i], &full_g[i], 4) != 0;
+            std::printf("          gpu sub-warp (16-lane) vs full-warp gate/up rows: %zu of %zu floats differ in any bit (rel %.2e)\n",
+                        nd2, sub_g.size(), rel(sub_g, full_g));
+            if (nd2 != 0) ++failures;
+        }
+        {   // 04.12.: the fused gate/up + SwiGLU + q8_1 launch (native_gu_swiglu_kernel, STRATA_GU_SWIGLU=1) against the
+            // separate kernels on the same inputs, bitwise (q4_lite: rows of 64 calls; the fused kernel's two-row dot is
+            // the 64-dot tree of row_dot_multi)
+            std::vector<float> sep_g(got_g.size()), fus_g(got_g.size());
+            strata::kernels::iq_set_gu_swiglu(0);
+            cudaMemset(dout, 0xFF, got_g.size() * 4);
+            strata::kernels::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, 1, NT, dxq, dscr, dout, s);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(sep_g.data(), dout, sep_g.size() * 4, cudaMemcpyDeviceToHost);
+            strata::kernels::iq_set_gu_swiglu(1);
+            cudaMemset(dout, 0xFF, got_g.size() * 4);
+            strata::kernels::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, 1, NT, dxq, dscr, dout, s);
+            strata::kernels::iq_set_gu_swiglu(-1);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(fus_g.data(), dout, fus_g.size() * 4, cudaMemcpyDeviceToHost);
+            const bool fused_ran = strata::kernels::native_expert_gu_swiglu_ran();
+            size_t nd3 = 0;
+            for (size_t i = 0; i < fus_g.size(); ++i) nd3 += std::memcmp(&fus_g[i], &sep_g[i], 4) != 0;
+            std::printf("          gpu fused gu+swiglu+q8_1 vs separate kernels: %s, %zu of %zu floats differ in any bit\n",
+                        fused_ran ? "ran" : "NOT TAKEN at this shape", nd3, fus_g.size());
+            if (!fused_ran || nd3 != 0) ++failures;
+        }
         {   // (d) the GPU dequantizers (prompt path: iq_dequant_f32/_f16; embedding: iq_embed_rows) against to_float
             float* dq = nullptr;
             uint16_t* dh = nullptr;
@@ -513,7 +555,7 @@ int check_blob(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int se
     // Q5_0 down used to sit at 2.1e-2 .. 3.1e-2 (the offset from the original activation sum); with the quantized sum it is as accurate as the rest
     const double gpu_limit = f.d_type == 6 ? 1.8e-2 : 3e-2;
     const bool ok = ec < 3e-2 && eg < gpu_limit && std::isfinite(ec) && std::isfinite(eg);
-                                             : ggml_type_name((ggml_type) f.gu_type);
+    const std::string gu_name = ggml_type_name((ggml_type) f.gu_type);   // 04.12.: the ternary's head was lost in a merge; the type name is the general case
     std::printf("%-9s %-14s blob %8zu  cpu rel %.2e  gpu rel %.2e  cpu-gpu %.2e  %s\n", label.c_str(),
                 gu_name.c_str(), f.bytes, ec, eg, ecg, ok ? "ok" : "FAIL");
     return failures + (ok ? 0 : 1);

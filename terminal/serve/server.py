@@ -4398,6 +4398,7 @@ class Service:
         self.think_end = "</think>"                    # the model family's thinking-close marker (the
                                                        # config's "think_end": inkling2 "<|content_text|>")
         self.config_effort = None                     # #1641: the config's "reasoning_effort": the level for requests with none
+        self.no_think_switch = False                   # 04.12. (the config's "no_think_switch"): /no_think in the last user message = the thinking off
         self.keep_awake = None                        # #1727 (opt-in): serve.keepawake.KeepAwake, the config's "prevent_sleep"
         self.fifo = threading.Lock()
         self.slot_save_path = None                    # --slot-save-path: /slots/0?action=save|restore (off when None)
@@ -4521,6 +4522,30 @@ class Service:
         self.family = family
         import serve.frontend as _frontend
         _frontend.use_family(family)
+
+    def set_effort_map(self, mapping: dict | None) -> None:
+        """The config's "reasoning_effort_map": a client's level word -> the word this model's template takes
+        (serve.frontend.use_effort_map; 04.12.: Qwen4-35B-A3B's template answers 400 to medium)."""
+        import serve.frontend as _frontend
+        _frontend.use_effort_map(mapping)
+
+    def no_think_kwargs(self, kwargs, messages):
+        """The config's "no_think_switch" (04.12.): /no_think in the LAST user message turns the thinking off for a
+        request that names no level.  The model's own template has no such switch (Qwen4's: Flash-Next's reads it in
+        prose); the text stays in the prompt.  The server's own 'thinking expected' reads the same kwargs, so the switch
+        is made before anything is rendered."""
+        if not self.no_think_switch or kwargs.get("reasoning_effort") is not None or "enable_thinking" in kwargs:
+            return kwargs
+        for message in reversed(messages):
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            text = message.get("content")
+            if isinstance(text, list):
+                text = " ".join(p.get("text", "") for p in text if isinstance(p, dict))
+            if isinstance(text, str) and "/no_think" in text:
+                return {**kwargs, "enable_thinking": False}
+            break
+        return kwargs
 
     _force_text = None
 
@@ -5749,6 +5774,7 @@ class Service:
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
         prompt; with thinking, Service.run writes it once the thinking is over."""
+        kwargs = self.no_think_kwargs(kwargs, messages)
         # `cancel` (#1999): set when the client hangs up; the downloads, the wait for the turn and the encodes stop
         # between pictures and raise ClientGone
         # Cached tool images are references in browser history, never arbitrary file paths or huge base64 strings.
@@ -8827,7 +8853,7 @@ def make_handler(svc: Service):
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
-            self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
+            self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, svc.no_think_kwargs(kw, messages), store=False))})
 
         def _anthropic(self, req):
             svc.load()
@@ -9905,11 +9931,33 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         raise SystemExit(f"[strata] config \"prevent_sleep\" must be true or false, not {cfg['prevent_sleep']!r}")
     from serve.keepawake import KeepAwake
     svc.keep_awake = KeepAwake.create(cfg.get("prevent_sleep") is True)      # #1727: opt-in, Windows only
+    # 04.12.: the config's default level may be a word of THIS model's own table (its reasoning_effort_map: Qwen4's xhigh)
+    # - beyond the server's none / low / medium / high, which stay the words for a model without a map
+    _map_words = {str(k).strip().lower() for k in cfg["reasoning_effort_map"]} if isinstance(cfg.get("reasoning_effort_map"), dict) else set()
     if cfg.get("reasoning_effort") is not None:         # #1641: the thinking level of requests that name none
         try:
-            svc.config_effort = clean_shared_defaults({"reasoning_effort": cfg["reasoning_effort"]}, hy4=hy4_kind.is_hy4(cfg)).get("reasoning_effort")
+            _lvl = cfg["reasoning_effort"]
+            if isinstance(_lvl, str) and _lvl.strip().lower() in _map_words:
+                svc.config_effort = _lvl.strip().lower()
+            else:
+                svc.config_effort = clean_shared_defaults({"reasoning_effort": _lvl}, hy4=hy4_kind.is_hy4(cfg)).get("reasoning_effort")
         except ValueError as e:
             raise SystemExit(f"[strata] config {e}")
+    if cfg.get("reasoning_effort_map") is not None:      # 04.12.: a client's level words in this model's template words
+        _em = cfg["reasoning_effort_map"]
+        if not isinstance(_em, dict) or not _em or \
+                not all(isinstance(k, str) and k.strip() and (v is None or (isinstance(v, str) and v.strip())) for k, v in _em.items()):
+            raise SystemExit(f"[strata] config \"reasoning_effort_map\" must be an object of level words to level words "
+                             f"(null = thinking off), not {_em!r}")
+        svc.set_effort_map(_em)
+        print("[strata] reasoning_effort_map: " + ", ".join(f"{k} -> {'thinking off' if v is None else v}" for k, v in _em.items())
+              + " (the config's reasoning_effort_map: a client's level word -> this model's template level)", flush=True)
+    if cfg.get("no_think_switch") is not None and not isinstance(cfg["no_think_switch"], bool):
+        raise SystemExit(f"[strata] config \"no_think_switch\" must be true or false, not {cfg['no_think_switch']!r}")
+    svc.no_think_switch = cfg.get("no_think_switch") is True
+    if svc.no_think_switch:
+        print("[strata] /no_think in the last user message turns the thinking off for a request that names no level "
+              "(the config's no_think_switch)", flush=True)
     line = thinking_level_line(svc.config_effort, svc.inkling)
     if line:
         print(line, flush=True)

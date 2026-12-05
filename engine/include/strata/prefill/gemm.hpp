@@ -65,6 +65,12 @@ public:
     /// Y's own rows.  Off (default): every call is what it was.  Set by Prefill::init, together with set_act_f16.
     void set_f16_io(bool on) { f16_io_ = on; }
 
+    /// Opt-in per-call flag: when armed before a single-slice f16_inplace() GEMM (and !dbg_nan && !f16_range), skips
+    /// widen_rows_f16 and leaves Y's rows packed as FP16 (at float* row stride ldy).  Cleared by the GEMM call;
+    /// take_raw_f16() returns true iff widening was skipped so the caller can pass f16_in=true to the consumer.
+    void arm_raw_f16(bool on = true) { arm_raw_f16_ = on; }
+    bool take_raw_f16() { const bool r = last_raw_f16_; last_raw_f16_ = false; return r; }
+
     /// Caller-owned buffers only: the scratch and workspace moved (the prompt path laid its buffers out again).
     void rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes);
 
@@ -115,6 +121,8 @@ private:
     void* mxfp8_state_ = nullptr;     // CUDA 12.8+ sm_120+: cuBLASLt MXFP8 (VEC32_UE8M0) dense prefill state
     size_t ws_bytes_ = 0;
     bool f16_io_ = false;
+    bool arm_raw_f16_ = false;
+    bool last_raw_f16_ = false;
     /// cuBLAS 12 answers the default FP16 algorithm of a few (N, K) shapes with CUBLAS_STATUS_INTERNAL_ERROR once
     /// another CUDA device in the process has initialized its context (issue #1650, Turing + Pascal).  A fixed
     /// algorithm (ALGO2) survives that state, but is markedly slower for the wide shapes, so only the shapes that
@@ -143,7 +151,8 @@ private:
     void* mmq_buf_ = nullptr;
     bool mmq_failed_ = false;
     /// Y = X . W^T with FP16 out, written into Y's own rows and widened there (no buffer): prompt_f16() only.
-    void f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy);
+    void f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
+                     bool raw_f16 = false);
 };
 
 /// Pascal, opt-in: Gemm::f16's large dense shapes as cublasSgemm on FP32 copies (gemm.cu; bitwise the FP16 call's

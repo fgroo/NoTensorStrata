@@ -199,5 +199,8 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, 
                          const int32_t* bounds, int n_experts, int max_rows, float* Y, int ldy, void* stream);
 void iq_set_old_kernels(bool old);
 bool iq_old_kernels();
+void iq_set_no_sub16_gu(bool v);
+void iq_set_gu_swiglu(int v);              // the fused gate/up + SwiGLU + q8_1 launch forced on (1) / off (0) / by the rule (-1): the parity test (04.12.)
+bool native_expert_gu_swiglu_ran();          // the parity test: did the last native_expert_grouped call take the fused launch?   // STRATA_NO_SUB16_GU at run time (the parity test)
 
 }  // namespace strata::kernels

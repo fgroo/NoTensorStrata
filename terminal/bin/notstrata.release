@@ -19,12 +19,14 @@
 #                                 - its own pick ($NOTENSOR_INKLING_MODEL as a path
 #                                substring, else the mainline UD-Q2_K_XL), text only - build-vision has no
 #                                inkling2v reader yet.  Refuses, naming what is missing, until the engine
-#                                build runs the family (docs/inkling2-rdna2/serve-integration-spec.md).
+#                                build runs the family (docs/qwen38-rdna2/serve-integration-spec.md).
 #   notstrata build              the verified HIP build (internet at configure time)
 #   notstrata pack               build pack/swift15-ud31 from the selected shards
 #   notstrata doctor             verify every path/tool the launch needs; print what's missing
 #   notstrata select <DIR>       remember the models root
 #   notstrata stop               stop this repo's engine/server/vision processes
+#   notstrata ram [status|free|reserve]   the arena's hugepage pool: free(1) shows it as used while no
+#                                engine runs; ram free releases it (engine stopped), ram reserve puts it back
 #   notstrata heal               full remediation: stop, kill orphans, free the port,
 #                                wait for VRAM+RAM drain, print state.  NEVER starts
 #                                a session - start explicitly afterwards.
@@ -212,6 +214,41 @@ cmd_stop() {
   if [ -z "$pids" ]; then echo "stopped clean"; else bad "still alive after SIGKILL: $pids"; return 1; fi
 }
 
+HUGE_WANT=16000   # pages x 2 MiB the arena needs (15,951) with a margin; the boot sysctl reserves the same
+# notstrata ram status|free|reserve - the expert arena's hugepage pool (vm.nr_hugepages; README "Host memory").
+# Reserved pages are neither free nor cache, so free(1) counts the pool as used while no engine runs; `ram free`
+# releases it (engine stopped; sudo) and `ram reserve` puts it back - without the pool the next engine start falls
+# back to THP pages and the KFD evictions return.
+cmd_ram() {
+  local sub=${1:-status} total free_pages pool in_use avail left got
+  total=$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)
+  free_pages=$(awk '/^HugePages_Free/ {print $2}' /proc/meminfo 2>/dev/null || echo "$total")
+  pool=$(( total * 2 / 1024 )); in_use=$(( (total - free_pages) * 2 / 1024 ))
+  avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
+  left=$(pgrep -fc "build-x3d/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  case "$sub" in
+  status)
+    if [ "$total" -ge 15951 ]; then ok "vm.nr_hugepages=$total: ${pool} GiB reserved for the expert arena (${in_use} GiB in use by engines)"
+    elif [ "$total" -gt 0 ]; then warn "vm.nr_hugepages=$total: ${pool} GiB reserved, under the 15,951 pages the arena needs - notstrata ram reserve"
+    else warn "vm.nr_hugepages=0: no pool - the next engine start uses THP pages (KFD evictions under desktop load); notstrata ram reserve"
+    fi
+    echo "  MemAvailable ${avail} GiB; free(1) 'used' includes the ${pool} GiB pool while it is reserved"
+    if [ "$left" -gt 0 ]; then echo "  $left engine/server process(es) running - the pool is in use while they are"; fi ;;
+  free)
+    if [ "$left" -gt 0 ]; then die "an engine is running ($left process(es)) - notstrata stop first: the pool is in use"; fi
+    if [ "$total" -eq 0 ]; then ok "already released (vm.nr_hugepages=0)"; exit 0; fi
+    sudo sysctl -q -w vm.nr_hugepages=0 || die "could not release the pool (sudo sysctl -w vm.nr_hugepages=0)"
+    ok "released ${pool} GiB (vm.nr_hugepages=0); MemAvailable now $(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo) GiB"
+    echo "  reserve them again before the next serve: notstrata ram reserve (else the engine falls back to THP pages)" ;;
+  reserve)
+    if [ "$total" -ge "$HUGE_WANT" ]; then ok "already reserved (vm.nr_hugepages=$total)"; exit 0; fi
+    sudo sysctl -q -w "vm.nr_hugepages=$HUGE_WANT" || die "could not reserve (sudo sysctl -w vm.nr_hugepages=$HUGE_WANT)"
+    got=$(cat /proc/sys/vm/nr_hugepages)
+    if [ "$got" -ge 15951 ]; then ok "reserved $got pages ($(( got * 2 / 1024 )) GiB) for the arena"
+    else warn "only $got of $HUGE_WANT pages - the RAM was not free enough (MemAvailable ${avail} GiB); free some or reboot (the boot setting reserves $HUGE_WANT)"; fi ;;
+  *) die "usage: notstrata ram [status|free|reserve]" ;;
+  esac
+}
 cmd_heal() {
   echo "[heal] WARNING if another launcher is retrying in some terminal —"
   echo "[heal] it will respawn engines while heal works and re-create the load race."
@@ -249,14 +286,17 @@ cmd_heal() {
     sleep 3
   done
   echo "[heal] VRAM used: $((used / 1000000)) MiB"
-  echo "[heal] waiting for RAM drain (target MemAvailable >= 40 GiB, 120 s max)..."
+  # the hugepage pool (16,000 x 2 MiB reserved at boot for the arena) is neither free nor cache: with it reserved
+  # MemAvailable cannot pass ~22 GiB on a 62 GiB box, so the 40 GiB target counts the pool as available
+  local pool=0; pool=$(( $(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0) * 2 / 1024 ))
+  echo "[heal] waiting for RAM drain (target MemAvailable + the ${pool} GiB hugepage pool >= 40 GiB, 120 s max)..."
   local avail=0
   for i in $(seq 1 40); do
     avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
-    if [ "$avail" -ge 40 ]; then break; fi
+    if [ $((avail + pool)) -ge 40 ]; then break; fi
     sleep 3
   done
-  echo "[heal] RAM available: ${avail} GiB"
+  echo "[heal] RAM available: ${avail} GiB + the ${pool} GiB pool reserved for the arena (free(1) shows the pool as used: notstrata ram status; notstrata ram free releases it)"
   local left; left=$(pgrep -fc "build-x3d/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
   echo "[heal] engine processes left: ${left}"
   echo "[heal] done — start explicitly when ready (e.g. notstrata)."
@@ -274,16 +314,17 @@ cmd_doctor() {
   command -v jq >/dev/null && ok "jq" || { bad "jq missing (the hw tools and this launcher need it)"; fail=1; }
   command -v openssl >/dev/null && ok "openssl" || { bad "openssl missing"; fail=1; }
   echo "host memory:"
-  # With the 31 GiB expert arena on THP pages every engine start/end scrambles the Normal zone's 2 MiB blocks, and the
-  # KFD then evicts the engine's GPU work under the desktop's page faults (26-35 tok/s instead of 42-46). The engine
-  # takes hugetlb pages when vm.nr_hugepages holds its 15,951 (all-or-nothing): reserve them at boot (systemd-sysctl
-  # runs before the desktop), e.g. /etc/sysctl.d/90-strata-hugepages.conf - see README, "Host memory"
+  # 01.12.: with the 31 GiB expert arena on THP pages every engine start/end scrambles the Normal zone's 2 MiB blocks,
+  # and the KFD then evicts the engine's GPU work under the desktop's page faults (26-35 tok/s instead of 42-46 in the
+  # owner's sessions). The engine takes hugetlb pages when vm.nr_hugepages holds its 15,951 (all-or-nothing): reserve
+  # them at boot (systemd-sysctl runs before the desktop), e.g. /etc/sysctl.d/90-strata-hugepages.conf
   local hp sw
   hp=$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)
   if [ "$hp" -ge 15951 ]; then ok "vm.nr_hugepages=$hp - the expert arena takes hugetlb 2 MiB pages"
-  else warn "vm.nr_hugepages=$hp < 15951 - the arena falls back to THP pages; engine starts/ends fragment the zone and the KFD evicts the GPU under desktop load (26-35 instead of 42-46 tok/s). Fix: vm.nr_hugepages=16000 in /etc/sysctl.d/, reboot (README: Host memory)"; fi
+    echo "    (free(1) counts the reserved pool as used while no engine runs: notstrata ram status; ram free releases it)"
+  else warn "vm.nr_hugepages=$hp < 15951 - the arena falls back to THP pages; engine starts/ends fragment the zone and the KFD evicts the GPU under desktop load (01.12.: 26-35 instead of 42-46 tok/s). Fix: vm.nr_hugepages=16000 in /etc/sysctl.d/, reboot"; fi
   sw=$(sysctl -n vm.swappiness 2>/dev/null || echo "?")
-  if [ "$sw" != "?" ] && [ "$sw" -le 60 ]; then ok "vm.swappiness=$sw"; else warn "vm.swappiness=$sw - with zram it churns the engine's pageable memory (60 measured better on the reference box)"; fi
+  if [ "$sw" != "?" ] && [ "$sw" -le 60 ]; then ok "vm.swappiness=$sw"; else warn "vm.swappiness=$sw - with zram it churns the engine's pageable memory (60 measured better on this box)"; fi
   echo "pack:"
   [ -e pack/swift15-ud31/native_experts.txt ] && ok "pack/swift15-ud31 built" || { bad "pack not built — run: notstrata pack"; fail=1; }
   [ -e "pack/mtp-rt-final/dense.txt" ] && ok "MTP drafter pack" || { bad "pack/mtp-rt-final missing — drafting disabled unless built (README step 2c)"; }
@@ -378,13 +419,14 @@ while [ $# -gt 0 ]; do
     no-vision) MODE=ud; NO_VISION=1; shift;;
     use) MODE=use; USE_ARG=$2; shift 2;;
     select) MODE=select; SELECT_DIR=$2; shift 2;;
+    ram) MODE=ram; RAM_SUB=${2:-status}; if [ $# -ge 2 ]; then shift 2; else shift; fi;;
     q|ask|-q|--ask) MODE=ask; shift; ASK_PROMPT=${1:-}; shift;;
     -p|--port) PORT=$2; shift 2;;
     --host) HOST=$2; shift 2;;
     key|-k|--api-key) APIKEY=$2; shift 2;;
     --ctx) CTX=$2; shift 2;;
     --models) MODELS_ROOT=$2; shift 2;;
-    *) die "usage: notstrata [ud|no-vision|parallel|ink|ink-fast|build|pack|doctor|models|use ARG|select DIR|stop|heal] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
+    *) die "usage: notstrata [ud|no-vision|parallel|ink|ink-fast|build|pack|doctor|models|use ARG|select DIR|stop|heal|ram] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
   esac
 done
 
@@ -396,6 +438,7 @@ case $MODE in
   doctor) cmd_doctor; exit $?;;
   stop)   cmd_stop; exit $?;;
   heal)   cmd_heal; exit $?;;
+  ram)    cmd_ram "${RAM_SUB:-status}"; exit $?;;
   build)
     # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
     # those commands reproduce the gated binary
@@ -424,7 +467,7 @@ if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
     || die "no Inkling-2-Mini under $ROOT${NOTENSOR_INKLING_MODEL:+ for NOTENSOR_INKLING_MODEL=$NOTENSOR_INKLING_MODEL} (architecture inkling2 / inkling2_loop) — see: notstrata models"
   SEL=$(dirname "$ENTRY")
   # `ink` = upstream's Inkling-2 engine (strata-inkling: the fp32-faithful path - 98.3 % reference top-1 agreement
-  # against our engine's 86.2 % on the same 2062-token sequence, docs/inkling2-rdna2/inkling-kld/RESULT-20261129.md;
+  # against our engine's 86.2 % on the same 2062-token sequence, docs/qwen38-rdna2/inkling-kld/RESULT-20261129.md;
   # ~34 t/s decode against our ~57: quality over quantity, the owner's call 29.11.). `ink-fast` = the fork's own engine.
   if [ "$MODE" = ink ]; then CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini-upstream.json
   else CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini.json; fi
@@ -446,6 +489,19 @@ if [ -n "$CTX" ]; then
   jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
+# STRATA_LOOP_ADAPTER=<ckpt.safetensors> (or "1" = $ROOT/models/looped/alesha/ckpt_final.safetensors): the opt-in
+# looped recurrent core (engine/docs: LOOPED_ADAPTER.md; alesha-pro / sliderforthewin checkpoints), --loop-passes from
+# STRATA_LOOP_PASSES (default 2). Measured 03.12. on this box: 34 tok/s against the posture's 55 on the essay - it pays
+# only where it shortens thinking; conversation snapshots do not carry the per-pass states yet, so every turn re-prefills.
+# The loop's state is sized for <= 32K context: max-context is capped there while it is on.
+if [ -n "${STRATA_LOOP_ADAPTER:-}" ]; then
+  LOOP="$STRATA_LOOP_ADAPTER"; [ "$LOOP" = 1 ] && LOOP="$ROOT/models/looped/alesha/ckpt_final.safetensors"
+  [ -f "$LOOP" ] || die "STRATA_LOOP_ADAPTER: checkpoint not found: $LOOP (set the path, or '1' for models/looped/alesha)"
+  jq --arg ckpt "$LOOP" --arg p "${STRATA_LOOP_PASSES:-2}" \
+     '.args += ["--loop-adapter", $ckpt, "--loop-passes", $p] | .args |= (if index("--max-context") then (.[index("--max-context") + 1] |= (tonumber | if . > 32768 then "32768" else tostring end)) else . end)' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+  warn "loop adapter on: $LOOP (T=${STRATA_LOOP_PASSES:-2}), context capped at 32K"
+fi
 # ROCm 10.x + RDNA2 (gfx103x): the provisioned known-good 7.2.4 user-space libs go FIRST in lib_dirs,
 # so the engine loads them before any system path (rocm-systems#14258 family; FINDINGS.md has the story).
 if rocm_fallback_needed; then
@@ -465,7 +521,7 @@ if [ "$MODE" = ink-fast ]; then
   # the engine must know the family: without the switch (ModelFamily::Inkling2) --serve reads the file as
   # Flash-Next, so the build is asked first, by the arch literal the switch keys on
   grep -q -a -- 'inkling2_loop' "$TERMINAL/build-x3d/strata" \
-    || die "build-x3d/strata does not run Inkling-2 yet: its family switch (docs/inkling2-rdna2/serve-integration-spec.md) is not in this build - rebuild once it lands"
+    || die "build-x3d/strata does not run Inkling-2 yet: its family switch (docs/qwen38-rdna2/serve-integration-spec.md) is not in this build - rebuild once it lands"
   # the Strata-Pack of the selected quant (tools/convert/inkling2_gguf_to_pack.py; one dir per quant).
   # The raw (GGUF-layout, --no-soa) pack is the serve source - the engine's loader reads the weights
   # in their raw layout; the soa pack stays the fallback for older builds.
@@ -513,7 +569,7 @@ if rocm_fallback_needed; then
   export LD_LIBRARY_PATH="$ROCM_FALLBACK_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 export GPU_PINNED_MIN_XFER_SIZE=1048576
-# glibc allocation posture (climb R6, 29.11.2026, docs/inkling2-rdna2/climb-gate/R6-hunt-report.md 5.2): every prompt
+# glibc allocation posture (climb R6, 29.11.2026, docs/qwen38-rdna2/climb-gate/R6-hunt-report.md 5.2): every prompt
 # allocates and frees a 112 MiB host buffer; glibc's 32 MiB mmap cap makes that an mmap/munmap per prompt, and with THP=always
 # each of its ~56 two-megabyte faults needs a free order-9 block - when the Normal zone has none the faults fall back to 4K,
 # kcompactd migrates pages, and the AMD KFD evicts the GPU for the duration (0.1-0.6 ms per page: 0.5-10 s per prompt, logged
@@ -526,8 +582,8 @@ export STRATA_ROUTE_RESIDENT=1.25
 export STRATA_ROUTE_RESIDENT_RANKS=6-9
 export STRATA_MTP_MIN_P=0
 export STRATA_HIP_PROMPT_F16=1
-# the 2026-12-03 posture: the serve chain's calibrated cumulative survival floor (the chain trims and grows under
-# --spec 6), the lookup cap, the Q8_0 rows layout, today's prefill cut (the equal cut is slower on this card; the chunk itself is --prefill auto in the config)
+# the 2026-12-03 posture (gate pcum-s6e): the serve chain's calibrated cumulative survival floor (under --spec 6 the
+# chain trims and grows), the lookup cap, the Q8_0 rows layout, today's prefill cut (the equal cut is slower at 2,048)
 export STRATA_SPEC_PCUM=1
 export STRATA_LOOKUP_CAP_T=3
 export STRATA_B6_MMVQ_ROWS=1
