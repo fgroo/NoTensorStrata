@@ -18,6 +18,10 @@ you are the test.
 
 ## Notes for near neighbors (untested, expected to be close)
 
+| GPU / CPU | status | what the owner reported |
+|---|---|---|
+| AMD RX 6700 12 GB (gfx1031) + Ryzen 5 7600 (Zen 4, DDR5) | community report 06.12.2026, unattested (no signed bundle yet) | `notstrata q40` (UD-IQ3_XXS, the 12-06 release): 90-100 tok/s on live thinking text - within the reference box's own live band; per-model attestation (P-v1.1 §13) applies the moment a bundle is filed |
+
 - **Other gfx1030 cards** (6800 XT / 6900 XT / 6950 XT, Radeon Pro W6800 /
   V620): same ISA, more VRAM/BW — expected to work; the resident-expert
   budget scales with free VRAM.

@@ -28,7 +28,8 @@
 #   git add hardware && git commit
 # (protocol §11: patch.diff staged under hardware/pr/<id>/ first, then this tool).
 #
-# Per run the engine bench is the documented UD posture (serve/strata-swift15-ud.json) with the derived
+# Per run the engine bench runs ONE model's documented posture (--model: q38 = the UD posture, q40 = the
+# Qwen4 posture) at the derived
 # --max-context: launch, wait for /health, one chat completion with the derived prompt, read the engine's
 # own timing line from the config's log file. The server restarts between runs: the engine's prompt cache
 # would otherwise re-serve run 1's prefill and runs 2..7 would measure the cache, not the prefill.
@@ -43,10 +44,11 @@ usage() { grep -E '^# (usage|  --|exit)' "$0" | sed 's/^# \{0,1\}//'; exit 10; }
 die() { local code=$1; shift; echo "hwprobe: $*" >&2; exit "$code"; }
 need() { command -v "$1" >/dev/null || die 10 "missing dependency: $1"; }
 
-ROLE= CLASS= PRID= PATCH= KEY= OUT= GITHUB=null DRY=0
+ROLE= CLASS= PRID= PATCH= KEY= OUT= GITHUB=null MODEL=q38 DRY=0
 while (($#)); do
   case $1 in
     --role) ROLE=${2:?}; shift 2;;
+    --model) MODEL=${2:?}; shift 2;;
     --class) CLASS=${2:?}; shift 2;;
     --pr-id) PRID=${2:?}; shift 2;;
     --patch) PATCH=${2:?}; shift 2;;
@@ -58,6 +60,7 @@ while (($#)); do
     *) usage;;
   esac
 done
+case $MODEL in q38|q40) ;; *) die 10 "unknown --model $MODEL (q40 | q38)";; esac
 case $ROLE in submission|confirmation) ;; *) die 10 "--role must be submission or confirmation";; esac
 [ -n "$CLASS" ] && [ -n "$PRID" ] && [ -n "$KEY" ] && [ -n "$PATCH" ] \
   || die 10 "--class, --pr-id, --patch, --key are required"
@@ -115,6 +118,7 @@ if (( DRY )); then
   echo "params: prefill_tokens=$PREFILL decode_tokens=$DECODE ctx_tokens=$CTX vocab_offset=$VOCAB_OFF"
   echo "        prompt_words=$PROMPT_WORDS runs=$RUNS prompt_sha256=$PROMPT_SHA"
   echo "class:          $CLASS (class check and bench are skipped by --dry-run)"
+  echo "model:          $MODEL (the posture this submission attests; recorded in the bundle)"
   exit 0
 fi
 
@@ -176,12 +180,18 @@ jq -e --arg gfx "$GPU_GFX" --argjson cu "$GPU_CU" --argjson vram "$VRAM" \
   || die 15 "this machine ($GPU_GFX, ${GPU_CU} CU, $VRAM B VRAM) does not match class $CLASS - see $CLASSES"
 
 # ---- the engine bench: 7 runs at the derived parameters (§5, §7) ----------------------------------
-[ -f serve/strata-swift15-ud.json ] || die 11 "serve/strata-swift15-ud.json missing (the documented posture)"
-MODEL_NAME=$(jq -r '.model_name // "strata"' serve/strata-swift15-ud.json)
-CFG_LOG=$(jq -r '.log // empty' serve/strata-swift15-ud.json)
+case $MODEL in
+  q38) CFG_CANDIDATES=(serve/strata-swift15-ud.json terminal/serve/strata-swift15-ud.json);;
+  q40) CFG_CANDIDATES=(terminal/serve/strata-qwen4.json serve/strata-qwen4.json);;
+esac
+HW_CFG=""
+for p in "${CFG_CANDIDATES[@]}"; do [ -f "$p" ] && { HW_CFG=$p; break; }; done
+[ -n "$HW_CFG" ] || die 11 "no serve config for --model $MODEL (looked in: ${CFG_CANDIDATES[*]})"
+MODEL_NAME=$(jq -r '.model_name // "strata"' "$HW_CFG")
+CFG_LOG=$(jq -r '.log // empty' "$HW_CFG")
 [ -n "$CFG_LOG" ] || die 11 "serve config has no log path - the engine's timing lines would be discarded"
-ENGINE_EXE=$(jq -r '.exe // ""' serve/strata-swift15-ud.json)
-ENGINE_CWD=$(jq -r '.cwd // "."' serve/strata-swift15-ud.json)
+ENGINE_EXE=$(jq -r '.exe // ""' "$HW_CFG")
+ENGINE_CWD=$(jq -r '.cwd // "."' "$HW_CFG")
 ENGINE_PATH="${ENGINE_CWD%/}/${ENGINE_EXE#./}"
 [ -x "$ENGINE_PATH" ] \
   || die 11 "engine binary missing: $ENGINE_PATH (build it first - README, step 1)"
@@ -313,7 +323,7 @@ CMD+="STRATA_ROUTE_RESIDENT_RANKS=6-9 STRATA_MTP_MIN_P=0 STRATA_HIP_PROMPT_F16=1
 CMD+="STRATA_ROCBLAS_TUNING=$ROCBLAS "
 CMD+="python3 -m serve.server --engine strata --config $OUT/bench-config.json --port $PORT"
 
-jq -n --arg role "$ROLE" --arg class "$CLASS" --arg key_fp "$KEY_FP" --arg machine_fp "$MACHINE_FP" \
+jq -n --arg role "$ROLE" --arg class "$CLASS" --arg model "$MODEL" --arg key_fp "$KEY_FP" --arg machine_fp "$MACHINE_FP" \
       --arg github "$GITHUB" --arg ledger "$LEDGER_COMMIT" --arg tree "$HW_TREE_OID" \
       --arg pdsha "$PR_DIFF_SHA" --arg challenge "$CHALLENGE" --arg wlsha "$WORDLIST_SHA" \
       --argjson prefill "$PREFILL" --argjson decode "$DECODE" --argjson ctx "$CTX" \
@@ -323,7 +333,7 @@ jq -n --arg role "$ROLE" --arg class "$CLASS" --arg key_fp "$KEY_FP" --arg machi
       --arg cpu "$CPU" --arg flags "$CPU_FLAGS" --argjson ram "$RAM" \
       --arg kernel "$KERNEL" --arg amdgpu "$AMDGPU" --arg rocm "$ROCM" --arg os "$OS" \
       --argjson raw "$RAW_JSON" --argjson median "$MEDIAN_JSON" '
-  { v: 1, role: $role, class: $class, key_fp: $key_fp, machine_fp: $machine_fp,
+  { v: 2, role: $role, class: $class, model: $model, key_fp: $key_fp, machine_fp: $machine_fp,
     github: (if $github == "null" then null else $github end),
     ledger_commit: $ledger, hw_tree_oid: $tree, pr_diff_sha256: $pdsha, challenge: $challenge,
     wordlist_sha256: $wlsha,

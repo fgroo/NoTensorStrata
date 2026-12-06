@@ -275,6 +275,18 @@ rule blocks it within one PR, cross-PR clusters are reviewer judgment.
 5. Measured-claims voice: bundles carry ranges and raw n=7 samples; no
    single-number claim enters docs from an `untested/community` state.
 
+## 13. Partial attestation (per-model scope; P-v1.1)
+
+A submission may name ONE model: `hwprobe.sh --model q40` (Qwen4-35B-A3B) or `--model q38`
+(Qwen3.8-Flash-Next); the default is q38 for pre-v2-bundle compatibility. The bundle's `model`
+field is authoritative and the verifier surfaces it on every verdict - a v1 bundle without the
+field reads `unspecified`, and its ledger entry must state the scope by hand. Confirmations
+promote a scope only when they carry the SAME model: three machines confirming q40 make the
+entry `validated (q40)`, never silently `validated`. Every earned row of
+SUPPORTED-HARDWARE.md then reads with its scope - "attested: q40 (q38/ink not submitted)" -
+surfaced, never silent. A user who only runs or only wants to submit Qwen4 loses nothing by
+saying so; the entry simply records it.
+
 ## 12. What this cannot prove
 
 It cannot prove the measurements came from the claimed physical machine: a

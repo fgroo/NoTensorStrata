@@ -494,7 +494,10 @@ unaffected.
 
 Hardware-support changes land through a signed attestation flow — the
 git tree is the ledger, there is no central database, and the PR author
-is never a trust point. In short: generate a per-machine ed25519 key,
+is never a trust point. Per-model submissions are accepted: `hwprobe.sh --model q40` files a Qwen4-only
+submission from a box that never ran Flash-Next - the bundle records the scope, the
+verifier prints it, and every earned row states it ("attested: q40"); §13.
+In short: generate a per-machine ed25519 key,
 write the minimal patch, run `tools/hw/hwprobe.sh --role submission
 --dry-run` (prints the challenge-derived benchmark parameters), then run
 it for real — it benches the engine 7× at those parameters and produces

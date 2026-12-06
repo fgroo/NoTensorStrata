@@ -84,7 +84,7 @@ verify_bundle() {  # args: bundle.json bundle.sig pr-id
 
   # structure + signature (12): the signature covers the exact bytes of bundle.json (§3)
   jq -e . "$bfile" >/dev/null 2>&1 || { echo "malformed JSON"; return 12; }
-  role=$(jf .role); class=$(jf .class); key_fp=$(jf .key_fp); machine_fp=$(jf .machine_fp)
+  role=$(jf .role); class=$(jf .class); model=$(jf .model); key_fp=$(jf .key_fp); machine_fp=$(jf .machine_fp)
   ledger=$(jf .ledger_commit); tree=$(jf .hw_tree_oid); pdsha=$(jf .pr_diff_sha256)
   challenge=$(jf .challenge); wlsha=$(jf .wordlist_sha256)
   for f in "$role" "$class" "$key_fp" "$machine_fp" "$ledger" "$tree" "$pdsha" "$challenge" "$wlsha"; do
@@ -96,6 +96,8 @@ verify_bundle() {  # args: bundle.json bundle.sig pr-id
     && [[ "$wlsha" =~ ^[0-9a-f]{64}$ ]] \
     || { echo "bundle fingerprints are malformed"; return 12; }
   case $role in submission|confirmation) ;; *) echo "bad role"; return 12;; esac
+  # v2 bundles carry the attested model scope (P-v1.1 §13); v1 bundles predate it - surfaced, not silent
+  echo "model: ${model:-unspecified (v1 bundle: the ledger entry must state the scope by hand)}"
   pub=$HW/machines/$key_fp/pub.pem
   [ -f "$pub" ] || { echo "machines/${key_fp:0:12}…/pub.pem not recorded"; return 12; }
   [ -f "$sfile" ] || { echo "no signature file"; return 12; }
