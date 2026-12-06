@@ -57,6 +57,7 @@ const char* name_of(int t) {
         case 22: return "IQ2_S";
         case 23: return "IQ4_XS";
         case 29: return "IQ1_M";
+        case 19: return "IQ1_S";
         case 42: return "Q2_0";
         case 12: return "Q4_K";
         case 13: return "Q5_K";
@@ -402,7 +403,7 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     ck(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(316);
-    for (int gu : {16, 17, 18, 21, 22, 23, 29, 42, 12, 13,
+    for (int gu : {16, 17, 18, 21, 22, 23, 29, 19, 42, 12, 13,
 #ifdef STRATA_Q6K_EXPERTS
                    14,
 #endif
@@ -414,6 +415,11 @@ int main(int argc, char** argv) {
     // round 0214: every expert type pair of the new Unsloth Qwen3.8-Flash-Next sets at the model's 2560 x 640
     for (int gu : {29, 16, 17, 22, 42, 18, 23})
         for (int dt : {42, 20, 6, 8}) check(gu, gu, dt, 2560, 640, s, rng);
+    // 06.12.: IQ1_S (ggml 19) at Qwen4-35B-A3B's 2048 x 512: gate/up over the GSQ-RCO pack's down types and down under its
+    // gate/up types - the first grouped type whose dot reads the q8_1 block's fp16 sum (ds.y), so the fused SwiGLU + q8_1 pass must
+    // make the same blocks as the separate passes for it too (q8_1_store is both kernels' code)
+    for (int dt : {19, 29, 22, 21, 16, 17, 18, 12}) check(19, 19, dt, 2048, 512, s, rng);
+    for (int gu : {29, 22, 21, 16, 17, 18, 12}) check(gu, gu, 19, 2048, 512, s, rng);
     check(21, 21, 23, 2560, 768, s, rng);
     // native_experts.txt v5's mixed gate/up pairs (the homogeneous behavior they reuse must also hold over the
     // group stride and the fused SwiGLU pass)

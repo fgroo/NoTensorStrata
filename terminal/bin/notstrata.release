@@ -9,28 +9,46 @@
 # run it, measure it, and only trust it once your numbers align.
 #
 # usage:
-#   notstrata                    serve the selected model at the measured posture
+#   notstrata                    serve the selected model at the measured posture (the default; vision on)
+#   notstrata q38 | q38fn        Qwen3.8 Flash-Next   (q40mid = q40; ink, ink-fast: Inkling-2)
+#   notstrata q40 | q40mid       Qwen4-35B-A3B        - the MODES are ink | ink-fast | q38 | q38fn | q40 | q40mid and the default;
+#                                                     which quant a mode serves (a UD quant or the bigger Swift quant) is read
+#                                                     from the model itself, never from a mode name (the owner, 05.12.)
 #   notstrata models             scan the models root: candidates, connectors, engrams
 #   notstrata use <N|NAME|DIR>   select the model to serve (persists across launchers)
-#   notstrata vision             serve with the vision block forced on
-#   notstrata no-vision          serve without the vision block
+#   ... no-vision                start WITHOUT the vision block (vision is on by default) - a modifier on any mode
+#   ... vision                   force the vision block (refuses when it cannot be had) - a modifier on any mode
 #   notstrata parallel           2 slots x 64K ctx (the measured 16 GiB ceiling)
 #   notstrata ink                serve Inkling-2-Mini on upstream's engine (quality: the fp32-faithful path); ink-fast = the fork's engine
 #                                 - its own pick ($NOTENSOR_INKLING_MODEL as a path
 #                                substring, else the mainline UD-Q2_K_XL), text only - build-vision has no
 #                                inkling2v reader yet.  Refuses, naming what is missing, until the engine
 #                                build runs the family (docs/qwen38-rdna2/serve-integration-spec.md).
+#   notstrata q38 | q38fn        serve Qwen3.8 Flash-Next: the measured posture of the default serve, the model picked by
+#                                 its own name (whatever `use` selected); NOTENSOR_Q38_MODEL = a path substring
+#   notstrata q40mid             the same serve (a synonym, like q38fn for q38)
+#   notstrata q40                serve Qwen4-35B-A3B (q4_lite): its own engine build (terminal/build-x3d-q4, or
+#                                 NOTENSOR_Q4_ENGINE=<strata>), the config terminal/serve/strata-qwen4.json; the pack,
+#                                 drafter and profile are looked up beside the quant; the n-gram table is NOTENSOR_Q4_PLE,
+#                                 else engram/*Q8_0* beside the model (the more precise separate table), else the quant's
+#                                 second shard; NOTENSOR_Q4_QUANT = a path substring when several quants are complete.
+#                                 NOTENSOR_Q4_TREE=<tree with the q4 branch> runs that tree's serve package and engine
+#                                 until the branch is in this one
+#   notstrata build-q4           the q4_lite engine into terminal/build-x3d-q4 (notstrata build's options + the geometry)
 #   notstrata build              the verified HIP build (internet at configure time)
 #   notstrata pack               build pack/swift15-ud31 from the selected shards
 #   notstrata doctor             verify every path/tool the launch needs; print what's missing
 #   notstrata select <DIR>       remember the models root
 #   notstrata stop               stop this repo's engine/server/vision processes
-#   notstrata ram [status|free|reserve]   the arena's hugepage pool: free(1) shows it as used while no
-#                                engine runs; ram free releases it (engine stopped), ram reserve puts it back
+#   notstrata ram [status|free|reserve [PAGES]]   the arena's hugepage pool: free(1) shows it as used while no
+#                                engine runs; ram free releases it (engine stopped), ram reserve puts it back -
+#                                16,000 pages (31 GiB) by default for Flash-Next's arena; Qwen4-35B-A3B's arena
+#                                (13.2 GiB) needs only 6,761: `notstrata ram reserve 7000` (sudo)
 #   notstrata heal               full remediation: stop, kill orphans, free the port,
 #                                wait for VRAM+RAM drain, print state.  NEVER starts
 #                                a session - start explicitly afterwards.
 #   notstrata -p PORT            listen port (default 23420)
+#   NOTENSOR_DRY_RUN=1           print the derived launch config (exe, model, args) and exit: no engine is started
 #
 # The models root is resolved in this order: --models DIR · $MODELS_ROOT ·
 # $NOTENSOR_MODELS · ~/.notensor/models-dir (set by `select`) · ./models.
@@ -111,8 +129,26 @@ pick_model() {
   return 2  # ambiguous: caller prints the list
 }
 
-# which picture reader (the mmproj's projector type) reads for a text model's architecture: Flash-Next and
-# Qwen3.6 through qwen3vl_merger, Inkling-2 through inkling2v.  Empty: none known.
+# pick_one_family <json> <name-regex> <ENV-VAR> <label> -> the candidate's dir on stdout; dies with the list when none is
+# complete or several are ($ENV-VAR then picks by a path substring).  Flash-Next and Qwen4-35B-A3B share their
+# architecture (qwen4exp): the model's own name from its GGUF header tells the families apart.  A model's strata/ and
+# MTP/ folders hold derived files (trunk views, the MTP sidecar), never a model to serve.
+pick_one_family() {
+  local cands n want
+  want=${!3:-}
+  cands=$(jq -c --arg re "$2" '[.candidates[] | select(.complete and .serves_experts and ((.model_name // "") | test($re; "i"))
+                                 and ((.dir | test("/(strata|MTP)$")) | not))]' <<<"$1")
+  if [ -n "$want" ]; then cands=$(jq -c --arg w "$want" '[.[] | select(.dir | contains($w))]' <<<"$cands"); fi
+  n=$(jq 'length' <<<"$cands")
+  [ "$n" -gt 0 ] || die "no complete $4 under $ROOT${want:+ matching $3=$want} — see: notstrata models"
+  [ "$n" -eq 1 ] || die "several complete $4 candidates — pick one with $3=<a path substring>:
+$(jq -r '.[] | "  - \(.dir)"' <<<"$cands")"
+  jq -r '.[0].dir' <<<"$cands"
+}
+
+# which picture reader (the mmproj's projector type) reads for a text model's architecture: Flash-Next, Qwen3.6 and
+# Qwen4-35B-A3B (arch qwen4exp, its own mmproj in mmproj-vision/ beside the quant) through qwen3vl_merger, Inkling-2
+# through inkling2v.  Empty: none known.
 projector_for_arch() {
   case "$1" in
     qwen4exp|qwen35moe) echo qwen3vl_merger;;
@@ -120,15 +156,21 @@ projector_for_arch() {
   esac
 }
 
-# pick_connector <json> <dir> <arch> -> the mmproj for the model in <dir> on stdout (empty: none reads for it).
-# A reader beside the model itself first, else one of the model's projector type.  Never "the first under the
-# root": a reader of another family stops the serve at start (the inkling2v mmproj dropped beside the Flash-Next
-# models did exactly that - build-vision refused it and nothing served).
+# pick_connector <json> <dir> <arch> [model-name] -> the mmproj for the model in <dir> on stdout (empty: none reads for
+# it).  Of the model's projector type, in this order: a reader beside the model itself; one whose path names the model's
+# family folder (Qwen4's mmproj-vision/ beside its quants); one whose path carries a word of the model's name (Flash-Next's
+# mmproj-Swift-Qwen3.8-Flash-Next); any other.  Never simply "the first under the root": a reader of another family stops
+# the serve at start (the inkling2v mmproj dropped beside the Flash-Next models did exactly that), and two readers of one
+# type are two different towers (05.12.: the plain first-of-type rule handed Qwen4's mmproj to Flash-Next).
 pick_connector() {
-  local pt; pt=$(projector_for_arch "$3")
-  jq -r --arg d "$2" --arg pt "$pt" \
-     '([.connectors[] | select(.dir == $d)] + [.connectors[] | select(.dir != $d and $pt != "" and .projector_type == $pt)])
-      | .[0].path // empty' <<<"$1"
+  local pt fam; pt=$(projector_for_arch "$3"); fam=$(basename "$(dirname "$2")")
+  jq -r --arg d "$2" --arg pt "$pt" --arg fam "$fam" --arg name "${4:-}" '
+    [.connectors[] | select($pt != "" and .projector_type == $pt)]
+    | map(.path as $p | . + {rank: (if .dir == $d then 0
+          elif ($fam != "" and (($p | ascii_downcase) | contains($fam | ascii_downcase))) then 1
+          elif ([($name | ascii_downcase | scan("[a-z0-9.]+")) | select(length >= 4)] | map(. as $w | ($p | ascii_downcase) | contains($w)) | any) then 2
+          else 3 end)})
+    | sort_by(.rank) | .[0].path // empty' <<<"$1"
 }
 
 # pick_inkling <json> -> the Inkling-2-Mini GGUF to serve on stdout (empty: none under the root).  Its own
@@ -183,7 +225,7 @@ cmd_select() {
 }
 
 # ---- stop / heal (the process lifecycle; heal never starts anything) --------
-ENGINE_PATTERNS=("serve.server --engine strata" "build-x3d/strata --serve" "strata-inkling --serve" "strata-vision")
+ENGINE_PATTERNS=("serve.server --engine strata" "build-x3d/strata --serve" "build-x3d-q4/strata --serve" "strata-inkling --serve" "strata-vision")
 
 repo_pids() {  # $@: patterns -> pids matching any pattern, excluding ourselves
   local pat pid
@@ -220,7 +262,8 @@ HUGE_WANT=16000   # pages x 2 MiB the arena needs (15,951) with a margin; the bo
 # releases it (engine stopped; sudo) and `ram reserve` puts it back - without the pool the next engine start falls
 # back to THP pages and the KFD evictions return.
 cmd_ram() {
-  local sub=${1:-status} total free_pages pool in_use avail left got
+  local sub=${1:-status} want=${2:-} total free_pages pool in_use avail left got
+  case "$want" in ''|*[!0-9]*) [ -z "$want" ] || die "usage: notstrata ram reserve [PAGES] (a number of 2 MiB pages)"; want=$HUGE_WANT;; esac
   total=$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)
   free_pages=$(awk '/^HugePages_Free/ {print $2}' /proc/meminfo 2>/dev/null || echo "$total")
   pool=$(( total * 2 / 1024 )); in_use=$(( (total - free_pages) * 2 / 1024 ))
@@ -229,6 +272,7 @@ cmd_ram() {
   case "$sub" in
   status)
     if [ "$total" -ge 15951 ]; then ok "vm.nr_hugepages=$total: ${pool} GiB reserved for the expert arena (${in_use} GiB in use by engines)"
+    elif [ "$total" -ge 6761 ]; then ok "vm.nr_hugepages=$total: ${pool} GiB reserved - enough for Qwen4-35B-A3B's 13.2 GiB arena (6,761 pages; Flash-Next's 31 GiB arena needs 15,951: notstrata ram reserve)"
     elif [ "$total" -gt 0 ]; then warn "vm.nr_hugepages=$total: ${pool} GiB reserved, under the 15,951 pages the arena needs - notstrata ram reserve"
     else warn "vm.nr_hugepages=0: no pool - the next engine start uses THP pages (KFD evictions under desktop load); notstrata ram reserve"
     fi
@@ -241,11 +285,11 @@ cmd_ram() {
     ok "released ${pool} GiB (vm.nr_hugepages=0); MemAvailable now $(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo) GiB"
     echo "  reserve them again before the next serve: notstrata ram reserve (else the engine falls back to THP pages)" ;;
   reserve)
-    if [ "$total" -ge "$HUGE_WANT" ]; then ok "already reserved (vm.nr_hugepages=$total)"; exit 0; fi
-    sudo sysctl -q -w "vm.nr_hugepages=$HUGE_WANT" || die "could not reserve (sudo sysctl -w vm.nr_hugepages=$HUGE_WANT)"
+    if [ "$total" -ge "$want" ]; then ok "already reserved (vm.nr_hugepages=$total; $want asked for)"; exit 0; fi
+    sudo sysctl -q -w "vm.nr_hugepages=$want" || die "could not reserve (sudo sysctl -w vm.nr_hugepages=$want)"
     got=$(cat /proc/sys/vm/nr_hugepages)
-    if [ "$got" -ge 15951 ]; then ok "reserved $got pages ($(( got * 2 / 1024 )) GiB) for the arena"
-    else warn "only $got of $HUGE_WANT pages - the RAM was not free enough (MemAvailable ${avail} GiB); free some or reboot (the boot setting reserves $HUGE_WANT)"; fi ;;
+    if [ "$got" -ge "$want" ]; then ok "reserved $got pages ($(( got * 2 / 1024 )) GiB) for the arena ($([ "$want" -ge 15951 ] && echo 'Flash-Next and Qwen4' || echo 'Qwen4-35B-A3B; Flash-Next takes its 15,951 only with the full pool'))"
+    else warn "only $got of $want pages - the RAM was not free enough (MemAvailable ${avail} GiB); free some or reboot (the boot setting reserves 16,000)"; fi ;;
   *) die "usage: notstrata ram [status|free|reserve]" ;;
   esac
 }
@@ -394,7 +438,7 @@ cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
     pick=${a:-$b}; port=${a:+23420}; port=${port:-23421}
     echo "[ask] note: only a llama engine is online"
   else
-    bad "no engine online - start one: notstrata ud (strata, port 23420) or notllama serve (llama, port 23421)"
+    bad "no engine online - start one: notstrata (the default serve, port 23420) or notllama serve (llama, port 23421)"
     return 1
   fi
   echo "[ask] -> $pick on port $port"
@@ -403,7 +447,7 @@ cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
     | jq -r '.choices[0].message.content // .choices[0].message.reasoning_content // "(empty reply)"'
 }
 
-MODE=ud
+MODE=serve                      # the nameless default: the selected model at the measured posture
 PORT=23420
 HOST=127.0.0.1
 APIKEY=""
@@ -414,19 +458,21 @@ NO_VISION=""
 ASK_PROMPT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    vision) die "not in this release: the vision path is untested on the 0.2.16 reader tower (the vision configs are not shipped; see README, 'What is not in this release')";;
-    ud|parallel|ink|ink-fast|build|pack|doctor|models|stop|heal) MODE=$1; shift;;
-    no-vision) MODE=ud; NO_VISION=1; shift;;
+    parallel|ink|ink-fast|build|build-q4|pack|doctor|models|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    ud) MODE=serve; shift;;      # the old spelling of the default serve (kept: it is in the owner's history)
+    q40mid) MODE=q40; shift;;   # a synonym of q40 (the owner, 05.12.)
+    no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
+    vision) FORCE_VISION=1; shift;;   # a modifier on any mode: force the vision block
     use) MODE=use; USE_ARG=$2; shift 2;;
     select) MODE=select; SELECT_DIR=$2; shift 2;;
-    ram) MODE=ram; RAM_SUB=${2:-status}; if [ $# -ge 2 ]; then shift 2; else shift; fi;;
+    ram) MODE=ram; RAM_SUB=${2:-status}; RAM_PAGES=${3:-}; if [ $# -ge 3 ]; then shift 3; elif [ $# -ge 2 ]; then shift 2; else shift; fi;;
     q|ask|-q|--ask) MODE=ask; shift; ASK_PROMPT=${1:-}; shift;;
     -p|--port) PORT=$2; shift 2;;
     --host) HOST=$2; shift 2;;
     key|-k|--api-key) APIKEY=$2; shift 2;;
     --ctx) CTX=$2; shift 2;;
     --models) MODELS_ROOT=$2; shift 2;;
-    *) die "usage: notstrata [ud|no-vision|parallel|ink|ink-fast|build|pack|doctor|models|use ARG|select DIR|stop|heal|ram] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
+    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40mid|parallel|build|build-q4|pack|doctor|models|use ARG|select DIR|stop|heal|ram] [no-vision|vision] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
   esac
 done
 
@@ -438,7 +484,15 @@ case $MODE in
   doctor) cmd_doctor; exit $?;;
   stop)   cmd_stop; exit $?;;
   heal)   cmd_heal; exit $?;;
-  ram)    cmd_ram "${RAM_SUB:-status}"; exit $?;;
+  ram)    cmd_ram "${RAM_SUB:-status}" "${RAM_PAGES:-}"; exit $?;;
+  build-q4)
+    # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape, into its own directory
+    cd "$TERMINAL" || exit 1
+    cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+          -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
+          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
+    cmake --build build-x3d-q4 --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
+    exit 0;;
   build)
     # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
     # those commands reproduce the gated binary
@@ -460,7 +514,27 @@ esac
 
 # ---- serve: derive the launch config from the detected model ----------------
 ROOT=$(resolve_root)
-[ -x "$TERMINAL/build-x3d/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
+# notstrata q40 needs two things the q4 branch brings: the qwen4 tokenizer rule (the serve package) and the q4_lite
+# geometry (the engine).  In a tree that has both they are this tree's; until then NOTENSOR_Q4_TREE=<that tree> runs
+# its serve package and its terminal/build-x3d-q4 (the engine alone is not enough: a server without the rule refuses
+# the Qwen4 tokenizer).  Without NOTENSOR_Q4_TREE a tree that has no such build falls back to the sibling worktree
+# carrying the q4 branch (../strata-q4-wt), so plain `notstrata q40` serves until the promotion lands here.
+Q4RUN=$SERVE_RUN_DIR
+if [ -n "${NOTENSOR_Q4_TREE:-}" ]; then
+  [ -d "$NOTENSOR_Q4_TREE/terminal/serve" ] || die "NOTENSOR_Q4_TREE=$NOTENSOR_Q4_TREE: no terminal/serve there"
+  Q4RUN=$NOTENSOR_Q4_TREE/terminal
+elif [ ! -x "$Q4RUN/build-x3d-q4/strata" ] && [ -x "$REPO_ROOT/../strata-q4-wt/terminal/build-x3d-q4/strata" ] && [ -d "$REPO_ROOT/../strata-q4-wt/terminal/serve" ]; then
+  Q4RUN=$REPO_ROOT/../strata-q4-wt/terminal
+  echo "[q4] no build-x3d-q4 in this tree: the q4 worktree serves ($Q4RUN; NOTENSOR_Q4_TREE overrides)"
+fi
+Q4RUN=$(cd "$Q4RUN" && pwd) || exit 1   # absolute: the derived config's relative exe resolves against $TERMINAL (below), so an in-tree "terminal/..." would double
+Q4BIN=${NOTENSOR_Q4_ENGINE:-$Q4RUN/build-x3d-q4/strata}
+if [ "$MODE" = q40 ]; then
+  # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape
+  [ -x "$Q4BIN" ] || die "notstrata q40: no Qwen4 engine at $Q4BIN - it is a build of its own (notstrata build-q4: notstrata build's options plus -DSTRATA_GEOMETRY=q4_lite), or point NOTENSOR_Q4_ENGINE at one"
+else
+  [ -x "$TERMINAL/build-x3d/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
+fi
 JSON=$(scan_json "$ROOT")
 if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
   ENTRY=$(pick_inkling "$JSON") \
@@ -471,6 +545,13 @@ if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
   # ~34 t/s decode against our ~57: quality over quantity, the owner's call 29.11.). `ink-fast` = the fork's own engine.
   if [ "$MODE" = ink ]; then CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini-upstream.json
   else CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini.json; fi
+elif [ "$MODE" = q38 ] || [ "$MODE" = q38fn ]; then
+  # the family by its name, the measured posture of the default serve (whatever `use` selected)
+  SEL=$(pick_one_family "$JSON" 'flash[ -]?next' NOTENSOR_Q38_MODEL "Qwen3.8 Flash-Next")
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
+elif [ "$MODE" = q40 ]; then
+  SEL=$(pick_one_family "$JSON" 'qwen4-35b' NOTENSOR_Q4_QUANT "Qwen4-35B-A3B")
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen4.json
 else
   if ! SEL=$(pick_model "$ROOT"); then
     die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
@@ -478,6 +559,31 @@ else
   CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
 fi
 DERIVED=$(mktemp /tmp/notstrata-config-XXXXXX.json)
+if [ "$MODE" = q40 ]; then
+  # the Qwen4 artifacts sit beside the quant: strata/pack-<quant>, trunk40-<quant>.gguf, the MTP drafter pack, the
+  # expert profile; the second shard is the n-gram table (--ple-gguf: never in RAM, --ple-io direct is in the config)
+  Q4ROOT=$(dirname "$SEL"); Q4QUANT=$(basename "$SEL")
+  Q4TAG=${Q4QUANT,,}; Q4TAG=${Q4TAG#ud-}   # UD-IQ3_XXS -> iq3_xxs: the pack and trunk views are named without the vendor prefix
+  Q4PACK=$Q4ROOT/strata/pack-$Q4TAG
+  Q4TRUNK=$Q4ROOT/strata/trunk40-$Q4TAG.gguf
+  [ -e "$Q4PACK/native_experts.txt" ] && [ -d "$Q4PACK/tokenizer" ] || die "notstrata $MODE: no pack for $Q4QUANT at $Q4PACK (native_experts.txt, tokenizer/) - docs/QWEN4_35B.md: tools/iq_pack.py"
+  [ -e "$Q4TRUNK" ] || die "notstrata $MODE: $Q4TRUNK missing - the trunk view of the quant's first shard (docs/QWEN4_35B.md)"
+  [ -e "$Q4ROOT/strata/mtp-q4-rt/dense.txt" ] || die "notstrata $MODE: no MTP drafter pack at $Q4ROOT/strata/mtp-q4-rt - docs/QWEN4_35B.md"
+  [ -e "$Q4ROOT/strata/expert-profile-q4.bin" ] || die "notstrata $MODE: no expert profile at $Q4ROOT/strata/expert-profile-q4.bin - docs/QWEN4_35B.md"
+  # the n-gram table: NOTENSOR_Q4_PLE, else the separate Q8_0 engram beside the model (engram/*Q8_0*: the same table as the
+  # quant's IQ4_NL second shard at rel. RMSE 0.0053 instead of 0.0758 - measured 04.12. at no cost: a lookup is one
+  # 4 KiB page either way), else the quant's second shard.  Read with --ple-io direct, never ram (the owner's rule)
+  Q4PLE=${NOTENSOR_Q4_PLE:-}
+  if [ -z "$Q4PLE" ]; then Q4PLE=$(ls "$Q4ROOT"/engram/*-Q8_0.pdl.gguf_file 2>/dev/null | head -1); fi
+  if [ -z "$Q4PLE" ]; then Q4PLE=$(ls "$Q4ROOT"/engram/*-Q8_0.gguf_file 2>/dev/null | head -1); fi
+  if [ -z "$Q4PLE" ]; then Q4PLE=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].engrams[0].path // empty' <<<"$JSON"); fi
+  [ -f "$Q4PLE" ] || die "notstrata q40: no n-gram table for $Q4QUANT (NOTENSOR_Q4_PLE, or engram/*Q8_0* beside the model, or the quant's second shard)"
+  jq --arg m "$Q4ROOT" --arg pack "$Q4PACK" --arg trunk "$Q4TRUNK" --arg ple "$Q4PLE" \
+     --arg exe "$Q4BIN" --arg name "qwen4-35b-a3b-$Q4TAG" \
+     '.args |= map(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end)
+      | .vision |= (if . == null then . else map_values(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end) end)
+      | .exe = $exe | .tokenizer = ($pack + "/tokenizer") | .model_name = $name' "$CFGSRC" > "$DERIVED"
+else
 jq --arg root "$SEL" \
    '.args |= map(if type == "string" and startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) else . end)' \
    "$CFGSRC" > "$DERIVED"
@@ -485,12 +591,20 @@ if [ ! -e "pack/mtp-rt-final/dense.txt" ] && jq -e '.args | index("--mtp")' "$DE
   jq '.args |= (del(.[index("--mtp")], .[index("--mtp") + 1], .[index("--spec")], .[index("--spec") + 1], .[index("--spec-min-p")], .[index("--spec-min-p") + 1]))' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
+fi
 if [ -n "$CTX" ]; then
   jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
+# NOTENSOR_Q4_CC_MIB=<n>: the q40 conversation cache's size (the posture's 6144 MiB).  05.12.: with the box's
+# Normal zone short of order-9 blocks the 6 GiB cache's page migration evicts the GPU (KFD pauses ~1.3 s per gate
+# window, prefill 16K/32K 6 % under the cache-free run: docs/qwen38-rdna2/climb-gate-q4/posture-r2.RECORD.md).
+if [ -n "${NOTENSOR_Q4_CC_MIB:-}" ] && [ "$MODE" = q40 ]; then
+  jq --arg c "$NOTENSOR_Q4_CC_MIB" '.args |= (del(.[index("--conversation-cache-mib")], .[index("--conversation-cache-mib") + 1]) + ["--conversation-cache-mib", $c])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
 # STRATA_LOOP_ADAPTER=<ckpt.safetensors> (or "1" = $ROOT/models/looped/alesha/ckpt_final.safetensors): the opt-in
-# looped recurrent core (engine/docs: LOOPED_ADAPTER.md; alesha-pro / sliderforthewin checkpoints), --loop-passes from
+# looped recurrent core (docs/LOOPED_ADAPTER.md; alesha-pro / sliderforthewin checkpoints), --loop-passes from
 # STRATA_LOOP_PASSES (default 2). Measured 03.12. on this box: 34 tok/s against the posture's 55 on the essay - it pays
 # only where it shortens thinking; conversation snapshots do not carry the per-pass states yet, so every turn re-prefills.
 # The loop's state is sized for <= 32K context: max-context is capped there while it is on.
@@ -537,22 +651,24 @@ if [ "$MODE" = ink-fast ]; then
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
 
-# vision: forced by `vision`, or automatic when the encoder exists and a picture reader for the model was
-# detected (pick_connector); `no-vision` and `ink` skip it - build-vision has no inkling2v reader yet
+# vision is ON by default (the owner, 05.12.: the vision offload for q38 and q40); `no-vision` anywhere in the arguments
+# starts without it, `vision` forces it (and refuses when it cannot be had); the ink modes never carry it - build-vision
+# has no inkling2v reader yet.  The reader itself is detected (pick_connector) from the model's own architecture.
 want_vision=0
-case "$MODE" in
-  vision) want_vision=1;;
-  no-vision|ink|ink-fast) ;;
-  *) if [ -z "$NO_VISION" ]; then want_vision=1; fi;;
-esac
+[ -z "$NO_VISION" ] && want_vision=1
+[ -n "$FORCE_VISION" ] && want_vision=1
+case "$MODE" in ink|ink-fast) want_vision=0;; esac
 if [ "$want_vision" = 1 ]; then
   ARCH=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].arch // ""' <<<"$JSON")
-  MM=$(pick_connector "$JSON" "$SEL" "$ARCH")
+  MM=$(pick_connector "$JSON" "$SEL" "$ARCH" "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].model_name // ""' <<<"$JSON")")
   if [ -x "$TERMINAL/build-vision/bin/strata-vision" ] && [ -n "$MM" ]; then
-    jq --arg mm "$MM" --arg entry "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$JSON")" \
-       '.vision = {"exe": "./build-vision/bin/strata-vision", "mmproj": $mm, "model": $entry, "threads": 8}' \
+    # the reader by its absolute path: a relative one is resolved by the serve against ITS working directory (for q40 the q4
+    # worktree's terminal/) or, historically, against the tree root - where a pre-0.2.16 llama-based build still sits whose
+    # loader rejects Qwen4's vocabulary ("unknown pre-tokenizer type: 'qwen4'", 05.12.); the own tower under terminal/ never tokenizes
+    jq --arg mm "$MM" --arg vexe "$REPO_ROOT/$TERMINAL/build-vision/bin/strata-vision" --arg entry "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$JSON")" \
+       'if .vision == null then .vision = {"exe": $vexe, "mmproj": $mm, "model": $entry, "threads": 8} else . end' \
        "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
-  elif [ "$MODE" = "vision" ]; then
+  elif [ -n "$FORCE_VISION" ]; then
     if [ ! -x "$TERMINAL/build-vision/bin/strata-vision" ]; then
       die "vision needs build-vision/bin/strata-vision (cmake -S "$TERMINAL"/tools/vision -B "$TERMINAL/build-vision" -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=build-x3d/_deps/strata_llamacpp-src && cmake --build build-vision --target strata-vision)"
     fi
@@ -593,6 +709,14 @@ for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt \
          "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
   if [ -f "$t" ]; then export STRATA_ROCBLAS_TUNING=$t; break; fi
 done
+# q40: the table tuned for Qwen4-35B-A3B on this runtime (04.12.: +4-8 % prefill; the first one rocBLAS 5.8.0 accepts - the
+# tables above name 5.2.0 / 5.6.0 / 7.2.4 and are inert on it), when the q4 tree has it
+if [ "$MODE" = q40 ] && [ -f "$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt" ]; then export STRATA_ROCBLAS_TUNING="$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt"; fi
+# q40, the 2026-12-05 decode stack (owner-adopted; records docs/qwen38-rdna2/climb-gate-q4/dv100-r2..r4 in the q4 tree): the chain
+# rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
+# short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
+# mtp-q4-rt/draft_vocab.bin beside the pack.  Flash-Next keeps its own thresholds (they were tuned for its IQ1_S drafter).
+if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1=0.20 STRATA_SH_STREAM=1; fi
 
 case $MODE in
   parallel)
@@ -610,8 +734,18 @@ for f in "$CFG"; do
   jq --arg root "$REPO_ROOT" --arg term "$TERMINAL" '.cwd = $root
       | .exe = (if (.exe | type == "string" and (startswith("/"))) then .exe else ($root + "/" + $term + "/" + .exe) end)
       | .tokenizer = (if (.tokenizer | type == "string" and (startswith("/"))) then .tokenizer else ($root + "/" + .tokenizer) end)
-      | .log = (if (.log | type == "string" and (startswith("/"))) then .log else ($root + "/" + .log) end)' \
+      | .log = (if (.log | type == "string" and (startswith("/"))) then .log else ($root + "/" + .log) end)   # (the vision block: only non-empty relative paths are rooted - the README form has an empty "model")
+      | .vision |= (if . == null then . else
+            .exe = (if (.exe | type == "string" and . != "" and (startswith("/") | not)) then ($root + "/" + $term + "/" + .exe) else .exe end)
+          | .mmproj = (if (.mmproj | type == "string" and . != "" and (startswith("/") | not)) then ($root + "/" + .mmproj) else .mmproj end)
+          | .model = (if (.model | type == "string" and . != "" and (startswith("/") | not)) then ($root + "/" + .model) else .model end) end)' \
      "$f" > "$f.abs" && mv "$f.abs" "$f"
 done
 mkdir -p logs   # the server and the engine write <root>/logs/*.log; a clean tree has no logs/ and the serve crashed on it
+if [ -n "${NOTENSOR_DRY_RUN:-}" ]; then
+  echo "[dry-run] notstrata $MODE: port $PORT, config $CFG"
+  jq -r '"[dry-run] exe \(.exe)\n[dry-run] model \(.model_name // "-") | tokenizer \(.tokenizer // "-") | sampling \(.sampling // {} | tojson)\n[dry-run] args \(.args | join(" "))"' "$CFG"
+  exit 0
+fi
+if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec python3 -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
 cd "$SERVE_RUN_DIR" && exec python3 -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}

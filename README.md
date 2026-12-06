@@ -42,6 +42,7 @@ repository is and is not.
 - [Inkling-2-Mini (two engines)](#inkling-2-mini-two-engines)
 - [Community hardware PRs](#community-hardware-prs-the-attestation-ladder) · [Tools](#tools) · [Convicted switches](#convicted-switches--never-re-enable-without-a-scored-run)
 - [What is not in this release](#what-is-not-in-this-release-and-why)
+- Release notes — [2026-12-06: Qwen4-35B-A3B - faster decode at the same output, 256K context, 512K and 1M presets](#release-notes-2026-12-06-qwen4-35b-a3b---faster-decode-at-the-same-output-256k-context-512k-and-1m-presets)
 - Release notes — [2026-12-05: Qwen4-35B-A3B, the vision offload, the launcher's modes](#release-notes-2026-12-05-qwen4-35b-a3b-the-vision-offload-the-launchers-modes) · [2026-12-03: the adaptive-depth posture and the prefill chunk](#release-notes-2026-12-03-the-adaptive-depth-posture-and-the-prefill-chunk)
 - [License](#license)
 
@@ -209,15 +210,20 @@ the n-gram PLE table, an MTP draft head) on the same card. Its engine is a build
 of its own — compiled per model shape (`-DSTRATA_GEOMETRY=q4_lite`,
 `notstrata build-q4`) — and lives in `terminal/build-x3d-q4`; the serve config is
 [terminal/serve/strata-qwen4.json](terminal/serve/strata-qwen4.json). On the
-reference box, at this cut's gate — its own engine, serve package and config (unsloth's UD-IQ3_XXS; the shipped posture —
-140K context, `--spec 6` with a 24K-token draft vocabulary, `--prefill auto`; the
-gate's own config is this posture at 100K context):
+reference box, on the engine, serve package and config of this cut (unsloth's UD-IQ3_XXS; the shipped posture —
+256K context, the DFlash2 drafter with `--spec 6` and a 24K-token draft vocabulary, `--kv-resident 32768`,
+`--prefill auto`), measured on the development tree's gate of the same day — three consecutive runs at the
+140K gate posture, on a busy box (the speeds are floors):
 
 | | |
 |---|---|
-| prefill (2K / 8K / 16K / 32K prompt) | ****1,570 / 2,032 / 2,022 / 1,991**** tok/s |
-| decode, MTP drafting on | gate texts: **94.8 tok/s** (short prompts; this row carries the drafter's lottery, about ±7 % per run — 101.2 on the dev tree's gate of the same day, 105.8 on the launcher's short test) · 89.1 tok/s at 16K context · 77.7 tok/s at 72K context (best of 3) · real agent traffic on its own prompts: about ~88 tok/s |
-| VRAM peak / host RAM | 15.3 GiB of 16.4 / the expert arena is 13.2 GiB of pinned host memory (6,761 2 MiB pages) plus the 6 GiB conversation cache |
+| prefill (2K / 8K / 16K / 32K prompt) | ****1,613–1,615 / 2,097–2,098 / 2,127–2,129 / 2,080–2,081**** tok/s |
+| decode, DFlash2 drafting on | gate texts: **113.3–114.7 tok/s** (short prompts; this row carries the drafter's lottery) · 94.7–106.5 tok/s at 16K context · 81.4–89.9 tok/s at 72K context (best of 3) · real agent traffic on its own prompts, thinking text: 72–113 tok/s |
+| VRAM peak / host RAM | 15.57 GiB of 16.4 (the gate's limit is 15.7) / the expert arena is 13.2 GiB of pinned host memory (6,761 2 MiB pages) plus the conversation cache and, with `--kv-resident 32768`, the K/V of the tokens beyond 32K (about 5 GiB at 256K) |
+
+The shipped default holds fewer resident experts than the gate's 140K posture — 7,130
+against 8,043 — because it keeps 2 GiB of VRAM in reserve for the desktop (see the
+2026-12-06 notes).
 
 Decode speed follows draft acceptance, as with Flash-Next: the gate's short-prompt
 rows are a best case; on long thinking text the verifier accepts fewer drafts per
@@ -229,16 +235,20 @@ step and the rate is lower.
 (the validated quant is **UD-IQ3_XXS**: `Qwen4-35B-A3B-UD-IQ3_XXS-0000{1,2}-of-00002.gguf`,
 17.21 + 11.52 GB) into `<models root>/Qwen4-35B-A3B/UD-IQ3_XXS/` — the folder
 name is what the launcher matches (`qwen4-35b`). From the same repo, beside the
-quant folder: `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (the drafter), optionally the more
+quant folder: `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (the MTP draft head — the launcher still checks its pack,
+and the draft vocabulary lives beside it), and from Hugging Face the DFlash2 drafter
+[`RadixArk/Qwen4-35B-A3B-Dflash2`](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) at revision `cb9d9b21`
+(`model.safetensors` and `config.json`; the default drafter since 2026-12-06), optionally the more
 precise n-gram table `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file` (rel. RMSE
 0.0053 against the quant's bundled IQ4_NL table's 0.0758), and for vision
-`mmproj-vision/mmproj-F16.gguf` (447M). Four artifacts are built locally beside
+`mmproj-vision/mmproj-F16.gguf` (447M). Five artifacts are built locally beside
 the quant folder — [docs/QWEN4_35B.md](docs/QWEN4_35B.md) has the recipe:
 
 ```
 <quant folder>/../strata/pack-<quant>/          # python3 terminal/tools/iq_pack.py --gguf <trunk view> --out strata/pack-<quant> --compat-bf16
 <quant folder>/../strata/trunk40-<quant>.gguf   # python3 terminal/tools/qwen4_split_gguf.py --gguf <shard 1> --out strata/trunk40-<quant>.gguf
 <quant folder>/../strata/mtp-q4-rt/             # python3 terminal/tools/mtp_qwen4_rt.py --gguf <the MTP gguf> --out strata/mtp-q4-rt
+<quant folder>/../strata/dflash2-q4-q4.pack      # python3 terminal/tools/dflash2_pack.py model.safetensors config.json strata/dflash2-q4-q4.pack --q4_0   (the DFlash2 drafter)
 <quant folder>/../strata/expert-profile-q4.bin  # the expert profile (docs/QWEN4_35B.md, step 3)
 ```
 
@@ -249,13 +259,19 @@ drafter pack; `terminal/tools/draft_vocab.py` builds one from a corpus) narrows
 the drafter's head — this release's numbers were measured with a 24,114-token one.
 
 **3. Serve** — `notstrata q40` (`q40mid` is the same mode): the launcher finds the
-quant by its name, checks the four artifacts, and serves the posture — the
-config's `--spec 6 --spec-min-p 0.4`, `--conversation-cache-mib 6144`,
-`--max-context 140000`, 1 GiB of VRAM held in reserve — under the measured
+quant by its name, checks the four artifacts (the DFlash2 pack's path comes from the
+config), and serves the posture — the config's `--spec 6 --spec-min-p 0.4`, `--draft
+dflash2 --draft-tap block-input --draft-fallback none --draft-conf 0.35`,
+`--kv-resident 32768`, `--conversation-cache-mib 6144`, `--max-context 262144`, 2 GiB
+of VRAM held in reserve — under the measured
 environment: `STRATA_SPEC_PCUM=1`, `STRATA_MTP_MIN_P=0`, `STRATA_SPEC_PCUM_S1=0.20`
 and `STRATA_SH_STREAM=1` beside the posture switches of step 4 of the Quickstart,
 with the rocBLAS table tuned for this model
-(`terminal/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt`).
+(`terminal/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt`). Since 2026-12-06 the EXPDEC
+expert kernels are on for `q40` (`STRATA_EXPDEC=1` with its `STRATA_EXPDEC_*` settings;
+`STRATA_EXPDEC=0` turns them off). `notstrata q40-512k` and `notstrata q40-1m` serve
+512K / 1M with the model's native RoPE, `--kv int8` (a lossy K/V cache) and
+`--kv-resident 32768` — see the 2026-12-06 notes.
 
 ## The UD 3.1 dynamic quant (unsloth UD-IQ1_S)
 
@@ -617,6 +633,67 @@ The lower Flash-Next rows are the box's, not the engine's: this cut's gate ran a
 **Inkling-2-Mini** is unchanged since the 12-03 cut — none of its sources or configs were
 touched, and it gets no further tuning; this cut's gate re-ran its serve probes as a regression
 check only (ours 55.2 tok/s decode and 526 / 494 tok/s prefill, upstream's 37.9 tok/s and 184 / 172 — PASS on the floors; the six-cell table 935–1142 tok/s).
+
+## Release notes (2026-12-06): Qwen4-35B-A3B - faster decode at the same output, 256K context, 512K and 1M presets
+
+Six changes on the 12-05 cut.
+
+**Qwen4-35B-A3B decode, the same output token for token.** Four changes, each verified
+bitwise identical to the engine before it (the logprob probe on a pinned expert cache:
+64 / 64 tokens, max |dlogprob| 0). The Qwen4 DFlash2 drafter
+([RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2),
+revision `cb9d9b21`) replaces the MTP draft head (`--draft dflash2 --draft-tap block-input
+--draft-fallback none --draft-conf 0.35`, with `--spec 6`); as with every drafter here,
+the verifier decides every output. `--kv-resident 32768` keeps the K/V of the first 32K
+tokens on the GPU and the rest in host RAM — the VRAM it frees holds more of the experts.
+The EXPDEC expert kernels (gate/up and down) run on RDNA2 (`STRATA_EXPDEC=1`, set by the
+launcher for `q40`; `STRATA_EXPDEC=0` turns them off). The DFlash2 Q4 GEMM has a table for
+gfx103x. Measured at this cut's gate — its own engine, serve package and config on the
+reference box, beside the 12-05 cut's rows:
+
+| row | Qwen4-35B-A3B, UD-IQ3_XXS | 12-05 cut |
+|---|---:|---:|
+| prefill 2K / 8K / 16K / 32K (tok/s) | **1,613–1,615 / 2,097–2,098 / 2,127–2,129 / 2,080–2,081** | 1,570 / 2,032 / 2,022 / 1,991 |
+| decode, short context | **113.3–114.7** | 94.8 |
+| decode, 16K context | **94.7–106.5** | 89.1 |
+| decode, 72K context (best of 3) | **81.4–89.9** | 77.7 |
+| VRAM peak | 15.57 GiB | 15.3 GiB |
+
+Quality gates (math, facts, 32K needle) pass. On the dev tree's gate of the same day,
+three consecutive runs read 113.3–114.7 tok/s short and 94.7–106.5 at 16K.
+
+**256K context by default; 512K and 1M presets.** `notstrata q40` serves 256K (262,144) —
+the model's native range, no YaRN. `notstrata q40-512k` and `notstrata q40-1m` serve
+512K / 1M with the model's native RoPE (the GGUF declares a trained context of 1,048,576),
+`--kv int8` and `--kv-resident 32768`. `--kv int8` is a lossy K/V cache: it changes the
+model's numbers; the default keeps fp16. `q40-512k` was booted and chatted with on the
+reference box, not gated at full length; `q40-1m` had a dry run of its configuration only.
+
+**2 GiB of VRAM in reserve.** `notstrata setup` and the q40 configs hold 2 GiB free instead
+of 1: on a card that also drives the desktop, other applications took about 640 MiB of a
+1 GiB reserve within an hour, and the engine does not re-read free VRAM after the load. On
+the reference box that is 7,130 resident experts instead of 7,901.
+
+**Expert kernels for IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS and IQ2_S.** The expert paths (gate/up,
+down, the multi-column matvec) accept the 2-bit and 1-bit IQ types that ISTA-DASLab's
+GSQ-RCO packs and unsloth's UD-IQ2_* quants use. Kernel and layer parity are verified for
+all five; the GSQ-RCO IQ3_XXS pack (which mixes four of them) was converted, loaded and
+served. The IQ2-class packs (GSQ-RCO IQ2_S, unsloth UD-IQ2_*) were not loaded or served end
+to end, and none of these packs was gated.
+
+**`notstrata setup`, `setup.sh`, and a ROCm check.** The EXPDEC defaults on RDNA2, a
+corrected rocBLAS 5.8 probe, and a quant choice when several are complete. `setup.sh`
+is this fork's own (`--check`, `doctor`, `build*`, `setup`), and `notstrata doctor`
+reports which ROCm / HIP packages are present or missing, with install hints. The
+launcher uses `terminal/.venv` only when it can import the serve's packages.
+
+**Inkling-2-Mini was not gated in this cut.** The model was retired from the reference box before it
+(replaced by Qwen4-35B-A3B), so its serve could not be started for the gate; the 2026-12-05 rows stand
+for 12-05 code, and the engine code it runs changed in this cut.
+
+On real agent traffic (thinking text) Qwen4-35B-A3B reads 72–113 tok/s on the reference
+box; what separates the slow replies is under investigation (draft acceptance by text,
+context length and box load are not yet separated).
 
 ## License
 

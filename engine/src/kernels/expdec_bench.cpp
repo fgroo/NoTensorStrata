@@ -48,8 +48,8 @@ namespace K = strata::kernels;
 
 namespace {
 
-constexpr int kEmbd = 2560, kFf = 640, kTop = 10, kMaxT = 4;
-constexpr int kMaxEntries = kMaxT * kTop;
+static int kEmbd = 2560, kFf = 640, kTop = 10;
+constexpr int kMaxTop = 10, kMaxT = 4, kMaxEntries = kMaxT * kMaxTop;
 
 struct Pair { int gu, d; };
 const Pair kModelPairs[] = { {16, 20}, {17, 20}, {18, 20}, {21, 20}, {22, 20}, {16, 42}, {17, 42}, {18, 42}, {21, 42}, {22, 42} };
@@ -57,7 +57,7 @@ const Pair kModelPairs[] = { {16, 20}, {17, 20}, {18, 20}, {21, 20}, {22, 20}, {
 const char* type_name(int t) {
     switch (t) {
         case 16: return "IQ2_XXS"; case 17: return "IQ2_XS"; case 18: return "IQ3_XXS"; case 21: return "IQ3_S";
-        case 22: return "IQ2_S"; case 20: return "IQ4_NL"; case 42: return "Q2_0"; default: return "?";
+        case 22: return "IQ2_S"; case 23: return "IQ4_XS"; case 20: return "IQ4_NL"; case 42: return "Q2_0"; default: return "?";
     }
 }
 int qk_of(int t) { return t == 20 ? 32 : t == 42 ? 64 : 256; }
@@ -379,6 +379,7 @@ std::vector<std::string> split_commas(const std::string& s) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 7 && std::string(argv[7]) == "q4") { kEmbd = 2048; kFf = 512; kTop = 8; }
     const int reps = argc > 1 ? std::max(20, std::atoi(argv[1])) : 300;
     const int only = argc > 2 ? std::atoi(argv[2]) : -1;
     const int groups_req = argc > 3 ? std::min(kMaxEntries, std::max(kTop, std::atoi(argv[3]))) : 20;

@@ -61,6 +61,7 @@ const char* name_of(int t) {
         case 22: return "IQ2_S";
         case 23: return "IQ4_XS";
         case 29: return "IQ1_M";
+        case 19: return "IQ1_S";
         case 42: return "Q2_0";
         case 12: return "Q4_K";
         case 13: return "Q5_K";
@@ -114,6 +115,33 @@ std::vector<double> dequant_q8_1(const std::vector<uint8_t>& q, size_t n) {
     return v;
 }
 
+// IQ1_S's dot (llama.cpp's vec_dot_iq1_s_q8_1, the tree's iq_vecdot.cuh) multiplies the constant offset of a 32-value sub-block,
+// delta = +-0.125 (w = d (2k+1) (grid + delta)), by the q8_1 block's fp16 sum of the ORIGINAL activation floats (ds.y), not by
+// scale * sum(codes) as `wf . xd` over the dequantized blocks assumes.  A plain wf . xd reference therefore carries the format's own
+// approximation of that term (measured rel 1.0e-02 .. 1.1e-02 on the 1024 x 5 shape against the old kernels too, which is why
+// those rows read FAIL before this term existed) and cannot guard the kernel at 1e-2.  This is the difference between the two
+// activation models, in double, from the raw block bytes: per sub-block d1q (1 - delta) (d8 sum(u) - s).  Host code on the
+// weight bytes (d, the sub-block's qh: scale 2k+1 and delta's sign) and the q8_1 bytes quantize_q8_1_rows made: nothing of
+// the kernels under test enters it.
+double iq1_s_delta_sum(const std::vector<uint8_t>& w, int r, const std::vector<uint8_t>& xq, int c, int n_in) {
+    const uint8_t* row = w.data() + (size_t) r * (n_in / 256) * 50;   // a row: n_in / 256 blocks of 50 bytes
+    const uint8_t* x = xq.data() + (size_t) c * (n_in / 32) * 36;
+    double acc = 0;
+    for (int sb = 0; sb < n_in / 32; ++sb) {
+        const uint8_t* blk = row + (size_t) (sb / 8) * 50;
+        const uint16_t dh = (uint16_t) (blk[0] | (blk[1] << 8));
+        const uint16_t qh = (uint16_t) (blk[34 + 2 * (sb % 8)] | (blk[35 + 2 * (sb % 8)] << 8));
+        const float d1q = k::f32_from_f16(dh) * (float) (2 * ((qh >> 12) & 7) + 1);
+        const double delta = (qh & 0x8000) ? -0.125 : 0.125;
+        const uint8_t* q8 = x + (size_t) sb * 36;
+        const uint16_t d8h = (uint16_t) (q8[0] | (q8[1] << 8)), sh = (uint16_t) (q8[2] | (q8[3] << 8));
+        int sumu = 0;
+        for (int i = 0; i < 32; ++i) sumu += (int8_t) q8[4 + i];
+        acc += (double) d1q * (1.0 - delta) * ((double) k::f32_from_f16(d8h) * sumu - (double) k::f32_from_f16(sh));
+    }
+    return acc;
+}
+
 // ------------------------------------------------------------------------------------------------ (1) iq_mmvq
 void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
     const auto w = random_rows(t, n_out, n_in, rng);
@@ -158,6 +186,7 @@ void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
             for (int r = 0; r < n_out; ++r) {
                 double acc = 0;
                 for (int i = 0; i < n_in; ++i) acc += (double) wf[(size_t) r * n_in + i] * xd[(size_t) c * n_in + i];
+                if (t == 19) acc += iq1_s_delta_sum(w, r, xq, (int) c, n_in);   // the format's delta . fp16-sum term
                 const float g = y_new[(size_t) c * n_out + r];
                 finite = finite && std::isfinite(g);
                 num += std::fabs(g - acc);
@@ -291,6 +320,39 @@ void check_grouped(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::m
     }
 }
 
+// The gate/up layouts IQ1_M is in besides the CUDA one (native_expert_set_mode = STRATA_EXP_MODE): 2 (R2: two rows a warp) and
+// 4 (R4: four rows a warp) take native_gu_amd_kernel<T> (Fmt<T>::dot per entry, a row's calls lane-strided as row_dot, warp_sum),
+// 8 takes native_gu_fused_kernel<T> (Split<T> load / apply on the warp-wide tree, SwiGLU and q8_1 in the epilogue); the down
+// rows and the SwiGLU / q8_1 passes are the default kernels' either way.  Each layout's output against the old kernels' output
+// of the same blobs (the CUDA layout's `a` of check_grouped), bitwise.  Mode 1 (a 64-lane wavefront a row, a 64-lane butterfly)
+// sums every type in another order than the CUDA layout, so there is nothing bitwise to compare it with here.
+void check_grouped_modes(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& rng) {
+    Grouped G(gu, dt, H, FF, {1, 3, 4, 5, 0, 8, 2, 11, 1}, 8, rng);
+    const int saved_ed = k::native_expert_expdec();
+    const auto a = G.result(true, s);
+    k::native_expert_set_expdec(0);   // as check_grouped's `b`: the default (non-EXPDEC) passes around the layout under test
+    for (int mode : {2, 4, 8}) {
+        k::native_expert_set_mode(mode, 0);
+        const auto b = G.result(false, s);
+        k::native_expert_set_mode(-1, 0);
+        size_t diff = 0;
+        bool finite = true;
+        for (size_t i = 0; i < a.size(); ++i) {
+            diff += std::memcmp(&a[i], &b[i], 4) != 0;
+            if (i < (size_t) G.n_ent * H) finite = finite && std::isfinite(b[i]);
+        }
+        const bool ok = diff == 0 && finite;
+        std::printf("%-8s/%-7s %5lld x %4lld  native_expert_grouped, STRATA_EXP_MODE %d, %d groups, %d entries: %s\n", name_of(gu),
+                    name_of(dt), (long long) H, (long long) FF, mode, G.n_groups, G.n_ent,
+                    ok ? "bitwise equal to the old kernels" : "FAIL");
+        if (!ok) {
+            std::printf("  %zu of %zu floats differ%s\n", diff, a.size(), finite ? "" : ", non-finite outputs");
+            ++g_fail;
+        }
+    }
+    k::native_expert_set_expdec(saved_ed);
+}
+
 // ------------------------------------------------------------------------------------------------ --bench
 float time_ms(cudaStream_t s, int it, const auto& fn) {
     cudaEvent_t e0, e1;
@@ -311,7 +373,7 @@ float time_ms(cudaStream_t s, int it, const auto& fn) {
 void bench(cudaStream_t s, std::mt19937& rng) {
     std::printf("\n--bench: microseconds per call, old (per-column decode) / new (decode once), idle GPU assumed\n");
     const int n_in = 2560, n_out = 8192, it = 200;
-    for (int t : {16, 17, 18, 21, 22, 29}) {
+    for (int t : {16, 17, 18, 21, 22, 29, 19}) {
         const auto w = random_rows(t, n_out, n_in, rng);
         uint8_t* dw = dalloc<uint8_t>(w.size());
         ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "w");
@@ -335,7 +397,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
         cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
     }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each
-    for (int gu : {16, 17, 18, 21, 22, 29}) {
+    for (int gu : {16, 17, 18, 21, 22, 29, 19}) {
         std::printf("%-8s/Q2_0 grouped, 16 groups of m entries:", name_of(gu));
         for (int m : {1, 2, 3, 4, 8}) {
             Grouped G(gu, 42, 2560, 640, std::vector<int>(16, m), 8, rng);
@@ -443,11 +505,35 @@ int main(int argc, char** argv) {
     // the generic multi kernel or the V2K one on gfx12: both are bitwise the old kernels)
     for (int gu : {12, 13})
         for (int dt : {7, 8}) check_grouped(gu, dt, 2560, 640, s, rng);
+    for (int gu : {16, 17, 18, 21, 22, 23}) check_grouped(gu, 23, 2048, 512, s, rng);   // q4_lite 2048x512 + EXPDEC XB=64
+    for (int dt : {18, 21, 23}) check_grouped(21, dt, 2048, 512, s, rng);   // q4_lite 2048x512 + EXPDEC down HB=16 (16/17/22 activate once gsq-experts merges)
     for (int gu : {12, 13}) check_grouped(gu, 13, 2048, 512, s, rng);   // Qwen3.6-35B-A3B's geometry
+    // 06.12.: the 2-bit / IQ1_M downs (STRATA_D_FMTS gained 16 17 22 29) at Qwen4-35B-A3B's geometry, the gate/up sides
+    // ISTA-DASLab's GSQ-RCO and unsloth's UD-IQ2_* / MACaQ-R pair them with
+    for (int gu : {22, 21})
+        for (int dt : {16, 17, 22, 29}) check_grouped(gu, dt, 2048, 512, s, rng);
+    check_grouped(29, 16, 2048, 512, s, rng);
     // Q8_0 gate/up (UD-Q6_K_XL's layer 2, the rt-q8 drafter's experts): 320 calls a row at 2560, the full-warp rows - with
     // STRATA_KQ_SPLIT=1 a 16-row grid left the up rows unwritten (native_expert_grouped's gu_sub16_rows)
     check_grouped(8, 8, 2560, 640, s, rng);
     check_q8_1_finite(s, rng);
+    // 06.12.: IQ1_S (ggml 19: the last type of ISTA-DASLab's GSQ-RCO Qwen4-35B-A3B the engine lacked; STRATA_GU_FMTS / STRATA_D_FMTS /
+    // STRATA_MMVQ_FMTS gained X(19)).  Its own generator: every case above keeps the data it had before IQ1_S existed, so a log of this
+    // test from a build without it compares line for line.  iq_mmvq as every other type; as every other gate/up type (IQ4_NL / Q2_0
+    // downs at 2560 x 640, IQ4_XS at 1024 x 512); at Qwen4-35B-A3B's geometry as the gate/up over each of the pack's down types
+    // (IQ1_S / IQ1_M / IQ2_S / IQ3_S / IQ2_XXS / IQ2_XS / IQ3_XXS / Q4_K) and as the down under each of its gate/up types, plus
+    // the harness's other downs / gate-ups with it; then its gate/up through the other layouts IQ1_M is in (STRATA_EXP_MODE 2 / 4 / 8).
+    std::mt19937 rng19(19);
+    check_mmvq(19, 2560, 67, s, rng19);
+    check_mmvq(19, 1024, 5, s, rng19);
+    for (int dt : {20, 42}) check_grouped(19, dt, 2560, 640, s, rng19);
+    check_grouped(19, 23, 1024, 512, s, rng19);
+    for (int dt : {19, 29, 22, 21, 16, 17, 18, 12, 23, 20, 42}) check_grouped(19, dt, 2048, 512, s, rng19);
+    for (int gu : {29, 22, 21, 16, 17, 18, 12, 23, 42, 20}) check_grouped(gu, 19, 2048, 512, s, rng19);
+    // IQ1_M with an IQ4_NL down beside the IQ1_S ones: the same layouts on a type they had before
+    check_grouped_modes(19, 19, 2048, 512, s, rng19);
+    check_grouped_modes(19, 20, 2048, 512, s, rng19);
+    check_grouped_modes(29, 20, 2048, 512, s, rng19);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);
     cudaStreamDestroy(s);
