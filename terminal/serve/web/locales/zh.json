@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "此文件中没有聊天内容。请选择用“将此聊天保存为 Markdown”保存的文件。",
   "chat.finishFromThinking": "根据这段思考作答",
   "chat.finishFromThinkingTitle": "根据你停止前模型已想出的内容写出回答。它不会继续思考。",
-  "chat.fromStoppedThinking": "根据已停止的思考作答"
+  "chat.fromStoppedThinking": "根据已停止的思考作答",
+  "chat.video": "视频",
+  "composer.attachVideos": "附加文本文件、图片或视频 (也可拖到这里)",
+  "file.videoBig": "视频太大",
+  "file.videoBigText": "{name} 超过 128 MB (每个视频的上限);请先裁剪或压缩。",
+  "file.videosOff": "视频功能已关闭",
+  "file.videosOffText": "此服务器无法读取视频 (缺少 ffmpeg,或模型无法读取图片)。仍可附加文本文件和图片。"
 }

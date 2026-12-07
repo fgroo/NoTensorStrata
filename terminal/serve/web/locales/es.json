@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "Este archivo no contiene turnos de chat. Elige un archivo guardado con «Guardar este chat como Markdown».",
   "chat.finishFromThinking": "Responder a partir de este razonamiento",
   "chat.finishFromThinkingTitle": "Escribe una respuesta con lo que el modelo había resuelto antes de que lo detuvieras. No sigue pensando.",
-  "chat.fromStoppedThinking": "respuesta a partir del razonamiento detenido"
+  "chat.fromStoppedThinking": "respuesta a partir del razonamiento detenido",
+  "chat.video": "vídeo",
+  "composer.attachVideos": "Adjuntar un archivo de texto, una imagen o un vídeo (o soltarlos aquí)",
+  "file.videoBig": "Vídeo demasiado grande",
+  "file.videoBigText": "{name} supera los 128 MB (el límite por vídeo); recórtalo o comprímelo.",
+  "file.videosOff": "Los vídeos están desactivados",
+  "file.videosOffText": "Este servidor no lee vídeo (falta ffmpeg, o el modelo no lee imágenes). Aún puedes adjuntar archivos de texto e imágenes."
 }

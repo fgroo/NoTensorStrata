@@ -460,7 +460,7 @@ struct VitGpuImpl {
     std::vector<void*> work;        // the work buffers (a prefix of allocs is weights, the rest are these)
     size_t n_weight_allocs = 0;
 
-    float *patch_w = nullptr, *patch_b = nullptr, *pos = nullptr, *post_w = nullptr, *post_b = nullptr, *mm0_b = nullptr, *mm2_b = nullptr;
+    float *patch_w = nullptr, *patch_w0 = nullptr, *patch_w1 = nullptr, *patch_b = nullptr, *pos = nullptr, *post_w = nullptr, *post_b = nullptr, *mm0_b = nullptr, *mm2_b = nullptr;
     DevW mm0, mm2;
     std::vector<DevLayer> layers;
     bool q8_expand = false;           // STRATA_VIT_Q8_EXPAND=1: opt out of compact Q8_0 weight storage (#6470)
@@ -774,9 +774,9 @@ struct VitGpuImpl {
     bool trace = false;               // STRATA_TRACE: the per-matrix F16 counts
     static cudaDataType_t dtype(Kind k) { return k == K_F32 ? CUDA_R_32F : (k == K_F16 || k == K_BH || k == K_HF) ? CUDA_R_16F : CUDA_R_16BF; }
 
-    // y[M][N] (float32) = A[M][K] (kind of w) * w^T
-    bool gemm(const DevW& w, const void* A, int M, void* y, cudaDataType_t kind_a, std::string& err) {
-        const float alpha = 1.0f, beta = 0.0f;
+    // y[M][N] (float32) = beta * y + A[M][K] (kind of w) * w^T
+    bool gemm(const DevW& w, const void* A, int M, void* y, cudaDataType_t kind_a, std::string& err, float beta = 0.0f) {
+        const float alpha = 1.0f;
         const void* wp = w.p;
         if (w.is_q8) {
             const size_t n = (size_t) w.rows * (size_t) w.cols;
@@ -977,16 +977,20 @@ bool VitGpu::load(const Gguf& gg, const VitGeometry& g, int device, int max_patc
     }
     if (const char* e = std::getenv("STRATA_VIT_FA_UNITS")) { const long long u = std::atoll(e); if (u >= (1LL << 20)) m.fa_units = u; }
 #endif
-    // the patch embedding: the two temporal taps summed, kept in float32 (a small matrix)
+    // the patch embedding: the two temporal taps summed (still) and kept separate (video pair), in float32
     {
         const GgufTensorInfo* t0 = gg.tensor("v.patch_embd.weight");
         if (!t0) { err = "the mmproj file lacks v.patch_embd.weight"; return false; }
         std::vector<float> w0((size_t) t0->nelem()), w1;
         if (!gg.read_f32(*t0, w0.data(), err)) return false;
+        if (!m.alloc(m.patch_w0, w0.size(), err, true)) return false;
+        if (cudaMemcpy(m.patch_w0, w0.data(), w0.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
         if (g.patch_taps == 2) {
             const GgufTensorInfo* t1 = gg.tensor("v.patch_embd.weight.1");
             w1.resize(w0.size());
             if (!t1 || !gg.read_f32(*t1, w1.data(), err)) { if (err.empty()) err = "the mmproj file lacks v.patch_embd.weight.1"; return false; }
+            if (!m.alloc(m.patch_w1, w1.size(), err, true)) return false;
+            if (cudaMemcpy(m.patch_w1, w1.data(), w1.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
             for (size_t i = 0; i < w0.size(); ++i) w0[i] += w1[i];
         }
         if (!m.alloc(m.patch_w, w0.size(), err, true)) return false;
@@ -1034,6 +1038,17 @@ bool VitGpu::load(const Gguf& gg, const VitGeometry& g, int device, int max_patc
 }
 
 bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx, int& ny, std::string& err) {
+    return encode_common(img, nullptr, rows, nx, ny, err);
+}
+
+bool VitGpu::encode_pair(const PreparedImage& f0, const PreparedImage& f1, std::vector<float>& rows, int& nx, int& ny, std::string& err) {
+    VitGpuImpl& m = *impl_;
+    if (m.g.patch_taps != 2 || m.patch_w1 == nullptr) { err = "this vision projector lacks two temporal patch taps"; return false; }
+    if (f0.w != f1.w || f0.h != f1.h) { err = "temporal pair frames must have identical dimensions"; return false; }
+    return encode_common(f0, &f1, rows, nx, ny, err);
+}
+
+bool VitGpu::encode_common(const PreparedImage& img, const PreparedImage* img1, std::vector<float>& rows, int& nx, int& ny, std::string& err) {
     VitGpuImpl& m = *impl_;
     const VitGeometry& g = m.g;
     if (m.layers.empty()) { err = "the tower is not loaded"; return false; }
@@ -1063,23 +1078,34 @@ bool VitGpu::encode(const PreparedImage& img, std::vector<float>& rows, int& nx,
         pmark = now;
     };
     const int K0 = 3 * P * P;
-    {   // the patch matrix [N][K0], channel-major per patch, tokens in 2x2-merge order, built on the host; it lives in the context buffer (free until the first attention)
+    auto upload_patches = [&](const PreparedImage& src) -> bool {
         std::vector<float> pm((size_t) N * K0);
-        const size_t plane = (size_t) img.w * img.h;
+        const size_t plane = (size_t) src.w * src.h;
         for (int t = 0; t < N; ++t) {
             const int b = t / 4, r = t % 4, py = 2 * (b / nbx) + r / 2, px = 2 * (b % nbx) + r % 2;
             float* a = &pm[(size_t) t * K0];
             for (int c = 0; c < 3; ++c)
                 for (int ky = 0; ky < P; ++ky)
-                    std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P], (size_t) P * sizeof(float));
+                    std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &src.chw[c * plane + (size_t) (py * P + ky) * src.w + (size_t) px * P], (size_t) P * sizeof(float));
         }
         if (cudaMemcpy(m.d_ctx, pm.data(), pm.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "GPU copy failed"; return false; }
-    }
+        return true;
+    };
+    if (!upload_patches(img)) return false;
     stage(0);
-    // patch embedding (float32 GEMM), then bias + position
+    // patch embedding (float32 GEMM, single summed tap for images or two separate taps for temporal pairs), then bias + position
     DevW pw_w;
-    pw_w.p = m.patch_w; pw_w.kind = K_F32; pw_w.rows = D; pw_w.cols = K0;
-    if (!m.gemm(pw_w, m.d_ctx, N, m.d_x, CUDA_R_32F, err)) return false;
+    pw_w.kind = K_F32; pw_w.rows = D; pw_w.cols = K0;
+    if (img1 == nullptr) {
+        pw_w.p = m.patch_w;
+        if (!m.gemm(pw_w, m.d_ctx, N, m.d_x, CUDA_R_32F, err, 0.0f)) return false;
+    } else {
+        pw_w.p = m.patch_w0;
+        if (!m.gemm(pw_w, m.d_ctx, N, m.d_x, CUDA_R_32F, err, 0.0f)) return false;
+        if (!upload_patches(*img1)) return false;
+        pw_w.p = m.patch_w1;
+        if (!m.gemm(pw_w, m.d_ctx, N, m.d_x, CUDA_R_32F, err, 1.0f)) return false;
+    }
     k_patch_post<<<N, 256>>>(m.d_x, m.patch_b, m.pos, g.pos_grid, pw, ph, nbx, D);
     if (!sync_err("patch embedding")) return false;
     stage(1);

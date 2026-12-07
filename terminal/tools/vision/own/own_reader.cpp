@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <thread>
 
 namespace strata_vit {
@@ -30,6 +32,14 @@ bool parse_enc(const std::string& line, std::string& img, std::string& out) {
     img = rest.substr(0, sp);
     out = rest.substr(sp + 1);
     return !img.empty() && !out.empty();
+}
+
+bool parse_encv(const std::string& line, std::string& first, std::string& second, std::string& out) {
+    if (line.rfind("ENCV ", 0) != 0) return false;
+    std::istringstream in(line.substr(5));
+    std::string extra;
+    return bool(in >> std::quoted(first) >> std::quoted(second) >> std::quoted(out)) &&
+           !(in >> extra) && !first.empty() && !second.empty() && !out.empty();
 }
 
 }  // namespace
@@ -57,6 +67,10 @@ int own_reader_run(const OwnReaderOptions& o) {
     std::string err;
     if (!gg.open(o.mmproj, err) || !vit_geometry_from_gguf(gg, geo, err) || !vit_geometry_supported(geo, err))
         return fail("cannot load the vision encoder " + o.mmproj + " (" + err + ")", 1);
+    if (o.native_video && (o.video_max_tokens < 8 || o.video_max_tokens > 1024))
+        return fail("--video-max-tokens must be between 8 and 1024", 2);
+    if (o.native_video && (geo.projector != "qwen3vl_merger" || geo.patch_taps != 2))
+        return fail("native video requires the Qwen3VL temporal-pair projector (two patch taps)", 1);
     int threads = o.threads;
     std::unique_ptr<VitRef> cpu;
     std::unique_ptr<VitCpu> fast;
@@ -99,6 +113,13 @@ int own_reader_run(const OwnReaderOptions& o) {
         if (fast) return fast->encode(prep, threads, rows, nx, ny, e);
         return cpu->encode(prep, threads, rows, nx, ny, e);
     };
+    auto encode_pair = [&](const PreparedImage& f0, const PreparedImage& f1, std::vector<float>& rows, int& nx, int& ny, std::string& e) {
+#ifdef STRATA_VIT_GPU
+        if (gpu) return gpu->encode_pair(f0, f1, rows, nx, ny, e);
+#endif
+        if (fast) return fast->encode_pair(f0, f1, threads, rows, nx, ny, e);
+        return cpu->encode_pair(f0, f1, threads, rows, nx, ny, e);
+    };
 #ifdef STRATA_VIT_GPU
     if (gpu) {   // warm up at the largest picture before READY: the work buffers are taken now, not at the first real picture
         const auto w0 = clock::now();
@@ -117,23 +138,50 @@ int own_reader_run(const OwnReaderOptions& o) {
             return fail("the vision encoder failed its warm-up (" + err + ")", 1);
     }
 #endif
-    std::printf("READY %d own\n", geo.out_dim);   // the third word names the reader (a server reads only the start: "READY")
+    std::printf(o.native_video ? "READY %d own VIDEO_PAIR1\n" : "READY %d own\n", geo.out_dim);   // the third word names the reader (a server reads only the start: "READY")
     std::fflush(stdout);
 
     std::string line;
     while (std::getline(std::cin, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line == "QUIT") break;
-        std::string img, out;
-        if (!parse_enc(line, img, out)) { std::printf("ERR expected: ENC <image> <output>\n"); std::fflush(stdout); continue; }
+        std::string img, second, out;
+        const bool pair = line.rfind("ENCV ", 0) == 0;
+        if ((pair && (!o.native_video || !parse_encv(line, img, second, out))) ||
+            (!pair && !parse_enc(line, img, out))) {
+            std::printf("%s\n", pair ? "ERR ENCV requires --native-video and two frames plus output"
+                                     : "ERR expected: ENC <image> <output>");
+            std::fflush(stdout);
+            continue;
+        }
         const auto t0 = clock::now();
-        ImageU8 src;
-        PreparedImage prep;
-        if (!image_load_file(img, src, err)) { std::printf("ERR cannot read the image %s\n", img.c_str()); std::fflush(stdout); continue; }
-        if (!prepare_image(src, geo, o.min_tokens, o.max_tokens, prep, err)) { std::printf("ERR the image could not be preprocessed (%s)\n", err.c_str()); std::fflush(stdout); continue; }
-        const int n_expect = (prep.w / geo.align()) * (prep.h / geo.align());
-        // never silently produce many times the budget (I7, #3690): over the limit (a rounding margin of an eighth) the picture is refused
-        if (o.max_tokens > 0 && n_expect > o.max_tokens + o.max_tokens / 8) {
+        ImageU8 src0, src1;
+        PreparedImage prep0, prep1;
+        if (!image_load_file(img, src0, err)) { std::printf("ERR cannot read the image %s\n", img.c_str()); std::fflush(stdout); continue; }
+        if (pair) {
+            if (!image_load_file(second, src1, err) || src0.w != src1.w || src0.h != src1.h) {
+                std::printf("ERR ENCV requires two equally sized decoded image frames\n");
+                std::fflush(stdout);
+                continue;
+            }
+        }
+        const int tok_cap = pair ? o.video_max_tokens : o.max_tokens;
+        const int min_cap = pair ? std::min(o.min_tokens, o.video_max_tokens) : o.min_tokens;
+        if (!prepare_image(src0, geo, min_cap, tok_cap, prep0, err) ||
+            (pair && (!prepare_image(src1, geo, min_cap, tok_cap, prep1, err) || prep0.w != prep1.w || prep0.h != prep1.h))) {
+            std::printf("ERR the image could not be preprocessed (%s)\n", err.c_str());
+            std::fflush(stdout);
+            continue;
+        }
+        const int n_expect = (prep0.w / geo.align()) * (prep0.h / geo.align());
+        if (pair) {
+            if (n_expect > o.video_max_tokens) {
+                std::printf("ERR the temporal pair became %d tokens, exceeding --video-max-tokens %d\n", n_expect, o.video_max_tokens);
+                std::fflush(stdout);
+                continue;
+            }
+        } else if (o.max_tokens > 0 && n_expect > o.max_tokens + o.max_tokens / 8) {
+            // never silently produce many times the budget (I7, #3690): over the limit (a rounding margin of an eighth) the picture is refused
             std::printf("ERR the picture became %d image tokens, over the limit of %d (vision.max_tokens); send a smaller picture or raise the limit\n", n_expect,
                         o.max_tokens);
             std::fflush(stdout);
@@ -143,7 +191,8 @@ int own_reader_run(const OwnReaderOptions& o) {
         int nx = 0, ny = 0;
         if (std::getenv("STRATA_VIT_PROF"))
             std::fprintf(stderr, "vit-prof: read + decode + prepare %.2f ms\n", std::chrono::duration<double, std::milli>(clock::now() - t0).count());
-        if (!encode(prep, rows, nx, ny, err)) { std::printf("ERR the vision encoder failed (%s)\n", err.c_str()); std::fflush(stdout); continue; }
+        const bool ok_enc = pair ? encode_pair(prep0, prep1, rows, nx, ny, err) : encode(prep0, rows, nx, ny, err);
+        if (!ok_enc) { std::printf("ERR the vision encoder failed (%s)\n", err.c_str()); std::fflush(stdout); continue; }
         const int n = nx * ny;
         FILE* f = std::fopen(out.c_str(), "wb");
         if (!f) { std::printf("ERR cannot write %s\n", out.c_str()); std::fflush(stdout); continue; }

@@ -11,7 +11,8 @@
 # usage:
 #   notstrata                    serve the selected model at the measured posture (the default; vision on)
 #   notstrata q38 | q38fn        Qwen3.8 Flash-Next   (q40mid = q40; ink, ink-fast: Inkling-2)
-#   notstrata q40 | q40mid       Qwen4-35B-A3B        - the MODES are ink | ink-fast | q38 | q38fn | q40 | q40mid and the default;
+#   notstrata q40 | q40mid       Qwen4-35B-A3B        - defaults to 256K (--max-context 262144 + --kv-resident 32768);
+#   notstrata q40-512k | q40-1m  512K / 1M presets      (strata-qwen4-512k.json / strata-qwen4-1m.json)
 #                                                     which quant a mode serves (a UD quant or the bigger Swift quant) is read
 #                                                     from the model itself, never from a mode name (the owner, 05.12.)
 #   notstrata models             scan the models root: candidates, connectors, engrams
@@ -37,6 +38,9 @@
 #   notstrata build-q4           the q4_lite engine into terminal/build-x3d-q4 (notstrata build's options + the geometry)
 #   notstrata build              the verified HIP build (internet at configure time)
 #   notstrata pack               build pack/swift15-ud31 from the selected shards
+#   notstrata setup [--plan|--yes|--quant TAG|--ctx N|--json]
+#                                inspect CPU ISA (AVX-512 vs AVX2), RAM, GPU arch (RDNA2/3/4/APU), 2 GiB reserve,
+#                                and local quants/drafters; prompts to enable default --kv-resident N & DFlash2
 #   notstrata doctor             verify every path/tool the launch needs; print what's missing
 #   notstrata select <DIR>       remember the models root
 #   notstrata stop               stop this repo's engine/server/vision processes
@@ -74,6 +78,19 @@ REPO_ROOT=$PWD
 ROCM_FALLBACK_LIBS="$REPO_ROOT/rocm-user-space/rocm-7.2.4/opt/rocm/lib"
 ROCM_FALLBACK_LIB_MINOR_MIN=10
 
+if [ -n "${STRATA_PYTHON:-}" ] && [ -x "$STRATA_PYTHON" ]; then
+  PY_BIN=$STRATA_PYTHON
+elif [ -x "$REPO_ROOT/$TERMINAL/python/bin/python3" ]; then
+  PY_BIN="$REPO_ROOT/$TERMINAL/python/bin/python3"
+elif [ -x "$REPO_ROOT/$TERMINAL/.venv/bin/python" ] && "$REPO_ROOT/$TERMINAL/.venv/bin/python" -c 'import jinja2, numpy, PIL, psutil, jsonschema' >/dev/null 2>&1; then
+  PY_BIN="$REPO_ROOT/$TERMINAL/.venv/bin/python"
+else
+  PY_BIN=python3
+  # 06.12.: an empty or half-made terminal/.venv (one holding only pip stopped every serve on "No module named
+  # jinja2") is skipped with a word; ./setup.sh completes it
+  [ -x "$REPO_ROOT/$TERMINAL/.venv/bin/python" ] && echo "notstrata: note: $TERMINAL/.venv cannot import the serve's packages (jinja2, numpy, PIL, psutil, jsonschema) - using $PY_BIN; ./setup.sh completes it" >&2
+fi
+
 STATE="$HOME/.notensor/models-dir"        # models root (shared with notllama)
 MODEL_STATE="$HOME/.notensor/model"       # selected model dir (shared with notllama)
 SCAN="$TERMINAL"/bin/shard_scan.py
@@ -91,7 +108,13 @@ resolve_root() {
 }
 
 scan_json() {  # $1 = root -> one JSON object on stdout
-  MODELS_ROOT=$1 python3 "$SCAN" --json
+  MODELS_ROOT=$1 "$PY_BIN" "$SCAN" --json
+}
+
+check_rocm_build() {
+  if ! PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.rocm_check --mode build --repo-root "$REPO_ROOT" --quiet-ok; then
+    die "ROCm / HIP build packages are missing (install them above and retry)"
+  fi
 }
 
 rocm_fallback_needed() {  # gfx103x RDNA2 + a system libamdhip64 at/after the broken line + the provisioned libs present
@@ -192,7 +215,7 @@ pick_inkling() {
 }
 
 cmd_models() {
-  MODELS_ROOT=$(resolve_root) python3 "$SCAN"
+  MODELS_ROOT=$(resolve_root) "$PY_BIN" "$SCAN"
 }
 
 cmd_use() {
@@ -352,11 +375,17 @@ cmd_doctor() {
   echo "models root: $root"
   echo "engine:"
   [ -x "$TERMINAL/build-x3d/strata" ] && ok "$TERMINAL/build-x3d/strata" || { bad "$TERMINAL/build-x3d/strata missing — run: notstrata build"; fail=1; }
+  [ -x "$TERMINAL/build-x3d-q4/strata" ] && ok "$TERMINAL/build-x3d-q4/strata (q40)" || warn "$TERMINAL/build-x3d-q4/strata missing — run: notstrata build-q4"
+  [ -x "$TERMINAL/build-vision/bin/strata-vision" ] && ok "$TERMINAL/build-vision/bin/strata-vision (vision)" || warn "$TERMINAL/build-vision/bin/strata-vision missing — run: notstrata build-vision"
   for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
     if [ -f "$t" ]; then ok "rocBLAS table $t"; break; fi
   done
   command -v jq >/dev/null && ok "jq" || { bad "jq missing (the hw tools and this launcher need it)"; fail=1; }
   command -v openssl >/dev/null && ok "openssl" || { bad "openssl missing"; fail=1; }
+  echo "rocm / hip:"
+  if ! PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.rocm_check --mode all --repo-root "$REPO_ROOT"; then
+    fail=1
+  fi
   echo "host memory:"
   # 01.12.: with the 31 GiB expert arena on THP pages every engine start/end scrambles the Normal zone's 2 MiB blocks,
   # and the KFD then evicts the engine's GPU work under the desktop's page faults (26-35 tok/s instead of 42-46 in the
@@ -456,11 +485,15 @@ CTX=""
 FORCE_VISION=""
 NO_VISION=""
 ASK_PROMPT=""
+Q4_CFG_VARIANT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    parallel|ink|ink-fast|build|build-q4|pack|doctor|models|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    parallel|ink|ink-fast|build|build-q4|build-vision|build-all|pack|doctor|models|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    setup) MODE=setup; shift; break;;
     ud) MODE=serve; shift;;      # the old spelling of the default serve (kept: it is in the owner's history)
     q40mid) MODE=q40; shift;;   # a synonym of q40 (the owner, 05.12.)
+    q40-512k|q40_512k) MODE=q40; Q4_CFG_VARIANT="-512k"; shift;;
+    q40-1m|q40_1m|q40-1024k) MODE=q40; Q4_CFG_VARIANT="-1m"; shift;;
     no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
     vision) FORCE_VISION=1; shift;;   # a modifier on any mode: force the vision block
     use) MODE=use; USE_ARG=$2; shift 2;;
@@ -470,13 +503,25 @@ while [ $# -gt 0 ]; do
     -p|--port) PORT=$2; shift 2;;
     --host) HOST=$2; shift 2;;
     key|-k|--api-key) APIKEY=$2; shift 2;;
-    --ctx) CTX=$2; shift 2;;
+    --ctx)
+      case "${2,,}" in
+        256k) CTX=262144;;
+        512k) CTX=524288;;
+        1m|1024k) CTX=1048576;;
+        *) CTX=$2;;
+      esac
+      shift 2;;
     --models) MODELS_ROOT=$2; shift 2;;
-    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40mid|parallel|build|build-q4|pack|doctor|models|use ARG|select DIR|stop|heal|ram] [no-vision|vision] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
+    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-q4|build-vision|build-all|pack|setup|doctor|models|use ARG|select DIR|stop|heal|ram] [no-vision|vision] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--models DIR] | -q PROMPT";;
   esac
 done
 
 case $MODE in
+  setup)
+    ROOT=$(resolve_root)
+    cd "$TERMINAL" || exit 1
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.q4_setup --models "$ROOT" "$@"
+    exit $?;;
   select) cmd_select "$SELECT_DIR"; exit 0;;
   models) cmd_models; exit 0;;
   use)    cmd_use "${USE_ARG:-}"; exit 0;;
@@ -487,6 +532,7 @@ case $MODE in
   ram)    cmd_ram "${RAM_SUB:-status}" "${RAM_PAGES:-}"; exit $?;;
   build-q4)
     # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape, into its own directory
+    check_rocm_build
     cd "$TERMINAL" || exit 1
     cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
@@ -496,19 +542,39 @@ case $MODE in
   build)
     # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
     # those commands reproduce the gated binary
+    check_rocm_build
     cd "$TERMINAL" || exit 1
     cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
           -DSTRATA_BUILD_INKLING=ON || exit 1
     cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
     exit 0;;
+  build-vision)
+    cd "$TERMINAL" || exit 1
+    cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release || exit 1
+    cmake --build build-vision --config Release --target strata-vision -j"$(nproc)"
+    exit 0;;
+  build-all)
+    check_rocm_build
+    cd "$TERMINAL" || exit 1
+    cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+          -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
+          -DSTRATA_BUILD_INKLING=ON || exit 1
+    cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
+    cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+          -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
+          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
+    cmake --build build-x3d-q4 --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
+    cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release || exit 1
+    cmake --build build-vision --config Release --target strata-vision -j"$(nproc)"
+    exit 0;;
   pack)
     ROOT=$(resolve_root)
     SEL=$(pick_model "$ROOT") || die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
-    ENTRY=$(MODELS_ROOT=$ROOT python3 "$SCAN" --json | jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry')
+    ENTRY=$(MODELS_ROOT=$ROOT "$PY_BIN" "$SCAN" --json | jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry')
     [ -n "$ENTRY" ] && [ -f "$ENTRY" ] || die "entry shard not found for $SEL"
     export STRATA_GGUF_PY="${STRATA_GGUF_PY:-$TERMINAL/build-x3d/_deps/strata_llamacpp-src/gguf-py}"
-    python3 "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/swift15-ud31 --compat-bf16
+    "$PY_BIN" "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/swift15-ud31 --compat-bf16
     exit 0;;
 esac
 
@@ -551,7 +617,10 @@ elif [ "$MODE" = q38 ] || [ "$MODE" = q38fn ]; then
   CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
 elif [ "$MODE" = q40 ]; then
   SEL=$(pick_one_family "$JSON" 'qwen4-35b' NOTENSOR_Q4_QUANT "Qwen4-35B-A3B")
-  CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen4.json
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen4${Q4_CFG_VARIANT}.json
+  if [ "$Q4_CFG_VARIANT" = "-512k" ] && [ -z "$CTX" ]; then CTX=524288; NOTENSOR_Q4_KEEP_CFG_KV=1; fi
+  if [ "$Q4_CFG_VARIANT" = "-1m" ] && [ -z "$CTX" ]; then CTX=1048576; NOTENSOR_Q4_KEEP_CFG_KV=1; fi
+  export NOTENSOR_Q4_KEEP_CFG_KV=${NOTENSOR_Q4_KEEP_CFG_KV:-}
 else
   if ! SEL=$(pick_model "$ROOT"); then
     die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
@@ -579,10 +648,69 @@ if [ "$MODE" = q40 ]; then
   if [ -z "$Q4PLE" ]; then Q4PLE=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].engrams[0].path // empty' <<<"$JSON"); fi
   [ -f "$Q4PLE" ] || die "notstrata q40: no n-gram table for $Q4QUANT (NOTENSOR_Q4_PLE, or engram/*Q8_0* beside the model, or the quant's second shard)"
   jq --arg m "$Q4ROOT" --arg pack "$Q4PACK" --arg trunk "$Q4TRUNK" --arg ple "$Q4PLE" \
-     --arg exe "$Q4BIN" --arg name "qwen4-35b-a3b-$Q4TAG" \
+     --arg exe "$Q4BIN" --arg name "qwen4-35b-a3b-${Q4TAG}${Q4_CFG_VARIANT}" \
      '.args |= map(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end)
       | .vision |= (if . == null then . else map_values(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end) end)
       | .exe = $exe | .tokenizer = ($pack + "/tokenizer") | .model_name = $name' "$CFGSRC" > "$DERIVED"
+  Q4SETUP="$HOME/.notensor/q4-setup.json"
+  if [ -z "${NOTENSOR_IGNORE_Q4_SETUP:-}" ] && [ -f "$Q4SETUP" ]; then
+    "$PY_BIN" - "$DERIVED" "$Q4SETUP" <<'PY'
+import json, os, sys
+cfg = json.load(open(sys.argv[1]))
+prefs = json.load(open(sys.argv[2]))
+args = list(cfg.get("args") or [])
+def drop_flag(a, flag, has_val=True):
+    out, i = [], 0
+    while i < len(a):
+        if a[i] == flag:
+            i += 2 if has_val else 1
+            continue
+        out.append(a[i]); i += 1
+    return out
+pack_dir = prefs.get("pack_dir")
+trunk_gguf = prefs.get("trunk_gguf")
+if pack_dir and trunk_gguf and os.path.isdir(pack_dir) and os.path.isfile(trunk_gguf):
+    for f in ("--pack", "--native", "--native-dense-gguf"):
+        args = drop_flag(args, f)
+    args = ["--pack", pack_dir, "--native", trunk_gguf, "--native-dense-gguf", trunk_gguf] + args
+    if os.path.isdir(os.path.join(pack_dir, "tokenizer")):
+        cfg["tokenizer"] = os.path.join(pack_dir, "tokenizer")
+    if prefs.get("quant_tag"):
+        base_tag = prefs["quant_tag"]
+        cfg_name = cfg.get("model_name") or ""
+        suffix = "-512k" if cfg_name.endswith("-512k") else ("-1m" if cfg_name.endswith("-1m") else "")
+        cfg["model_name"] = f"qwen4-35b-a3b-{base_tag}{suffix}"
+kvr = int(prefs.get("kv_resident") or 0)
+if kvr > 0:
+    args = drop_flag(args, "--kv-resident")
+    args.extend(["--kv-resident", str(kvr)])
+res_mib = int(prefs.get("reserve_mib") or 0)
+if res_mib > 0:
+    args = drop_flag(args, "--vram-reserve-mib")
+    args.extend(["--vram-reserve-mib", str(res_mib)])
+ctx_max = int(prefs.get("context") or 0)
+if ctx_max > 0:
+    args = drop_flag(args, "--max-context")
+    args.extend(["--max-context", str(ctx_max)])
+if os.environ.get("NOTENSOR_Q4_KEEP_CFG_KV") != "1":
+    kv_fmt = prefs.get("kv_format")
+    if kv_fmt in ("fp16", "fp8", "int8"):
+        args = drop_flag(args, "--kv")
+        args.extend(["--kv", kv_fmt])
+if prefs.get("drafter") == "dflash2" and prefs.get("draft_model"):
+    for f in ("--mtp", "--spec", "--spec-min-p", "--draft", "--draft-model", "--draft-tap", "--draft-fallback", "--mtp-draft-vocab", "--draft-conf"):
+        args = drop_flag(args, f)
+    args.extend(["--draft", "dflash2", "--draft-model", prefs["draft_model"], "--draft-tap", "block-input", "--draft-fallback", "none"])
+    if prefs.get("draft_vocab"):
+        args.extend(["--mtp-draft-vocab", prefs["draft_vocab"]])
+    args.extend(["--spec", str(prefs.get("draft_spec", 6)), "--draft-conf", str(prefs.get("draft_conf", 0.35))])
+cfg["args"] = args
+env = dict(cfg.get("env") or {})
+env.update({str(k): str(v) for k, v in (prefs.get("env") or {}).items()})
+cfg["env"] = env
+json.dump(cfg, open(sys.argv[1], "w"), indent=1)
+PY
+  fi
 else
 jq --arg root "$SEL" \
    '.args |= map(if type == "string" and startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) else . end)' \
@@ -716,7 +844,7 @@ if [ "$MODE" = q40 ] && [ -f "$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt"
 # rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
 # short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
 # mtp-q4-rt/draft_vocab.bin beside the pack.  Flash-Next keeps its own thresholds (they were tuned for its IQ1_S drafter).
-if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1=0.20 STRATA_SH_STREAM=1; fi
+if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1="${STRATA_SPEC_PCUM_S1:-0.20}" STRATA_SH_STREAM="${STRATA_SH_STREAM:-1}" STRATA_EXPDEC="${STRATA_EXPDEC:-1}" STRATA_EXPDEC_R="${STRATA_EXPDEC_R:-2}" STRATA_EXPDEC_MINB="${STRATA_EXPDEC_MINB:-4}" STRATA_EXPDEC_DOWN="${STRATA_EXPDEC_DOWN:-1}" STRATA_EXPDEC_DR="${STRATA_EXPDEC_DR:-4}" STRATA_EXPDEC_DRB="${STRATA_EXPDEC_DRB:-0}"; fi   # 06.12.: the EXPDEC expert kernels (adopt-stack.sh); STRATA_EXPDEC=0 turns them off
 
 case $MODE in
   parallel)
@@ -747,5 +875,5 @@ if [ -n "${NOTENSOR_DRY_RUN:-}" ]; then
   jq -r '"[dry-run] exe \(.exe)\n[dry-run] model \(.model_name // "-") | tokenizer \(.tokenizer // "-") | sampling \(.sampling // {} | tojson)\n[dry-run] args \(.args | join(" "))"' "$CFG"
   exit 0
 fi
-if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec python3 -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
-cd "$SERVE_RUN_DIR" && exec python3 -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}
+if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
+cd "$SERVE_RUN_DIR" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}

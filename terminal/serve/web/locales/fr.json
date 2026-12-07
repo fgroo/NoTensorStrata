@@ -271,5 +271,11 @@
   "sidebar.importFailedText": "Ce fichier ne contient aucun échange de conversation. Choisissez un fichier enregistré avec « Enregistrer cette conversation en Markdown ».",
   "chat.finishFromThinking": "Répondre à partir de cette réflexion",
   "chat.finishFromThinkingTitle": "Rédige une réponse à partir de ce que le modèle avait trouvé avant que vous ne l’arrêtiez. Il ne réfléchit pas davantage.",
-  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée"
+  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée",
+  "chat.video": "vidéo",
+  "composer.attachVideos": "Joindre un fichier texte, une image ou une vidéo (ou la déposer ici)",
+  "file.videoBig": "Vidéo trop volumineuse",
+  "file.videoBigText": "{name} dépasse 128 Mo (la limite par vidéo) ; raccourcissez-la ou compressez-la.",
+  "file.videosOff": "Les vidéos sont désactivées",
+  "file.videosOffText": "Ce serveur ne lit pas de vidéo (ffmpeg manquant, ou le modèle ne lit pas d'images). Vous pouvez toujours joindre des fichiers texte et des images."
 }

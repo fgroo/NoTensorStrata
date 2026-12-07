@@ -11,8 +11,6 @@
     "__Q4PLE__",
     "--ple-io",
     "direct",
-    "--mtp",
-    "__Q4ROOT__/strata/mtp-q4-rt",
     "--spec",
     "6",
     "--spec-min-p",
@@ -22,21 +20,37 @@
     "--expert-cache",
     "auto",
     "--vram-reserve-mib",
-    "1024",
+    "2048",
     "--prefill",
     "auto",
     "--kv",
     "fp16",
     "--pcie-frac",
     "0.30",
+    "--prompt-cache-every",
+    "1024",
     "--prompt-cache-tail",
     "--conversation-cache-mib",
     "6144",
     "--conversation-cache-min-tokens",
     "1024",
     "--max-context",
-    "140000",
-    "--vision"
+    "262144",
+    "--vision",
+    "--draft",
+    "dflash2",
+    "--draft-model",
+    "__Q4ROOT__/strata/dflash2-q4-q4.pack",
+    "--draft-tap",
+    "block-input",
+    "--draft-fallback",
+    "none",
+    "--mtp-draft-vocab",
+    "__Q4ROOT__/strata/mtp-q4-rt/draft_vocab.bin",
+    "--draft-conf",
+    "0.35",
+    "--kv-resident",
+    "32768"
   ],
   "cwd": ".",
   "tokenizer": "tokenizer",
@@ -51,9 +65,21 @@
     "model": "",
     "gpu": false,
     "max_tokens": 300,
-    "threads": 8
+    "threads": "auto",
+    "video": {
+      "fps": 2,
+      "long_edge": 768,
+      "max_frames": 24
+    }
   },
-  "backend": "hip",
+  "video": {
+    "enabled": true,
+    "mode": "auto",
+    "fps": 2.0,
+    "max_pairs": 64,
+    "tokens_per_pair": 256
+  },
+"backend": "hip",
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "reasoning_effort_map": {
@@ -76,9 +102,18 @@
     "presence_penalty": 0.0,
     "repetition_penalty": 1.0
   },
+  "sampling_off": {
+    "temperature": 0.7,
+    "top_p": 0.80,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repetition_penalty": 1.0
+  },
   "fit_max_tokens": true,
   "content_loop_recovery": "stop",
   "answer_room": true,
   "_comment_vision": "the vision offload (owner, 05.12., per the README: 'How Vision Support Works'): the picture reader beside the model runs on the CPU and system RAM - gpu false, 8 threads = the physical cores, ~1.1-1.4 GB of RAM, zero VRAM; --vision is the bare flag in args; the launcher fills __Q4ROOT__ and roots the relative exe against its own tree (terminal/); notstrata with NO_VISION=1 removes the section for one start",
-  "_comment_max_context": "140000 = the owner's pi-harness entry 'strata-140k' (~/.pi/agent/models.json: contextWindow 140000, compaction reserve 16384): the harness compacts near 124K, so the serve must hold more than that - at 100000 (the old posture's value) a conversation past 100K was refused before the harness compacted (05.12.: 97,447 tokens reached)"
+  "_comment_max_context": "262144 (256K) = sweet spot on 64 GiB RAM + RX 6800 16 GiB with --kv-resident 32768 (~5.00 GiB host KV, +179 MiB VRAM idx/RoPE metadata vs 140K -> ~7,908 resident experts, ~27.8 GiB RAM free). 512K and 1M presets live in strata-qwen4-512k.json and strata-qwen4-1m.json.",
+  "effort_position": "end"
 }

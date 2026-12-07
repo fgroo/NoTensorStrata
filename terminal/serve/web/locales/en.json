@@ -274,5 +274,11 @@
   "tool.running": "Running",
   "tool.skipped": "Not run",
   "tool.writing": "Writing",
-  "undo": "Undo"
+  "undo": "Undo",
+  "chat.video": "video",
+  "composer.attachVideos": "Attach a text file, a picture or a video (or drop it here)",
+  "file.videoBig": "Video too large",
+  "file.videoBigText": "{name} is over 128 MB (the server's per-video cap); trim or compress it.",
+  "file.videosOff": "Videos are off",
+  "file.videosOffText": "This server reads no video (ffmpeg missing or the model reads no pictures). You can still attach text files and pictures."
 }

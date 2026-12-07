@@ -33,10 +33,14 @@ public:
     // img: a prepared picture.  rows: nx * ny rows of out_dim floats.  threads <= 0: half the hardware threads, at most 16.
     bool encode(const PreparedImage& img, int threads, std::vector<float>& rows, int& nx, int& ny, std::string& err);
 
+    // Temporal frame pair (f0 -> tap 0, f1 -> tap 1); requires matching dimensions and patch_taps == 2.
+    bool encode_pair(const PreparedImage& f0, const PreparedImage& f1, int threads, std::vector<float>& rows, int& nx, int& ny, std::string& err);
+
     const VitGeometry& geometry() const;
     const char* isa_name() const;
 
 private:
+    bool encode_common(const PreparedImage& img, const PreparedImage* img1, int threads, std::vector<float>& rows, int& nx, int& ny, std::string& err);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

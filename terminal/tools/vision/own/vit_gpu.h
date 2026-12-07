@@ -66,10 +66,14 @@ public:
     // Same contract as VitRef::encode.
     bool encode(const PreparedImage& img, std::vector<float>& rows, int& nx, int& ny, std::string& err);
 
+    // Temporal frame pair (f0 -> tap 0, f1 -> tap 1); requires matching dimensions and patch_taps == 2.
+    bool encode_pair(const PreparedImage& f0, const PreparedImage& f1, std::vector<float>& rows, int& nx, int& ny, std::string& err);
+
     // Bytes of device memory held now (weights + work buffers).
     size_t device_bytes() const;
 
 private:
+    bool encode_common(const PreparedImage& img, const PreparedImage* img1, std::vector<float>& rows, int& nx, int& ny, std::string& err);
     std::unique_ptr<VitGpuImpl> impl_;
 };
 

@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "이 파일에는 채팅 내용이 없습니다. '이 채팅을 Markdown으로 저장'으로 저장한 파일을 고르세요.",
   "chat.finishFromThinking": "이 생각으로 답하기",
   "chat.finishFromThinkingTitle": "멈추기 전까지 모델이 생각해 낸 내용으로 답을 씁니다. 더 생각하지 않습니다.",
-  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변"
+  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변",
+  "chat.video": "동영상",
+  "composer.attachVideos": "텍스트 파일, 이미지 또는 동영상 첨부 (여기로 끌어다 놓아도 됩니다)",
+  "file.videoBig": "동영상이 너무 큽니다",
+  "file.videoBigText": "{name}이(가) 128MB를 넘습니다(동영상당 상한). 줄이거나 압축하세요.",
+  "file.videosOff": "동영상이 꺼져 있습니다",
+  "file.videosOffText": "이 서버는 동영상을 읽을 수 없습니다(ffmpeg 없음 또는 모델이 이미지를 읽지 못함). 텍스트 파일과 이미지는 여전히 첨부할 수 있습니다."
 }

@@ -171,6 +171,17 @@ class Hardening(unittest.TestCase):
                                                             "temperature": 0.7})
         self.assertEqual(code, 200, out)
 
+    def test_sampling_off_defaults_pass_through_and_validate(self):
+        from serve.server import sampling_off_defaults_from_config
+        official = {"temperature": 0.7, "top_p": 0.80, "top_k": 20, "min_p": 0.0,
+                    "presence_penalty": 1.5, "repetition_penalty": 1.0}
+        self.assertEqual(sampling_off_defaults_from_config({"sampling_off": official}), official)
+        self.assertEqual(sampling_off_defaults_from_config({}), {})          # absent = the model card's own
+        with self.assertRaises(SystemExit):
+            sampling_off_defaults_from_config({"sampling_off": {"top_k": 200}})   # the same validation as sampling
+        with self.assertRaises(SystemExit):
+            sampling_off_defaults_from_config({"sampling_off": {"temperature": -1}})
+
 
 if __name__ == "__main__":
     unittest.main()

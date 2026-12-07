@@ -134,6 +134,19 @@ if [ "${STRATA_UPSTREAM_SETUP:-0}" = "1" ] || [ "${1:-}" = "--upstream" ]; then
 fi
 
 NOTSTRATA="$TERMINAL_DIR/bin/notstrata"
+
+# the launcher on PATH (the owner, 06.12. 21:15): a wrapper with this repo's absolute path baked in, so
+# `notstrata` works from anywhere; idempotent - re-running setup.sh reinstalls it
+if [ -x "$NOTSTRATA" ]; then
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/notstrata"
+  chmod +x "$HOME/.local/bin/notstrata"
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) echo "  note: $HOME/.local/bin is not on your PATH - add it once:  export PATH=\"\$HOME/.local/bin:\$PATH\"";;
+  esac
+  echo "  installed: $HOME/.local/bin/notstrata -> this repo's launcher"
+fi
 [ -x "$NOTSTRATA" ] || { echo "setup.sh: missing $NOTSTRATA" >&2; exit 1; }
 
 case "${1:-}" in

@@ -78,6 +78,7 @@
 #include "strata/core/weights.hpp"
 #include "strata/prefill/moe_fp4_tc.hpp"
 #include "strata/quant/nvfp4_recipe.hpp"
+#include "strata/program/visual_prompt.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/pool.hpp"
@@ -1090,6 +1091,8 @@ struct Options {
     bool serve = false;
     /// The vision path: keep a per-cell (t, h, w) rotary position table so --serve can take GENI requests.
     bool vision = false;
+    /// Opt-in Qwen3-VL / Qwen4 native video temporal patches; keeps the still-image & text path unchanged.
+    bool native_video = false;
     int adapt_swaps = 96;
     bool adapt_swaps_given = false;
     /// --serve: how many conversation checkpoints to keep between requests (0 = every request reads its whole
@@ -1307,6 +1310,7 @@ void usage() {
                  "  --shared-late        A/B: shared expert after the CPU pool (default: overlapped with it)\n"
                  "  --keep-canonical     A/B: also load canonical copies of natively served tensors (more VRAM)\n"
                  "  --vision             --serve takes images too (GENI requests; embeddings from strata-vision)\n"
+                 "  --native-video       with --vision: native Qwen video temporal patches and video_pad IDs\n"
                  "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
                  "  --conversation-cache-mib N  --serve: RAM budget for parked conversations (default: sized from the free RAM, up to 8192; 0 = off)\n"
@@ -4154,6 +4158,7 @@ int main(int argc, char** argv) {
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
         else if (a == "--serve") { o.serve = true; strata::core::set_serve_error_line(true); }   // #6054: a check that fails ends at once, with an ERR line
         else if (a == "--vision") o.vision = true;
+        else if (a == "--native-video") o.native_video = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
         else if (a == "--conversation-cache-swap-block-mib") {
@@ -4387,6 +4392,10 @@ int main(int argc, char** argv) {
         const char* hv = std::getenv("STRATA_RESIDENT_HEADROOM_GIB");
         if (o.ram_keep > 0 && !(hv != nullptr && std::atof(hv) >= 0.0) && o.resident_headroom < o.ram_keep)
             o.resident_headroom = o.ram_keep;
+    }
+    if (o.native_video && (!o.vision || !o.serve)) {
+        std::fprintf(stderr, "--native-video requires --vision and --serve\n");
+        return 2;
     }
 #if defined(STRATA_USE_HIP)
     {   // gfx1151 (Strix Halo): the switches that are exact there are on by default (strata/core/arch_defaults.hpp); before
@@ -16588,6 +16597,7 @@ int main(int argc, char** argv) {
             }
         }
         g_gpu_pause_idle.idle(gpu_pause_now());   // AMD on Linux: the gap before the first request starts here (the start-up's own pauses are not a "between")
+        if (o.native_video && o.vision) std::printf("INFO native_video=1\n");
         std::printf("READY %lld stop hold holdb\n", (long long) o.max_context);   // "stop": this engine honours STOP; "hold": GEN hold=N:ID; "holdb": the --batch slots end at the hold too (BDONE hold)
         std::fflush(stdout);
         std::string line;
@@ -16770,9 +16780,9 @@ int main(int argc, char** argv) {
         };
         // The vision path (--vision): GENI <max_new> <embeddings file> <id,id,...> carries images.  The file is one
         // or more strata-vision records (int32 'SVE1', n, nx, ny, n_embd, then n x n_embd floats) in prompt order;
-        // each image's rows go to its run of <|image_pad|> tokens, whose M-RoPE positions are mtmd's: t = p,
-        // h = p + y, w = p + x, and the text after the image continues at p + max(nx, ny).
-        constexpr int64_t kImagePad = 248056;   // qwen4exp.ple.image_token_id: the PLE hash reads it for image cells
+        // each image's rows go to its run of <|image_pad|> tokens, and with --native-video each temporal pair goes
+        // to its run of <|video_pad|> tokens with [1, H, W] M-RoPE coordinates (t = p, h = p + y, w = p + x, advancing
+        // p += max(nx, ny)). Original image_pad/video_pad token IDs are retained untouched for PLE.
         bool mrope_identity = true;
         std::vector<float> img_rows;
         std::vector<const float*> row_ptr;
@@ -19290,41 +19300,38 @@ int main(int argc, char** argv) {
                             break;
                         }
                         const size_t off = img_rows.size(), cnt = (size_t) hdr[1] * (size_t) hdr[4];
+                        if ((uint64_t) hdr[1] > (uint64_t) n ||
+                            off / (size_t) g.n_embd + (size_t) hdr[1] > (size_t) n) {
+                            ve = "embeddings contain more visual rows than prompt tokens";
+                            break;
+                        }
                         img_rows.resize(off + cnt);
                         if (std::fread(img_rows.data() + off, sizeof(float), cnt, f) != cnt) { ve = "short embeddings file"; break; }
                         imgs.push_back({hdr[1], hdr[2], hdr[3], off});
                     }
                     if (f) std::fclose(f);
-                    int64_t p = 0, i = 0;
-                    size_t k = 0;
-                    while (ve.empty() && i < n) {
-                        if (ids[(size_t) i] != kImagePad) { put(i, p, p, p); ++p; ++i; continue; }
-                        if (k >= imgs.size()) { ve = "the prompt has more images than the embeddings file"; break; }
-                        const Img& im = imgs[k++];
-                        {   // what the conversation cache compares: a picture is its grid and its embeddings
+                    std::vector<strata::program::VisualGrid> grids;
+                    grids.reserve(imgs.size());
+                    for (const Img& im : imgs) grids.push_back({im.n, im.nx, im.ny});
+                    std::vector<strata::program::VisualSpan> spans;
+                    if (ve.empty())
+                        strata::program::visual_prompt_positions(ids, grids, o.native_video,
+                            mrope_host.data(), (size_t) cells, spans, ve);
+                    for (size_t k = 0; ve.empty() && k < imgs.size(); ++k) {
+                        const Img& im = imgs[k];
+                        const int64_t i = spans[k].start;
+                        {   // what the conversation cache compares: a visual group is its grid and its embeddings/key
                             const int64_t grid[3] = {im.n, im.nx, im.ny};
                             uint64_t h = fnv1a(grid, sizeof grid);
-                            if (req_img_keys.size() == imgs.size())   // #2228: the server's key for picture k
-                                h = fnv1a(&req_img_keys[k - 1], sizeof(uint64_t), h);
+                            if (req_img_keys.size() == imgs.size())   // #2228: the server's key for group k
+                                h = fnv1a(&req_img_keys[k], sizeof(uint64_t), h);
                             else
                                 h = fnv1a(img_rows.data() + im.off, (size_t) im.n * (size_t) g.n_embd * sizeof(float), h);
                             req_imgs.push_back({i, h});
                         }
-                        for (int64_t j = 0; j < im.n && ve.empty(); ++j)
-                            if (i + j >= n || ids[(size_t) (i + j)] != kImagePad)
-                                ve = "image " + std::to_string(k) + " has " + std::to_string((long long) im.n) +
-                                     " rows but fewer <|image_pad|> tokens";
-                        for (int64_t j = 0; j < im.n && ve.empty(); ++j) {
-                            const int64_t y = j / im.nx, x = j % im.nx;
-                            put(i + j, p, p + y, p + x);
+                        for (int64_t j = 0; j < im.n; ++j)
                             row_ptr[(size_t) (i + j)] = img_rows.data() + im.off + (size_t) j * (size_t) g.n_embd;
-                        }
-                        i += im.n;
-                        p += std::max(im.nx, im.ny);
                     }
-                    if (ve.empty() && k != imgs.size()) ve = "the embeddings file has more images than the prompt";
-                    if (ve.empty() && n > 0 && ids[(size_t) (n - 1)] == kImagePad) ve = "the prompt cannot end in an image";
-                    for (int64_t c = n; ve.empty() && c < cells; ++c) put(c, p + (c - n), p + (c - n), p + (c - n));
                 }
                 tr("positions built", (long long) img_rows.size());
                 cudaDeviceSynchronize();

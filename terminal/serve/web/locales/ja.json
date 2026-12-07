@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "このファイルにはチャットのやり取りがありません。「このチャットを Markdown で保存」で保存したファイルを選んでください。",
   "chat.finishFromThinking": "この思考から回答する",
   "chat.finishFromThinkingTitle": "停止する前にモデルが考えた内容から回答を書きます。これ以上は考えません。",
-  "chat.fromStoppedThinking": "停止した思考からの回答"
+  "chat.fromStoppedThinking": "停止した思考からの回答",
+  "chat.video": "動画",
+  "composer.attachVideos": "テキストファイル・画像・動画を添付 (ここにドロップも可)",
+  "file.videoBig": "動画が大きすぎます",
+  "file.videoBigText": "{name} は 128 MB を超えています (動画 1 本の上限)。短くするか圧縮してください。",
+  "file.videosOff": "動画はオフです",
+  "file.videosOffText": "このサーバーは動画を読めません (ffmpeg がない、またはモデルが画像を読めません)。テキストファイルと画像は添付できます。"
 }

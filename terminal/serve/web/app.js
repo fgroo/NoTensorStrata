@@ -137,7 +137,8 @@ function syncThinkingUI() {
 }
 // the texts that depend on what this server offers: the empty chat's line and the attach button's hint
 function renderEmptyChat() {
-  $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
+  $("attach-btn").title = health.videos ? tr("composer.attachVideos", "Attach a text file, a picture or a video (or drop it here)")
+                                        : health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
   $("chat-empty-sub").textContent = tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
 }
@@ -1062,6 +1063,18 @@ function msgEl(m, i) {
       }
       el.appendChild(wrap);
     }
+    if (m.videos && m.videos.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg-images";
+      for (const v of m.videos) {
+        const c = document.createElement("span");
+        c.className = "chip";
+        c.innerHTML = icon("image", "st-icon st-icon--sm");
+        c.append(v.name || tr("chat.video", "video"));
+        wrap.appendChild(c);
+      }
+      el.appendChild(wrap);
+    }
     const b = document.createElement("div");
     b.className = "st-bubble";
     b.textContent = m.text;
@@ -1294,9 +1307,11 @@ function apiMessages() {
   for (const m of messages) {
     if (m.role === "user") {
       const imgs = (m.images || []).filter((i) => i.url);
+      const vids = (m.videos || []).filter((v) => v.url);
       const text = userText(m);
-      out.push({role: "user", content: imgs.length ? [{type: "text", text},
-        ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
+      const media = [...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}})),
+                     ...vids.map((v) => ({type: "video_url", video_url: {url: v.url}}))];
+      out.push({role: "user", content: media.length ? [{type: "text", text}, ...media] : text});
     } else if (!(busy && busy.msg === m)) {            // the answer being asked for now is not history yet
       out.push(...assistantMessages(m));
     }
@@ -1410,7 +1425,7 @@ function releasePending() {
   pending = null;
   if (!$("input").value.trim()) $("input").value = p.text;
   else $("input").value = `${p.text}\n\n${$("input").value}`;
-  attachments = [...p.images, ...p.files, ...attachments];
+  attachments = [...p.images, ...(p.videos || []), ...p.files, ...attachments];
   renderAttachments(); autosize();
   setBusy(!!busy);
 }
@@ -1428,13 +1443,14 @@ function settlePending(cut, finished) {
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
 async function send(payload) {
   const own = !payload;
-  const p = payload || {text: $("input").value.trim(), images: attachments.filter((a) => a.kind !== "file"),
+  const p = payload || {text: $("input").value.trim(), images: attachments.filter((a) => a.kind === "image"),
+                        videos: attachments.filter((a) => a.kind === "video"),
                         files: attachments.filter((a) => a.kind === "file")};
-  if (!p.text && !p.images.length && !p.files.length) return;
+  if (!p.text && !p.images.length && !(p.videos || []).length && !p.files.length) return;
   if (panel) return;                                  // something is open above (an edit): finish it first
   if (busy) { park(p, own); return; }
   clearUndo();
-  messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
+  messages.push({role: "user", text: p.text, images: p.images, videos: p.videos || [], files: p.files, time: Date.now()});
   if (own) {
     attachments = [];
     renderAttachments();
@@ -1629,6 +1645,14 @@ function addFiles(files) {
         renderAttachments();
         StrataHistory.makeThumb(url, thumbDeps).then((thumb) => { if (thumb) entry.thumb = thumb; });
       };
+      r.readAsDataURL(f);
+      continue;
+    }
+    if (f.type.startsWith("video/") || /\.(mp4|webm|mkv)$/i.test(f.name)) {
+      if (!health.videos) { toast("warn", tr("file.videosOff", "Videos are off"), tr("file.videosOffText", "This server reads no video (ffmpeg missing or the model reads no pictures). You can still attach text files and pictures.")); continue; }
+      if (f.size > 128e6) { toast("warn", tr("file.videoBig", "Video too large"), tr("file.videoBigText", "{name} is over 128 MB (the server's per-video cap); trim or compress it.", {name: f.name})); continue; }
+      const r = new FileReader();
+      r.onload = () => { attachments.push({kind: "video", name: f.name || "video", url: r.result}); renderAttachments(); };
       r.readAsDataURL(f);
       continue;
     }

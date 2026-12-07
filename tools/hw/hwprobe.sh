@@ -181,7 +181,7 @@ jq -e --arg gfx "$GPU_GFX" --argjson cu "$GPU_CU" --argjson vram "$VRAM" \
 
 # ---- the engine bench: 7 runs at the derived parameters (§5, §7) ----------------------------------
 case $MODEL in
-  q38) CFG_CANDIDATES=(serve/strata-swift15-ud.json terminal/serve/strata-swift15-ud.json);;
+  q38) CFG_CANDIDATES=(serve/strata-qwen38fn.json terminal/serve/strata-qwen38fn.json);;
   q40) CFG_CANDIDATES=(terminal/serve/strata-qwen4.json serve/strata-qwen4.json);;
 esac
 HW_CFG=""
@@ -199,9 +199,9 @@ ENGINE_PATH="${ENGINE_CWD%/}/${ENGINE_EXE#./}"
 # the derived context replaces the shipped --max-context in a copy of the documented config; the copy is
 # staged with the bundle so params.cmd stays reproducible from it
 mkdir -p "$OUT"
-IDX=$(jq '.args | index("--max-context") // -1' serve/strata-swift15-ud.json)
+IDX=$(jq '.args | index("--max-context") // -1' "$HW_CFG")
 (( IDX >= 0 )) || die 11 "serve config has no --max-context to derive from"
-jq --argjson i "$IDX" --arg ctx "$CTX" '.args[$i + 1] = $ctx' serve/strata-swift15-ud.json \
+jq --argjson i "$IDX" --arg ctx "$CTX" '.args[$i + 1] = $ctx' "$HW_CFG" \
   > "$OUT/bench-config.json"
 
 # the measured environment posture (README "Best settings" / bin/notstrata - the class band assumes it)

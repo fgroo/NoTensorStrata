@@ -1,0 +1,77 @@
+{
+  "exe": "./build-x3d/strata",
+  "args": [
+    "--pack",
+    "./pack/qwen38fn-ud31",
+    "--native",
+    "./models/unsloth-ud31/UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
+    "--prefill",
+    "auto",
+    "--mtp",
+    "./pack/mtp-rt-final",
+    "--spec",
+    "6",
+    "--spec-min-p",
+    "0.4",
+    "--expert-cache",
+    "4000",
+    "--expert-cache-per-layer",
+    "--expert-profile",
+    "data/expert-profile-ud31.bin",
+    "--max-context",
+    "140000",
+    "--kv",
+    "fp16",
+    "--pcie-frac",
+    "0.30",
+    "--prompt-cache-tail",
+    "--conversation-cache-mib",
+    "6144",
+    "--conversation-cache-min-tokens",
+    "1024",
+    "--mtp-draft-vocab",
+    "data/draft_vocab_latin.bin"
+  ],
+  "cwd": ".",
+  "tokenizer": "tokenizer-sharp",
+  "model_name": "swift-ud31-strata",
+  "log": "logs/strata-ud31-serve.log",
+  "lib_dirs": [
+    "/opt/rocm/lib"
+  ],
+  "video": {
+    "enabled": true,
+    "mode": "auto",
+    "fps": 2.0,
+    "max_pairs": 64,
+    "tokens_per_pair": 256
+  },
+"backend": "hip",
+  "reasoning_loop_recovery": "recover",
+  "reasoning_close_retry": true,
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repetition_penalty": 1.0
+  },
+  "sampling_off": {
+    "temperature": 0.7,
+    "top_p": 0.80,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repetition_penalty": 1.0
+  },
+  "fit_max_tokens": true,
+  "content_loop_recovery": "stop",
+  "answer_room": true,
+  "env": {
+    "STRATA_SPEC_PCUM": "1",
+    "STRATA_LOOKUP_CAP_T": "3",
+    "STRATA_B6_MMVQ_ROWS": "1",
+    "STRATA_PREFILL_EQUAL": "0"
+  }
+}

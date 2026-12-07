@@ -67,6 +67,8 @@ int main(int argc, char** argv) {
         if (a == "--mmproj") o.mmproj = next();
         else if (a == "--model") next();             // the text model: llama.cpp's reader needed its tokenizer, ours never tokenizes
         else if (a == "--gpu") o.gpu = true;
+        else if (a == "--native-video") o.native_video = true;
+        else if (a == "--video-max-tokens") o.video_max_tokens = std::atoi(next().c_str());
         else if (a == "--tower") {
             const std::string t = next();
             if (t != "mtmd" && t != "own" && t != "auto") { std::fprintf(stderr, "--tower takes own or auto\n"); return 2; }
@@ -91,7 +93,11 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
     if (o.mmproj.empty()) {
-        std::fprintf(stderr, "usage: strata-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N]\n");
+        std::fprintf(stderr, "usage: strata-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N] [--native-video] [--video-max-tokens N]\n");
+        return 2;
+    }
+    if (o.native_video && (o.video_max_tokens < 8 || o.video_max_tokens > 1024)) {
+        std::fprintf(stderr, "--video-max-tokens must be between 8 and 1024\n");
         return 2;
     }
     // On the CPU the GPU stays unseen: a CUDA build otherwise opens a context there (measured: 0.4-0.7 GB of VRAM,

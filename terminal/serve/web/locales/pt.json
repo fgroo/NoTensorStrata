@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "Este arquivo não tem mensagens de chat. Escolha um arquivo salvo com “Salvar este chat como Markdown”.",
   "chat.finishFromThinking": "Responder a partir deste raciocínio",
   "chat.finishFromThinkingTitle": "Escreve uma resposta com o que o modelo tinha descoberto antes de você pará-lo. Ele não pensa mais.",
-  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido"
+  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido",
+  "chat.video": "vídeo",
+  "composer.attachVideos": "Anexar um arquivo de texto, uma imagem ou um vídeo (ou soltá-los aqui)",
+  "file.videoBig": "Vídeo grande demais",
+  "file.videoBigText": "{name} passa de 128 MB (o limite por vídeo); encurte-o ou comprima-o.",
+  "file.videosOff": "Os vídeos estão desativados",
+  "file.videosOffText": "Este servidor não lê vídeo (ffmpeg ausente, ou o modelo não lê imagens). Você ainda pode anexar arquivos de texto e imagens."
 }

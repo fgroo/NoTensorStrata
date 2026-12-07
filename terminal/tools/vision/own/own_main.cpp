@@ -21,6 +21,8 @@ int main(int argc, char** argv) {
         };
         if (a == "--mmproj") o.mmproj = next();
         else if (a == "--gpu") { o.gpu = true; gpu_hidden = false; }
+        else if (a == "--native-video") o.native_video = true;
+        else if (a == "--video-max-tokens") o.video_max_tokens = std::atoi(next().c_str());
         else if (a == "--threads") o.threads = std::atoi(next().c_str());
         else if (a == "--max-tokens") o.max_tokens = std::atoi(next().c_str());
         else if (a == "--min-tokens") o.min_tokens = std::atoi(next().c_str());
@@ -28,7 +30,8 @@ int main(int argc, char** argv) {
         else if (a == "--version") { std::printf("strata-vision-own\n"); return 0; }
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
-    if (o.mmproj.empty()) { std::fprintf(stderr, "usage: strata-vision-own --mmproj <mmproj.gguf> [--gpu] [--threads N] [--max-tokens N] [--min-tokens N]\n"); return 2; }
+    if (o.mmproj.empty()) { std::fprintf(stderr, "usage: strata-vision-own --mmproj <mmproj.gguf> [--gpu] [--threads N] [--max-tokens N] [--min-tokens N] [--native-video] [--video-max-tokens N]\n"); return 2; }
+    if (o.native_video && (o.video_max_tokens < 8 || o.video_max_tokens > 1024)) { std::fprintf(stderr, "--video-max-tokens must be between 8 and 1024\n"); return 2; }
     if (gpu_hidden) {   // on the CPU the GPU stays unseen (as strata-vision does)
 #ifdef _WIN32
         _putenv_s("CUDA_VISIBLE_DEVICES", "-1");

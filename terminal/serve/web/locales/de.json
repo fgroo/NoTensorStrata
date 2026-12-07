@@ -256,5 +256,11 @@
   "sidebar.importFailedText": "Diese Datei enthält keine Chat-Beiträge. Wählen Sie eine Datei, die mit „Diesen Chat als Markdown speichern“ gespeichert wurde.",
   "chat.finishFromThinking": "Aus diesen Überlegungen antworten",
   "chat.finishFromThinkingTitle": "Schreibt eine Antwort aus dem, was das Modell erarbeitet hatte, bevor Sie es gestoppt haben. Es denkt nicht weiter.",
-  "chat.fromStoppedThinking": "Antwort aus den gestoppten Überlegungen"
+  "chat.fromStoppedThinking": "Antwort aus den gestoppten Überlegungen",
+  "chat.video": "Video",
+  "composer.attachVideos": "Textdatei, Bild oder Video anhängen (oder hierher ziehen)",
+  "file.videoBig": "Video zu groß",
+  "file.videoBigText": "{name} ist größer als 128 MB (die Obergrenze pro Video); kürzen oder verkleinern Sie es.",
+  "file.videosOff": "Videos sind aus",
+  "file.videosOffText": "Dieser Server kann kein Video lesen (ffmpeg fehlt, oder das Modell liest keine Bilder). Textdateien und Bilder lassen sich weiterhin anhängen."
 }

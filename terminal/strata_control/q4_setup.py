@@ -29,7 +29,8 @@ import subprocess
 import sys
 from typing import Any, Callable
 
-from . import doctor, drafting
+from . import doctor, drafting, model_state
+from .manifests import q40 as q40_manifest
 
 MiB = 1024 * 1024
 GiB = 1024 * 1024 * 1024
@@ -822,7 +823,84 @@ def resolve_models_root(explicit: str | None = None) -> Path:
 
 
 def default_prefs_path() -> Path:
-    return Path.home() / ".notensor" / "q4-setup.json"
+    return model_state.prefs_path("q40")
+
+
+def synthesize_manifest_quants(
+    models_root: Path,
+    drafter_kind: str = "dflash2",
+) -> tuple[list[QuantAsset], list[DrafterAsset]]:
+    """Build synthetic QuantAsset and DrafterAsset lists from `manifests.q40` when packs are not on disk yet."""
+    fam = Path(models_root) / q40_manifest.QWEN4_MANIFEST.family_dir_name
+    quants: list[QuantAsset] = []
+    for qs_spec in q40_manifest.QWEN4_QUANTS.values():
+        experts_mib = qs_spec.experts_gib * 1024.0
+        quants.append(
+            QuantAsset(
+                name=qs_spec.display_name,
+                tag=qs_spec.tag,
+                pack_dir=fam / qs_spec.pack_subdir,
+                trunk_gguf=(fam / qs_spec.trunk_rel) if qs_spec.trunk_rel else None,
+                native_experts=True,
+                experts_mib=round(experts_mib, 1),
+                slot_mib=experts_mib / Q4_EXPERT_SLOTS_TOTAL,
+                total_disk_gib=round(qs_spec.experts_gib * 2.0, 2),
+            )
+        )
+    drafters: list[DrafterAsset] = []
+    if drafter_kind in ("dflash2", "both"):
+        drafters.append(
+            DrafterAsset(
+                kind="dflash2",
+                name="dflash2-q4-q4.pack",
+                path=fam / "strata" / "dflash2-q4-q4.pack",
+                vram_est_mib=449.0 + Q4_DF2_OVERHEAD_MIB,
+                vocab_path=fam / "strata" / "mtp-q4-rt" / "draft_vocab.bin",
+                pack_quant="q4_0",
+                valid=True,
+            )
+        )
+    drafters.append(
+        DrafterAsset(
+            kind="mtp",
+            name="mtp-q4-rt",
+            path=fam / "strata" / "mtp-q4-rt",
+            vram_est_mib=Q4_MTP_VRAM_MIB,
+            vocab_path=fam / "strata" / "mtp-q4-rt" / "draft_vocab.bin",
+            pack_quant="q8_0_mtp",
+            valid=True,
+        )
+    )
+    return quants, drafters
+
+
+def format_quant_picker_table(
+    gpu: GpuProfile,
+    context: int,
+    reserve_mib: int,
+    kv_format: str = "fp16",
+    kv_resident: int = DEFAULT_KV_RESIDENT,
+) -> list[str]:
+    """Render Plan §5b quant picker table from `manifests.q40` with STATUS and HOW OPTIMISED columns."""
+    bpt = Q4_KV_BYTES_PER_TOKEN.get(kv_format, Q4_KV_BYTES_PER_TOKEN["fp16"])
+    eff_kvr = 0 if (kv_resident <= 0 or kv_resident >= context) else max(4096, kv_resident)
+    kv_mib = ((eff_kvr or context) * bpt) / MiB
+    budget_mib = gpu.vram_total_mib - max(DEFAULT_VRAM_RESERVE_MIB, reserve_mib) - Q4_TRUNK_BASE_MIB - 511.0 - kv_mib
+
+    lines = [
+        f"  {'#':>2} {'Tag':<11} {'Exp GiB':>7} {'Res%':>6} {'Status':<12} {'How Optimised'}",
+    ]
+    for idx, q in enumerate(q40_manifest.QWEN4_QUANTS.values(), 1):
+        slot_mib = (q.experts_gib * 1024.0) / Q4_EXPERT_SLOTS_TOTAL
+        slots = min(Q4_EXPERT_SLOTS_TOTAL, int(max(0.0, budget_mib) / max(slot_mib, 0.1)))
+        res_pct = 100.0 * slots / Q4_EXPERT_SLOTS_TOTAL
+        res_note = "all-resident 16G" if q.all_resident_16g else "streamed (KV+experts)"
+        optimised = f"{q.kernel_coverage} | {res_note} | gate: {q.measured_gate}"
+        lines.append(
+            f"  {idx:>2} {q.tag:<11} {q.experts_gib:>7.2f} {res_pct:>5.1f}% {q.status:<12} {optimised}"
+        )
+        lines.append(f"     -> {q.status_reason}")
+    return lines
 
 
 def save_prefs(
@@ -867,7 +945,7 @@ def save_prefs(
             "ram_total_gib": plan.memory.ram_total_gib,
         },
     }
-    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    model_state.save_model_prefs("q40", payload, out_path=out_path)
     return payload
 
 
@@ -916,8 +994,16 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     gpu = detect_gpu()
     quants, drafters = scan_q4_assets(root)
     if not quants:
-        print(f"No Qwen4 pack-* directories found under {root}", file=sys.stderr)
-        return 2
+        if args.plan:
+            quants, drafters = synthesize_manifest_quants(root)
+        else:
+            print(
+                f"notstrata setup: no Qwen4 artifacts under {root} yet "
+                f"(expected strata/pack-*, dflash2*.pack or mtp-q4-rt). "
+                f"Run 'notstrata setup q40' to download & build everything.",
+                file=sys.stderr,
+            )
+            return 2
 
     hip_dir = Path(__file__).resolve().parents[1] / "tools" / "hip"
     plan = plan_q4_setup(cpu, gpu, mem, quants, drafters, selected_quant_tag=args.quant,

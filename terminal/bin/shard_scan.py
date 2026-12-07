@@ -110,7 +110,8 @@ def find_ggufs(root):
             _dirnames[:] = []
             continue
         for fn in sorted(filenames):
-            if fnmatch.fnmatch(fn.lower(), "*.gguf") or fnmatch.fnmatch(fn.lower(), "*.bak"):
+            low = fn.lower()
+            if fnmatch.fnmatch(low, "*.gguf") or fnmatch.fnmatch(low, "*.gguf_file") or fnmatch.fnmatch(low, "*.bak"):
                 found.append(os.path.join(dirpath, fn))
     return found
 
@@ -162,12 +163,24 @@ def scan(root):
         else:
             singles.append(ent)
 
+    stray_engrams = [f for f in singles if f.get("role") == "engram"]
     candidates = []
     for (mdir, sbase, scount), members in sorted(groups.items()):
         present = sorted(m.get("split_no", -1) for m in members)
+        missing = [p for p in range(scount) if p not in present]
         complete = present == list(range(scount))
         has_experts = any(m["role"] == "experts" for m in members)
         eng = [m for m in members if m["role"] == "engram"]
+        fam_dir = os.path.dirname(mdir)
+        sibling_engrams = [
+            e for e in stray_engrams
+            if os.path.dirname(e["dir"]) in (fam_dir, mdir) or e["dir"] in (fam_dir, mdir)
+        ]
+        if not complete and scount == 2 and present == [0] and has_experts and "gsq" in sbase.lower() and sibling_engrams:
+            # ISTA-DASLab GSQ-RCO keeps part 1 as *-00001-of-00002.gguf and stores part 2 once under ngram/.
+            complete = True
+            missing = []
+            eng = list(eng) + sibling_engrams
         cand = {
             "dir": mdir,
             "split_base": sbase,
@@ -178,6 +191,7 @@ def scan(root):
             "complete": complete,
             "serves_experts": has_experts,
             "members_present": present,
+            "missing_members": missing,
             "entry": next((m["path"] for m in members if m.get("split_no") == 0), None),
             "experts_bytes": sum(m["bytes"] for m in members if m["role"] != "engram"),
             "engrams": [{"path": m["path"], "qtype": m.get("engram_qtype", "?"), "bytes": m["bytes"], "backup": m.get("backup", False)} for m in eng],
@@ -191,13 +205,12 @@ def scan(root):
             candidates.append({
                 "dir": ent["dir"], "split_base": os.path.basename(ent["path"]), "split_count": 1,
                 "arch": ent["arch"], "model_name": ent["model_name"], "size_label": ent["size_label"],
-                "complete": True, "serves_experts": True, "members_present": [0],
+                "complete": True, "serves_experts": True, "members_present": [0], "missing_members": [],
                 "entry": ent["path"], "experts_bytes": ent["bytes"], "engrams": [], "bytes": ent["bytes"],
             })
 
     connectors = [f for f in files if f.get("role") == "connector"]
     mtps = [f for f in files if f.get("role") == "mtp"]
-    stray_engrams = [f for f in singles if f.get("role") == "engram"]
     return {"root": root, "candidates": sorted(candidates, key=lambda c: c["dir"]), "connectors": connectors, "mtp": mtps, "other": [f for f in files if f.get("role") in ("unknown", "lora") or "error" in f] + stray_engrams}
 
 
@@ -209,7 +222,10 @@ def human(res):
         flag = "ok " if c["complete"] and c["serves_experts"] else "INCOMPLETE"
         print(f"- {c['model_name']}  [{c['size_label'] or c['arch']}]  {flag}")
         print(f"    dir:     {c['dir']}")
-        print(f"    split:   {c['split_count']} parts, present {c['members_present']}, experts {c['experts_bytes'] / 2**30:.1f} GiB")
+        miss = c.get("missing_members") or []
+        sc = c["split_count"]
+        miss_s = f" (missing {', '.join(f'{p + 1:05d}-of-{sc:05d}' for p in miss)})" if miss else ""
+        print(f"    split:   {c['split_count']} parts, present {c['members_present']}{miss_s}, experts {c['experts_bytes'] / 2**30:.1f} GiB")
         print(f"    entry:   {c['entry']}")
         for e in c["engrams"]:
             tag = " (backup)" if e["backup"] else ""

@@ -302,6 +302,7 @@ from serve.server_parts.http_api import (  # noqa: F401  (moved unchanged, file 
     mtp_greedy_default,
     request_asks_sampling,
     sampling_defaults_from_config,
+    sampling_off_defaults_from_config,
     split_joined_args,
     tool_call_recovery_setting,
     undeclared_tool_calls_setting,
@@ -324,8 +325,9 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
 )
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event, OutputParser,  # noqa: E402
                             parser_for_template, anthropic_to_messages, anthropic_tools,
-                            forced_call, images_of, literal_tags, mark_think_literals, openai_to_messages, require_messages,
-                            tool_choice_of, unmark_think_literals)
+                            expand_video_items, forced_call, images_of, literal_tags, mark_think_literals, media_of,
+                            openai_to_messages, require_messages, set_video_mode, tool_choice_of, unmark_think_literals,
+                            videos_of)
 from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # noqa: E402
 from serve import appendlog  # noqa: E402
 from serve import runconfig  # noqa: E402
@@ -360,6 +362,9 @@ from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, validated_json, extract_json  # noqa: E402
 from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
+from serve.videos import VIDEO_FRAMES_POLICY, ffmpeg_available  # noqa: E402
+from serve import videos
+from serve import video as video_mod
 from serve import images as images_api  # noqa: E402
 
 
@@ -3165,7 +3170,9 @@ def card_free_mib(index: int | None, amd: bool = False) -> int | None:
 class Vision:
     """The resident image encoder: `strata-vision` (llama.cpp mtmd + the mmproj file) reads `ENC <image> <out>`
     lines and writes each image's embeddings; results are cached by the image's hash, so a conversation that
-    sends the same picture again (every turn, with most clients) encodes it once."""
+    sends the same picture again (every turn, with most clients) encodes it once.  With --native-video the reader
+    also takes `ENCV <frame0> <frame1> <out>` and writes a temporal pair's embeddings (native video v2, serve/video.py),
+    advertising VIDEO_PAIR1 on its READY line."""
 
     cache_batches = 0   # requests inside batch(): their encoded files stay until they copied them
 
@@ -3204,10 +3211,12 @@ class Vision:
         self.cpu_only = not cfg.get("gpu")              # a CPU reader by choice: an on-demand start asks the expert cache for nothing
         self.cpu_note = None                            # why, in words for the person (strata_control/reader_room.py), when the card had no room
         self.reader = None                              # "own" (Strata's) or "mtmd" (llama.cpp's) from the READY line; None for an older reader
+        self.ready_line = ""                            # the whole READY line: VIDEO_PAIR1 marks the native temporal-pair reader
         self.proc = None
         self.stopped = True
         self.lock = threading.RLock()
         self.cache: dict[str, tuple[Path, int]] = {}
+        self.video_cache: dict[str, tuple[Path, int]] = {}   # native video pairs' encodes, by the two frames' bytes' hash
         # opt-in (the vision section's "elastic": true, with the config's "vram_elastic"): the encoder starts with the
         # first picture and stops after elastic_idle_s without one; while it runs, the engine's expert cache keeps
         # elastic_mib of VRAM free for it (Service._vision_up / _vision_idle_down)
@@ -3252,13 +3261,19 @@ class Vision:
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
         if cfg.get("gpu"):
             args.append("--gpu")
-        if cfg.get("threads"):
-            args += ["--threads", str(cfg["threads"])]
+        threads = cfg.get("threads", "auto")
+        if threads == "auto":                          # 06.12.: the measured sweet spot on the 8C/16T reference box
+            threads = min(12, max(4, (os.cpu_count() or 8) - 4))   # (12 threads: the tower ~10 % faster than 8; >12 flat)
+        if threads:
+            args += ["--threads", str(threads)]
         limit = Vision.token_limit(cfg)
         if limit:
             args += ["--max-tokens", str(limit)]
         if cfg.get("min_tokens"):                       # #767: mtmd's image_min_tokens (a hand-edited key)
             args += ["--min-tokens", str(cfg["min_tokens"])]
+        if cfg.get("native_video"):                     # native video v2: the temporal-pair reader (serve/video.py)
+            args.append("--native-video")
+            args += ["--video-max-tokens", str(int(cfg.get("video_max_tokens") or 256))]
         return args
 
     def _ensure_dir(self) -> bool:
@@ -3269,6 +3284,9 @@ class Vision:
         if not self.dir.is_dir():
             self.dir.mkdir(parents=True, exist_ok=True)
             self.cache.clear()
+            video_cache = getattr(self, "video_cache", None)    # test stand-ins built by __new__ have none
+            if video_cache is not None:
+                video_cache.clear()                             # a wiped folder holds no pair files either
             return True
         return False
 
@@ -3378,6 +3396,7 @@ class Vision:
         # "READY <n_embd> <reader>": the reader that runs (own: Strata's; an older strata-vision says only "READY <n_embd>", or "mtmd" for llama.cpp's).
         # Since 0.2.16 strata-vision has no other reader to fall back on: a GPU reader that does not start is replaced by the CPU reader (_start).
         words = line.split()
+        self.ready_line = line.strip()                  # kept whole: VIDEO_PAIR1 is the native temporal-pair reader's mark
         self.reader = words[2] if len(words) > 2 else None
 
     #: how long a reader that has already ended may still hold its output pipe open (a debugger attached to it, a child it started) before the start is
@@ -3662,6 +3681,61 @@ class Vision:
                   "the picture reader is not applying its limit. Update the engine, and send the line 'strata-vision: warmed up at N image "
                   "tokens' from the reader's log with the report", flush=True)
 
+    @staticmethod
+    def video_cache_key(frame0, frame1) -> str:
+        """A temporal pair's cache key: the two frames' bytes' hash (the pair is what the tower encodes)."""
+        return hashlib.sha256(Path(frame0).read_bytes() + Path(frame1).read_bytes()).hexdigest()[:32]
+
+    def video_cached(self, key: str) -> bool:
+        """Whether a temporal pair's embeddings are already on disk (a conversation replays its video every turn)."""
+        with self.lock:
+            self._ensure_dir()
+            return key in self.video_cache
+
+    def encode_video(self, frame0, frame1, keep=()) -> tuple[Path, int]:
+        """-> (SVE1 embeddings file, number of temporal tokens) for one frame pair: `ENCV <frame0> <frame1> <out>`
+        to a reader started with --native-video (it answers `OK <n> <nx> <ny> <ms>`, the file is the standard SVE1
+        record {0x31455653, n, nx, ny, out_dim} + rows).  Cached by the pair's key, as encode() is by the image's;
+        `keep`: pair files this request still needs (never evicted here)."""
+        data0 = Path(frame0).read_bytes()
+        data1 = Path(frame1).read_bytes()
+        key = hashlib.sha256(data0 + data1).hexdigest()[:32]
+        with self.lock:
+            if self._ensure_dir() and self.alive():
+                self.restart()              # #5755, as encode(): that reader's cwd is the removed folder
+            if key in self.video_cache:
+                self.video_cache[key] = self.video_cache.pop(key)               # most recently used last
+                return self.video_cache[key]
+            if self.proc is None or self.proc.stdin is None:                    # an elastic encoder not started yet, or one unloaded
+                raise ValueError("the picture reader is not running")
+            f0, f1, out = self.dir / f"{key}-f0.img", self.dir / f"{key}-f1.img", self.dir / f"{key}.sve"
+            f0.write_bytes(data0)
+            f1.write_bytes(data1)
+            try:
+                # relative to the reader's cwd (#480); the names have no space, so they need no std::quoted marks
+                self.proc.stdin.write(f"ENCV {f0.name} {f1.name} {out.name}\n")
+                self.proc.stdin.flush()
+                try:
+                    line = self._readline(VISION_ENCODE_S, "the video could not be read").strip()
+                except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
+                    self.stopped = True                   # alive() is False, so the next request starts it again
+                    raise ValueError(str(e)) from None
+            finally:                                                  # #352: also when the encoder's pipe is gone
+                f0.unlink(missing_ok=True)
+                f1.unlink(missing_ok=True)
+            if not line.startswith("OK"):
+                raise ValueError("the video could not be read: " + (line[4:] if line.startswith("ERR") else
+                                                                     "the vision encoder stopped"))
+            self.video_cache[key] = (out, int(line.split()[1]))
+            if not self.cache_batches:
+                held = {str(p) for p in keep} | {str(out)}
+                for old in list(self.video_cache):                    # oldest first, but never one still in use
+                    if len(self.video_cache) <= 64:
+                        break
+                    if str(self.video_cache[old][0]) not in held:
+                        self.video_cache.pop(old)[0].unlink(missing_ok=True)
+            return self.video_cache[key]
+
     def close(self):
         proc, self.proc = self.proc, None
         if proc is None:
@@ -3885,6 +3959,13 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             note += " and --vram-reserve-mib 700"
         print(f'[strata] the config has a "vision" section but no --vision in its args: {note} (run setup again with '
               "--vision to write them)", flush=True)
+    # native video v2 (the config's "video" block): the engine takes --native-video when the mode asks for it - an
+    # explicit "native" always (a build without the flag refuses loudly), an "auto" only when this binary itself
+    # advertises the feature (its INFO native_video marker), so an old build keeps running as frames
+    if isinstance(cfg.get("vision"), dict) and isinstance(cfg.get("video"), dict) and \
+            video_mod.native_flags_for(cfg["video"], video_mod.binary_has(exe, b"native_video")) and \
+            "--native-video" not in args:
+        args.append("--native-video")
     if layer_split_of(cfg) and "--layer-split" not in args:
         args += ["--layer-split", layer_split_value(cfg)]
     if layer_split_of(cfg) and cfg.get("split_skip_if_fits") and "--split-skip-if-fits" not in args:
@@ -4369,7 +4450,7 @@ INKLING_ANSWER_OPENER = "<|message_model|><|content_text|>"     # what opens the
 class Service:
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
-                 fit_max_tokens: bool = True):
+                 sampling_defaults_off: dict | None = None, fit_max_tokens: bool = True, video: dict | None = None):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
         self.fit_max_tokens = fit_max_tokens          # default: clamp the output cap to the room left; False (--no-fit-max-tokens) = 400
@@ -4392,6 +4473,7 @@ class Service:
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
+        self.sampling_defaults_off = dict(sampling_defaults_off or {})   # the config's `sampling_off`: the defaults of a request whose thinking is off (the official non-thinking set)
         self.model_arch = None                        # the config's family ("qwen4exp", "qwen35moe"): None = no model-card defaults
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
@@ -4494,6 +4576,14 @@ class Service:
         self.tool_markup_retry = os.environ.get("STRATA_TOOL_MARKUP_RETRY", "1").strip().lower() not in ("0", "off", "false", "no")
         self.images = None                                # serve/images.py's ImageGen when the config has "images"
         self.restore_after_load = None                    # a session file an image job saved before it unloaded
+        self.video = video_mod.video_settings(video)     # the config's "video" block, filled with the family defaults
+        self.video_pad_id = None                          # <|video_pad|>'s one id (248057), None when the tokenizer has no such single token
+        try:
+            _vpads = self.tok.encode(video_mod.VIDEO_PAD, parse_special=True)
+        except Exception:                                 # noqa: BLE001 - a tokenizer that cannot take the marker has no video pads
+            _vpads = ()
+        if len(_vpads) == 1:
+            self.video_pad_id = _vpads[0]
         self.stop_ids = end_token_ids(tokenizer)
         self.hy4 = getattr(engine, "hy4_engine", False) is True      # the Hy4-Flash engine: its end tokens, its tagged texts that stay text in a message
         self.inkling = getattr(engine, "inkling_engine", False) is True   # the Inkling-2-Mini engine: its end tokens & channel tags
@@ -4839,6 +4929,31 @@ class Service:
         if self.vision is not None:
             return True
         return bool((self.hy4 or self.inkling) and (getattr(self.engine, "info", None) or {}).get("images") == 1)
+
+    def video_misses(self) -> list[str]:
+        """The native-video capability check's misses in words ([] = native is ready) - the plan §2C-1 gate, ALL of
+        it: video.enabled, the vision encoder configured, the reader's READY line carrying VIDEO_PAIR1, the engine's
+        INFO native_video=1, the tokenizer encoding <|video_pad|> to the single id 248057, ffmpeg and ffprobe
+        present, and a model family with a native video path (None / qwen4exp / q4_lite)."""
+        return video_mod.native_video_gate(
+            enabled=self.video.get("enabled", False),
+            vision=self.vision is not None,
+            reader_ready_line=getattr(self.vision, "ready_line", "") if self.vision is not None else "",
+            engine_info=getattr(self.engine, "info", None),
+            video_pad_id=self.video_pad_id,
+            ffmpeg_ok=ffmpeg_available(),
+            ffprobe_ok=video_mod.ffprobe_available(),
+            arch=self.model_arch)
+
+    def video_mode(self) -> str:
+        """The live video mode: "native" when the FULL capability check passes, "off" when the config disabled video
+        ("no-video"), else "frames" (the shipped v1 path - an auto serve whose checks miss anything lands here).
+        /health's video_mode and /v1/models' input modalities read this; prepare() encodes by it."""
+        if not self.video.get("enabled"):
+            return "off"
+        if self.video.get("mode") not in ("native", "auto"):
+            return "frames"
+        return "native" if not self.video_misses() else "frames"
 
     def inkling_default_budget(self, effort) -> int:
         """Inkling's default thinking budget at a level: STRATA_INKLING_THINKING_BUDGET (or the config's inkling_thinking_budget) names one number
@@ -5796,12 +5911,19 @@ class Service:
                     else:
                         part["source"] = str(image)
         fetched = self._note_unreadable_tool_images(messages, cancel)
+        if videos_of(messages) and self.video_mode() != "native":
+            # the mode asked for native video, but the live capability check says frames: the shipped v1 frame
+            # expansion runs here, on the same video, BEFORE the prompt is rendered (a request of the v1 state
+            # never carries video items at all, so this is a no-op there)
+            messages = expand_video_items(messages, cancel)
         ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
         if force and (kwargs.get("enable_thinking", True) is False or self.inkling):   # Inkling: the call opens the reply (no thinking pass to wait for)
             ids = ids + self.tok.encode(force, parse_special=True)
         self.embeddings.path = None
         self.embeddings.keys = None
-        images = images_of(messages)
+        media = media_of(messages)
+        images = [src for kind, src in media if kind == "image"]
+        videos_list = [src for kind, src in media if kind == "video"]
         had_images = bool(images)
         self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
         self.embeddings.inkling = self._drop_hy4_images(getattr(self.embeddings, "inkling", None))      # an earlier pass of this request left its files: gone first
@@ -5848,6 +5970,8 @@ class Service:
             else:
                 self.embeddings.hy4 = written
             images = []
+            media = []          # the in-process engine took the media (a video item cannot be here: a native-ready
+                                # gate needs the qwen4exp / q4_lite families, never Hy4-Flash or Inkling-2-Mini)
         if images:
             if self.offline and any(src.startswith(("http://", "https://")) for src in images):
                 raise ValueError("offline mode cannot download an image URL; send a data: image instead")
@@ -5862,16 +5986,29 @@ class Service:
                 return fetched[src] if src in fetched else Vision.download(src) \
                     if src.startswith(("http://", "https://")) else src
             images = [fetch(src) for src in images]
-        if images:
+            _got = iter(images)
+            media = [(kind, next(_got) if kind == "image" else src) for kind, src in media]   # the fetched bytes take the images' places
+        if videos_list:
+            if self.vision is None:
+                raise ValueError("this server was started without the vision encoder (run setup again and choose "
+                                 "'vision'), so it cannot read videos")
+            if self.video_pad_id is None:
+                raise ValueError("the tokenizer does not encode <|video_pad|> to a single id, so native video "
+                                 "cannot be encoded")
+        if media:
             pad = self.tok.encode(IMAGE_PAD, parse_special=True)[0]
             start = self.tok.encode(VISION_START, parse_special=True)[0]
+            vpad = self.tok.encode(video_mod.VIDEO_PAD, parse_special=True)[0] if videos_list else None
             # Encode only while the engine is idle: the engine and the image encoder (a separate process) must not
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
             # same FIFO as the requests.
-        with (self._turn(cancel) if images else contextlib.nullcontext()), \
-                (self.vision.batch() if images and hasattr(self.vision, "batch") else contextlib.nullcontext()):
-            if images:
+        with (self._turn(cancel) if media else contextlib.nullcontext()), \
+                (self.vision.batch() if media and hasattr(self.vision, "batch") else contextlib.nullcontext()):
+            if videos_list:
+                encoded = self._encode_native_media(media, cancel)
+                self.last_image_at = time.time()
+            elif media:
                 if not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):
                     self._vision_up()
                 try:
@@ -5879,6 +6016,44 @@ class Service:
                                else [self.vision.encode(src) for src in images])
                 finally:
                     self.last_image_at = time.time()
+                encoded = [("image", pair) for pair in encoded]
+            if videos_list:
+                # one <|video_pad|> per video -> the Qwen3-VL native group framing, one group per temporal pair: the
+                # pair's mean timestamp as ordinary text, then <|vision_start|><|video_pad|> x its tokens
+                # <|vision_end|>.  Only the markers the template writes for a video (right after <|vision_start|>)
+                # are videos: the same text inside a message (#150's rule, the marks keep it literal) is plain text.
+                literal = self.tok.encode(IMAGE_PAD, parse_special=False)
+                literal_v = self.tok.encode(video_mod.VIDEO_PAD, parse_special=False)
+                vstart = self.tok.encode(video_mod.VISION_START, parse_special=True)[0]
+                vend = self.tok.encode(video_mod.VISION_END, parse_special=True)[0]
+                ts_ids: dict[str, list[int]] = {}
+                out, k = [], 0
+                for j, t in enumerate(ids):
+                    if t in (pad, vpad) and j > 0 and ids[j - 1] == start:
+                        if k == len(encoded):
+                            raise ValueError("the prompt and its media do not match")
+                        kind, body = encoded[k]
+                        k += 1
+                        if t == pad and kind == "image":
+                            out += [pad] * body[1]
+                        elif t == vpad and kind == "video":
+                            for _p, n, ts in body:
+                                frame = f"<{ts:.1f} seconds>"
+                                if frame not in ts_ids:
+                                    ts_ids[frame] = self.tok.encode(frame, parse_special=False)
+                                out += ts_ids[frame] + [vstart] + [vpad] * n + [vend]
+                        else:
+                            raise ValueError("the prompt and its media do not match")
+                    elif t == pad:
+                        out += literal
+                    elif t == vpad:
+                        out += literal_v
+                    else:
+                        out.append(t)
+                if k != len(encoded):
+                    raise ValueError("the prompt and its media do not match")
+                ids = out
+            elif media:
                 # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
                 # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
                 # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
@@ -5889,7 +6064,7 @@ class Service:
                         # more pairs than images: text parts that cut both markers apart (the literal marks keep whole ones text)
                         if k == len(encoded):
                             raise ValueError("the prompt and its images do not match")
-                        out += [pad] * encoded[k][1]
+                        out += [pad] * encoded[k][1][1]
                         k += 1
                     elif t == pad:
                         out += literal
@@ -5940,17 +6115,25 @@ class Service:
                 print(f"[strata] max_tokens {max_new} shortened to {max(1, room)}: the prompt ({len(ids)} tokens) leaves that much "
                       f"of the context ({ctx}); \"fit_max_tokens\": false answers 400 instead", flush=True)
                 max_new = max(1, room)          # a shorter completion beats a 400 (the default)
-            if images:
-                # The request's images in one file for GENI (~10 MB a picture), written once nothing above refuses the
-                # request: one refused after it (the engine starting, no room) left it in the vision directory for good,
-                # one more for every retry of a 503.  run() deletes it; drop_embeddings() if run() never starts.
-                combined = combined_embeddings_path(self.vision.dir, sum(Path(p).stat().st_size for p, _ in encoded))
+            if media:
+                # The request's media in one file for GENI (~10 MB a picture), in prompt order: the engine matches
+                # the file's SVE1 records to the prompt's pad runs in that order (images AND temporal pairs).  It is
+                # written once nothing above refuses the request: one refused after it (the engine starting, no room)
+                # left it in the vision directory for good, one more for every retry of a 503.  run() deletes it;
+                # drop_embeddings() if run() never starts.
+                sections = []
+                keys = []
+                for kind, body in encoded:
+                    paths = [body[0]] if kind == "image" else [p for p, _n, _ts in body]
+                    sections.extend(paths)
+                    keys.extend(Path(p).stem[:16] for p in paths)
+                combined = combined_embeddings_path(self.vision.dir, sum(Path(p).stat().st_size for p in sections))
                 self.embeddings.path = combined             # first, so a half-written one is found as well
                 # #2228: each picture's key is its normalized bytes' hash (the encoder's file name), so the engine's
                 # conversation cache matches a picture by what it is, not by its embedding floats: a picture encoded again
                 # (an encoder restart, the cache's eviction) with other bits still matches its checkpoints
-                self.embeddings.keys = [Path(p).stem[:16] for p, _ in encoded]
-                write_temporary(combined, [p for p, _ in encoded])
+                self.embeddings.keys = keys
+                write_temporary(combined, sections)
         auto_prefix = False
         inkling_shared_ok = str((getattr(self.engine, "info", None) or {}).get("shared_prefix")) == "1"
         if (req is not None and "strata_prefix" not in req and self.inkling and not had_images and
@@ -5987,6 +6170,51 @@ class Service:
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
 
     PREFIX_END = "\u0001strata-prefix-end\u0001"          # marks where a message's shared part ends in the rendered prompt
+
+    def _encode_native_media(self, media, cancel=None):
+        """The native (v2) media encode, under self._turn (the engine & encoder serialize, as the images' encode
+        does).  -> [("image", (path, tokens)) | ("video", [(path, tokens, ts), ...])] entries in PROMPT order, one
+        per message item: a video's temporal pairs come from video_mod.prepare_video (ffprobe + ffmpeg, uniform
+        sampling, an odd tail frame duplicated, the pair's mean timestamp) and each pair is encoded by one ENCV line
+        to the reader (Vision.encode_video -> its SVE1 file).  A pair already on disk (the conversation replays its
+        video every turn) is not encoded again; the reader starts only when something is missing."""
+        cfg = self.video
+        plan = []                                        # ("image", src) | ("video", [(f0, f1, ts), ...]) in prompt order
+        image_srcs = []
+        for kind, src in media:
+            if kind == "video":
+                if cancel is not None and cancel.is_set():
+                    raise ClientGone()
+                pairs = video_mod.prepare_video(src, fps=cfg["fps"], max_pairs=cfg["max_pairs"],
+                                                max_duration_s=cfg["max_duration_seconds"],
+                                                max_bytes=cfg["max_bytes"])
+                plan.append(("video", [(f0, f1, ts) for _i, f0, f1, ts in pairs]))
+            else:
+                image_srcs.append(src)
+                plan.append(("image", src))
+        cached_images = bool(image_srcs) and hasattr(self.vision, "all_cached") and self.vision.all_cached(image_srcs)
+        pair_keys = [self.vision.video_cache_key(f0, f1) for kind, body in plan if kind == "video"
+                     for f0, f1, _ts in body]
+        cached_videos = all(self.vision.video_cached(key) for key in pair_keys)
+        if not ((not image_srcs or cached_images) and cached_videos):
+            self._vision_up()                            # an elastic encoder starts with the first missing item
+        encoded = []
+        keep: list = []                                  # every file this request still needs: never evicted under it
+        for kind, body in plan:
+            if cancel is not None and cancel.is_set():
+                raise ClientGone()
+            if kind == "image":
+                path, n = self.vision.encode(body, keep=keep)
+                keep.append(path)
+                encoded.append(("image", (path, n)))
+            else:
+                pairs = []
+                for f0, f1, ts in body:
+                    path, n = self.vision.encode_video(f0, f1, keep=keep)
+                    keep.append(path)
+                    pairs.append((path, n, ts))
+                encoded.append(("video", pairs))
+        return encoded
 
     def resolve_prefix(self, spec, messages, tools, kwargs, ids, has_images=False) -> dict:
         """R1: `"strata_prefix"` marks the start of the prompt as a shared read-only prefix: a long document that many
@@ -6167,7 +6395,11 @@ class Service:
             self.model_arch, thinking,
             greedy=asks_greedy(sampling, self.shared, self.sampling_defaults),
         )
-        defaults = {**card, **self.sampling_defaults, **self.shared}
+        # the config's `sampling` block is the THINKING official set; `sampling_off` (the official non-thinking
+        # set) takes its place for a request whose thinking is off - the card's own non-thinking values sit
+        # under both, the request's fields over both
+        mode_defaults = self.sampling_defaults_off if not thinking else self.sampling_defaults
+        defaults = {**card, **mode_defaults, **self.shared}
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**defaults, **req_values}
@@ -7955,6 +8187,9 @@ def make_handler(svc: Service):
                 self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                                  "family": svc.family,
                                  "images": svc.has_vision(), "api_key": bool(svc.api_key),
+                                 "videos": svc.has_vision() and ffmpeg_available() and svc.video_mode() != "off",
+                                 "video_mode": svc.video_mode(),
+                                 "video_frames": VIDEO_FRAMES_POLICY,
                                  "image_generation": svc.images is not None,
                                  "loaded": svc.loaded(), "service": "strata"})
             elif path.startswith("/v1/images/files/"):
@@ -8002,7 +8237,9 @@ def make_handler(svc: Service):
                              "max_model_len": ctx, "context_length": ctx, "max_context_length": ctx,
                              "limit": {"context": ctx, "output": cap},
                              "meta": {"n_ctx": ctx, "llamaswap": {"max_output_tokens": cap}},
-                             "architecture": {"input_modalities": ["text", "image"] if svc.has_vision() else ["text"],
+                             "architecture": {"input_modalities": (["text", "image", "video"] if svc.has_vision() and ffmpeg_available()
+                                                                   and svc.video_mode() != "off"
+                                                                   else ["text", "image"] if svc.has_vision() else ["text"]),
                                               "output_modalities": ["text"]}}
                     if not loaded and (svc.idle_unload_s or getattr(svc.engine, "unloaded", False)):
                         model["status"] = {"value": "unloaded"}   # like llama-server's router: listed, loads on use
@@ -8428,13 +8665,13 @@ def make_handler(svc: Service):
                 origin not in svc.trusted_origins
 
         def _no_local_images(self, messages):
-            """A web page of another origin must not have a file on this computer read as an image.  Without an
-            api_key, _foreign_page refuses such a page unless cors_origins lets it in - and a page cors_origins lets
-            in (["*"]: every page) could name any file and, CORS allowing, read what the model says about it.  data:
-            and http(s) images are the page's own to send; files come from Strata's own page, a trusted origin or a
-            client that is no browser.  ValueError (a 400)."""
+            """A web page of another origin must not have a file on this computer read as an image or a video.
+            Without an api_key, _foreign_page refuses such a page unless cors_origins lets it in - and a page
+            cors_origins lets in (["*"]: every page) could name any file and, CORS allowing, read what the model
+            says about it.  data: and http(s) media are the page's own to send; files come from Strata's own page,
+            a trusted origin or a client that is no browser.  ValueError (a 400)."""
             if self._foreign_origin() and any(not src.startswith(("data:", "http://", "https://"))
-                                              for src in images_of(messages)):
+                                              for _kind, src in media_of(messages)):
                 raise ValueError("a web page of another origin cannot have a file on this computer read as an "
                                  "image: send it as a data: URL (or add the page's origin to the config's "
                                  "trusted_origins)")
@@ -9119,6 +9356,9 @@ def api_key_limits_of(value, slots: int):
 
 def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     svc.host_names = host_names_for(host, svc.allowed_hosts, svc.trusted_origins)
+    rcfg = runconfig.load(svc.config_path) if svc.config_path else {}
+    videos.configure(((rcfg or {}).get("vision") or {}).get("video") or {})   # 06.12.: the configs declare the video policy (default-on beside images)
+    ffmpeg_available()                                  # the startup probe (one ffmpeg -version), cached: /health and the video parts readit
     svc.start_telemetry()
     httpd = Server((host, port), make_handler(svc))
     httpd.svc = svc
@@ -9633,6 +9873,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     config_bytes = Path(a.config).read_bytes() if a.config else b""
     cfg = parse_config_text(config_bytes.decode("utf-8-sig"), a.config) if a.config else {}   # Notepad adds a BOM
     split_joined_args(cfg)
+    try:                                                # native video v2 (the plan §2C-1 schema): a wrong entry stops
+        video_cfg = video_mod.video_settings(cfg.get("video"))   # the start here, before anything slow runs
+    except ValueError as e:
+        raise SystemExit(f"[strata] config {e}")
     from strata_control import retired
     _ds = retired.config_reason(cfg) if a.config else None
     if _ds:                                             # DeepSeek: this Strata no longer runs it; stop before the engine starts (retired.py)
@@ -9760,6 +10004,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         env = child_env(cfg, offline=a.offline)
         configure_batch_telemetry_env(env, cfg, a.batch_telemetry)
         sampling_defaults = sampling_defaults_from_config(cfg)
+        sampling_off_defaults = sampling_off_defaults_from_config(cfg)
         if sampling_defaults:
             pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())
             print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
@@ -9780,6 +10025,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             pw_cap = _configured_pool_workers(cfg)
             if pw_cap is not None and not vcfg.get("threads"):              # #6497: inherit explicit CPU thread cap
                 vcfg["threads"] = pw_cap
+            # native video v2: the reader starts with --native-video when the mode asks for it (explicit "native"
+            # always, "auto" only when this binary advertises VIDEO_PAIR1 - an old reader runs without, as frames)
+            if video_mod.native_flags_for(video_cfg, video_mod.binary_has(vcfg.get("exe"), b"VIDEO_PAIR1")):
+                vcfg["native_video"] = True
+                vcfg["video_max_tokens"] = video_cfg["tokens_per_pair"]
             if vcfg.get("elastic") is True and layer_split_of(cfg):
                 # the engine turns --vram-elastic off on a layer split (a cache per GPU): the encoder still starts
                 # with the first picture and stops when idle, but its VRAM has to be free already
@@ -9859,7 +10109,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc = Service(engine, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja"),
                   model_name=default_model_name(cfg), vision=vision,
                   sampling_defaults=sampling_defaults,
-                  fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
+                  sampling_defaults_off=sampling_off_defaults,
+                  fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False),
+                  video=video_cfg)
+    # the native conversion: video parts are kept as video items only when the config asks for the native path
+    # (an auto serve whose live check says frames swaps them for v1's frame parts in prepare()); frames is the v1
+    # state exactly; "off" refuses them at the API edge
+    set_video_mode("native" if video_cfg["enabled"] and video_cfg["mode"] in ("native", "auto")
+                   else None if video_cfg["enabled"] else "off")
     svc.launch_attestation = launch_attestation
     svc.offline = a.offline
     svc.max_queue = max_queue
@@ -9882,6 +10139,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                         pass
         per_replica = requested if isinstance(requested, int) and not isinstance(requested, bool) and requested > 0 else 1
         svc.requested_slots = per_replica * len(groups) if groups else per_replica
+    if video_cfg["enabled"] and video_cfg["mode"] in ("native", "auto"):
+        # the mode asked for native video: say which mode is live (a lazy engine's INFO lines are not in yet, so an
+        # auto serve may still be waiting for its flags; /health's video_mode is the live truth)
+        mode = svc.video_mode()
+        why = "" if mode == "native" else "; ".join(svc.video_misses())
+        print(f"[strata] video mode: {mode} (configured {video_cfg['mode']})"
+              + (f" - native waits for: {why}" if why else ""), flush=True)
     svc.answer_room = cfg.get("answer_room") is not False
     if isinstance(cfg.get("think_end"), str) and cfg["think_end"]:
         svc.think_end = cfg["think_end"]

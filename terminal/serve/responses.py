@@ -32,6 +32,8 @@ import time
 import uuid
 
 from serve.frontend import Event, _late_system_to_user, _name_tool_results, _parts_of, cut_arguments, declared_parameters, effort_kwargs
+from serve import frontend
+from serve import videos
 
 ENCRYPTED_PREFIX = "strata.r1:"                   # our own reasoning replay strings; others' are ignored
 HOSTED_TOOLS = ("web_search", "web_search_preview", "file_search", "computer_use_preview", "computer_use",
@@ -85,6 +87,14 @@ def _content(content, param):
                 raise ResponsesError("only images given as image_url (a data: or http(s) URL) are supported; "
                                      "this server keeps no files", f"{param}[{j}]", "unsupported_parameter")
             parts.append({"type": "input_image", "image_url": part["image_url"]})
+        elif kind in ("video_url", "input_video"):
+            if frontend.VIDEO_MODE == "off":
+                raise ResponsesError("video input is turned off in this server's config (\"video\": "
+                                     "{\"enabled\": false})", f"{param}[{j}]", "unsupported_parameter")
+            if frontend.VIDEO_MODE == "native":
+                parts.append({"type": "video", "source": frontend._video_source(part)})   # the native temporal-pair encode
+            else:
+                parts.extend(videos.video_frames_parts(part, f"{param}[{j}]"))   # the frames, as image parts each behind a "frame at X.Xs"
         else:
             raise ResponsesError(f"content parts of type {kind!r} are not supported (text and images are)",
                                  f"{param}[{j}].type", "unsupported_parameter")

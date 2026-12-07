@@ -30,6 +30,8 @@ import jinja2
 import jinja2.ext
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
+from serve import videos
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -176,6 +178,22 @@ def _text_of(content) -> str:
 
 IMAGE_PARTS = ("image_url", "input_image", "image")
 
+# The video part types the readers know: OpenAI chat's video_url (v1 and v2 both take it), Responses'
+# input_video, and the Anthropic-shaped {"type": "video"} block.
+VIDEO_PARTS = ("video_url", "input_video", "video")
+
+#: The native-video conversion state (module state, like the family table): None = v1 exactly (video_url parts are
+#: frame-expanded at the API edge and flow through the image path); "native" = video parts are kept as
+#: {"type": "video", "source": ...} items for the native temporal-pair encode (server.py's prepare() then either
+#: encodes them natively or swaps them for v1's frame parts when the live capability check said frames); "off" =
+#: video parts are refused (the config's no-video).  Set once at startup by server.py.
+VIDEO_MODE: str | None = None
+
+
+def set_video_mode(mode: str | None) -> None:
+    global VIDEO_MODE
+    VIDEO_MODE = mode
+
 # Thinking levels.  The model's template knows low, medium and xhigh (its default; "high" means xhigh), and
 # enable_thinking=false for none.  Clients spell these many ways; everything maps onto those four.
 EFFORT = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
@@ -272,6 +290,10 @@ def _has_image(content) -> bool:
     return isinstance(content, list) and any(isinstance(p, dict) and p.get("type") in IMAGE_PARTS for p in content)
 
 
+def _has_video(content) -> bool:
+    return isinstance(content, list) and any(isinstance(p, dict) and p.get("type") in VIDEO_PARTS for p in content)
+
+
 def _image_source(part: dict) -> str:
     """An image part's source as one string: a data: URL, an http(s) URL or a local file path.
     OpenAI: {"type": "image_url", "image_url": {"url": ...}} (or "image_url": "..."), Responses-style
@@ -288,10 +310,31 @@ def _image_source(part: dict) -> str:
     return url or ""
 
 
+def _video_source(part: dict) -> str:
+    """A video part's source as one string: a data: video URL or a local file path - never an http(s) URL (this
+    server does not download videos, v1's rule).  OpenAI: {"type": "video_url", "video_url": {"url": ...}} (or
+    "video_url": "..."), Responses-style {"type": "input_video", "video_url": ...}; Anthropic-shaped
+    {"type": "video", "source": {"type": "base64", "media_type": ..., "data": ...}} or
+    {"source": {"data": ...} | {"path": ...}}; bare {"type": "video", "video": "..."}."""
+    if part.get("type") == "video":
+        src = part.get("source") or {}
+        if isinstance(src, str):
+            return src
+        if src.get("type") == "base64" or src.get("data") is not None:
+            return f"data:{src.get('media_type', 'video/mp4')};base64,{src.get('data', '')}"
+        return src.get("path") or ""
+    url = part.get("video_url") if part.get("type") in ("video_url", "input_video") else None
+    if isinstance(url, dict):
+        url = url.get("url")
+    return url or part.get("video") or ""
+
+
 def _parts_of(content):
-    """Message content for the template: a string when there is no image (unchanged behaviour), otherwise the
-    template's list form - text items and image items, in order - whose image items carry their source."""
-    if not _has_image(content):
+    """Message content for the template: a string when there is no image or video (unchanged behaviour), otherwise
+    the template's list form - text, image and video items, in order - whose items carry their source.  A video part
+    is kept only when the native conversion is on (frontend.set_video_mode): in the v1 state video_url parts were
+    frame-expanded before this ever saw one, and stay so."""
+    if not _has_image(content) and not (VIDEO_MODE == "native" and _has_video(content)):
         return _text_of(content)
     items = []
     for part in content:
@@ -299,9 +342,55 @@ def _parts_of(content):
             continue
         if part.get("type") in IMAGE_PARTS:
             items.append({"type": "image", "source": _image_source(part)})
+        elif VIDEO_MODE == "native" and part.get("type") in VIDEO_PARTS:
+            items.append({"type": "video", "source": _video_source(part)})
         elif part.get("type") in TEXT_PARTS and "text" in part:
             items.append({"type": "text", "text": part.get("text", "")})
     return items
+
+
+def media_of(messages: list[dict]) -> list[tuple[str, str]]:
+    """The media sources of the rendered conversation in prompt order, images and videos interleaved exactly as the
+    request gave them (the template renders one vision group per item, message by message, and the engine matches
+    the embeddings file's grids to the pad runs in this order)."""
+    return [(item["type"], item["source"]) for m in messages if isinstance(m.get("content"), list)
+            for item in m["content"] if isinstance(item, dict) and item.get("type") in ("image", "video")]
+
+
+def videos_of(messages: list[dict]) -> list[str]:
+    """The video sources of the rendered conversation, in prompt order."""
+    return [src for kind, src in media_of(messages) if kind == "video"]
+
+
+def expand_video_items(messages: list[dict], cancel=None) -> list[dict]:
+    """Native video items swapped for v1's frame parts - exactly what videos.expand_video_parts makes of the same
+    video (the shipped path, byte-identical).  This is the auto/live fallback: the conversion kept the video item
+    because the mode asked for native, and the live capability check said frames.  `messages` itself is unchanged."""
+    if not any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "video"
+                                                          for p in m["content"]) for m in messages):
+        return messages
+    from serve.server_parts.engines import ClientGone
+    out = []
+    for i, m in enumerate(messages):
+        content = m.get("content")
+        if not isinstance(content, list) or not any(isinstance(p, dict) and p.get("type") == "video"
+                                                    for p in content):
+            out.append(m)
+            continue
+        parts = []
+        for j, p in enumerate(content):
+            if isinstance(p, dict) and p.get("type") == "video":
+                if cancel is not None and cancel.is_set():
+                    raise ClientGone()
+                # v1's frame parts, mapped to the items this list carries (image_url -> an image item), so the
+                # frames flow into the image encode exactly as a v1 request's do
+                parts.extend(_parts_of(videos.video_frames_parts(
+                    {"type": "video_url", "video_url": {"url": p.get("source")}},
+                    f"messages[{i}].content[{j}]")))
+            else:
+                parts.append(p)
+        out.append({**m, "content": parts})
+    return out
 
 
 # The blocks a messages request may carry: text, the image parts, thinking, tool_use and tool_result.
@@ -735,8 +824,20 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
             role = "system"
         # an image is read in a user, tool or assistant message; the system prompt takes text only, as _text_of reads
         images = role in ("user", "tool", "assistant")
-        content = _check_parts(m.get("content"), f"messages[{i}].content",
-                               TEXT_PARTS + IMAGE_PARTS if images else TEXT_PARTS)
+        raw = m.get("content")
+        if not images and _has_video(raw):
+            raise ValueError("System message cannot contain videos.")   # the template's own sentence for media in a system prompt
+        if images and VIDEO_MODE == "off":
+            if _has_video(raw):
+                raise ValueError("video input is turned off in this server's config (\"video\": {\"enabled\": false}); "
+                                 "send no video parts")
+        if images and VIDEO_MODE == "native":
+            pass                                       # the video part is kept for the native encode (no frame expansion)
+        elif images:
+            raw = videos.expand_video_parts(raw, f"messages[{i}].content")   # a video part -> its frames, then the image path
+        content = _check_parts(raw, f"messages[{i}].content",
+                               TEXT_PARTS + IMAGE_PARTS + (VIDEO_PARTS if VIDEO_MODE == "native" else ())
+                               if images else TEXT_PARTS)
         out = {"role": role, "content": _parts_of(content) if images else _text_of(content)}
         if role == "tool":
             out["_call_id"] = m.get("tool_call_id")
@@ -926,6 +1027,11 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[d
                 parts.append(block)
             elif kind in IMAGE_PARTS:
                 parts.append(block)
+            elif kind == "video":
+                # Anthropic's API has no video block; a client that sends one gets the clean unsupported error, not
+                # a silent drop (a 400 on the chat and Responses paths, the same sentence style)
+                raise ValueError("content blocks of type 'video' are not supported on /v1/messages "
+                                 "(text and images are)")
             elif kind == "thinking":
                 thinking = block.get("thinking", "")
                 if not isinstance(thinking, str):     # a non-string value crashed "".join(reasoning) below; name the

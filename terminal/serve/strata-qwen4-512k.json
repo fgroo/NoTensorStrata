@@ -27,6 +27,8 @@
     "int8",
     "--pcie-frac",
     "0.30",
+    "--prompt-cache-every",
+    "1024",
     "--prompt-cache-tail",
     "--conversation-cache-mib",
     "4096",
@@ -63,9 +65,21 @@
     "model": "",
     "gpu": false,
     "max_tokens": 300,
-    "threads": 8
+    "threads": "auto",
+    "video": {
+      "fps": 2,
+      "long_edge": 768,
+      "max_frames": 24
+    }
   },
-  "backend": "hip",
+  "video": {
+    "enabled": true,
+    "mode": "auto",
+    "fps": 2.0,
+    "max_pairs": 64,
+    "tokens_per_pair": 256
+  },
+"backend": "hip",
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "reasoning_effort_map": {
@@ -89,8 +103,17 @@
     "presence_penalty": 0.0,
     "repetition_penalty": 1.0
   },
+  "sampling_off": {
+    "temperature": 0.7,
+    "top_p": 0.80,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 1.5,
+    "repetition_penalty": 1.0
+  },
   "fit_max_tokens": true,
   "content_loop_recovery": "stop",
   "answer_room": true,
-  "_comment_max_context": "524288 (512K) preset: native RoPE (no YaRN) + --kv int8 + --kv-resident 32768 (~5.16 GiB host K/V, ~330 MiB VRAM ring + ~768 MiB VRAM metadata), conversation cache 4096 MiB."
+  "_comment_max_context": "524288 (512K) preset: native RoPE (no YaRN) + --kv int8 + --kv-resident 32768 (~5.16 GiB host K/V, ~330 MiB VRAM ring + ~768 MiB VRAM metadata), conversation cache 4096 MiB.",
+  "effort_position": "end"
 }

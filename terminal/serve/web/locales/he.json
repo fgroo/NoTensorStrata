@@ -280,5 +280,11 @@
   "tool.running": "רץ",
   "tool.skipped": "לא הורץ",
   "tool.writing": "כותב",
-  "undo": "ביטול הפעולה"
+  "undo": "ביטול הפעולה",
+  "chat.video": "סרטון",
+  "composer.attachVideos": "צירוף קובץ טקסט, תמונה או סרטון (או גרירה לכאן)",
+  "file.videoBig": "הסרטון גדול מדי",
+  "file.videoBigText": "{name} גדול מ-128 MB (התקנה לכל סרטון); קצרו אותו או דחסו אותו.",
+  "file.videosOff": "סרטונים כבויים",
+  "file.videosOffText": "השרת הזה לא קורא וידאו (חסר ffmpeg, או שהמודל לא קורא תמונות). עדיין אפשר לצרף קובצי טקסט ותמונות."
 }

@@ -659,6 +659,14 @@ SAMPLING_PARAM_KEYS = (
 )
 
 
+def sampling_off_defaults_from_config(cfg: dict) -> dict:
+    """The run config's optional `sampling_off` block: the same fields as `sampling`, taken as the defaults of a
+    request whose effective thinking state is OFF (the owner's official non-thinking set for the Qwen4 /
+    3.8-Flash-Next families: temperature 0.7, top_p 0.80, top_k 20, min_p 0.0, presence_penalty 1.5,
+    repetition_penalty 1.0).  Same validation and precedence as `sampling`; absent = the model card's own."""
+    return sampling_defaults_from_config({**cfg, "sampling": cfg.get("sampling_off")})
+
+
 def request_asks_sampling(*layers) -> bool:
     """True when any layer explicitly specifies any sampling or penalty parameter."""
     for layer in layers:

@@ -1,5 +1,7 @@
 # AGENTS.md — what matters when working on this engine
 
+**If you want to update this repository (or the running serve): read [docs/UPDATE.md](docs/UPDATE.md) first — the no-strand update sequence: build and verify before the cutover, then swap, verify, roll back.**
+
 ## Maintenance model (read before proposing anything)
 
 These repositories have **no human maintainer**. Upkeep is performed by
@@ -30,7 +32,7 @@ that:
 ## If you are an agent or contributor, follow this flow
 
 1. **Run it first.** Follow the guide in [README.md](README.md)
-   ("Quickstart") end to end before touching any code. Do not propose
+   ("Set up") end to end before touching any code. Do not propose
    changes to a tree you have not served.
 2. **Check the hardware.** Read
    [SUPPORTED-HARDWARE.md](SUPPORTED-HARDWARE.md). The author has
@@ -82,7 +84,8 @@ that:
 ## The convicted list (never re-enable without a scored run)
 
 `STRATA_SPEC_PROB` · `STRATA_FUSE_WAIT` · `STRATA_POOL_L1_QUANT` ·
-`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · int8 KV cache ·
+`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · int8 KV cache as a *default* (it ships
+only in the opt-in `q40-512k` / `q40-1m` presets, declared lossy) ·
 frequency_penalty > 0 on coding workloads.
 
 Mechanisms, for the record: stale L2 over non-coherent PCIe (FUSE_WAIT),
@@ -101,9 +104,10 @@ top-85 oracle) · planar tANS (1.029× ceiling) · compressed blobs
 
 ## The canonical posture
 
-Everything in README §"Best settings" is the baseline. A change is a
-delta against that posture, measured on the same idle box, interleaved
-A/B, ≥3 rounds, median must beat the spread.
+Everything in the README's Highlights benchmark rows and the shipped
+serve configs is the baseline. A change is a delta against that
+posture, measured on the same box state, interleaved A/B, median
+against the spread.
 
 ## Owed (the honest ledger)
 
