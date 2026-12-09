@@ -142,6 +142,24 @@ function renderEmptyChat() {
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
   $("chat-empty-sub").textContent = tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
 }
+// The what's-new line of a fresh release (/health's notice; the server stops sending it once a request carried
+// it, so a reload after the next serve start is quiet again). The release tag rides the same fields.
+function showReleaseNotice(text) {
+  if ($("release-notice")) return;
+  const bar = document.createElement("div");
+  bar.id = "release-notice";
+  bar.className = "release-notice";
+  const span = document.createElement("span");
+  span.textContent = text;
+  const x = document.createElement("button");
+  x.className = "release-notice__close";
+  x.setAttribute("aria-label", "Dismiss");
+  x.textContent = "\u00d7";
+  x.onclick = () => bar.remove();
+  bar.append(span, x);
+  ($("chat") || document.body).prepend(bar);
+}
+
 async function loadHealth() {
   try {
     health = await (await fetch("health")).json();
@@ -150,6 +168,7 @@ async function loadHealth() {
     renderEmptyChat();
     syncThinkingUI();
     $("tab-btn-images").hidden = !health.image_generation;
+    if (health.notice) showReleaseNotice(health.notice);
     if (location.hash === "#images" && health.image_generation) showTab("images");
     StrataExperts.init({headers, timeStr});
     StrataExperts.probe().then((on) => { $("tab-btn-experts").hidden = !on; if (on && bootHash === "#experts" && tab === "chat") showTab("experts"); fitHeader(); });

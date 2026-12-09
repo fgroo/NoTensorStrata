@@ -421,11 +421,15 @@ __global__ void kv_gather_kernel(const uint16_t* __restrict__ k_pool, const uint
     const int rem = (int) (i % (kv_heads * (long long) per));
     const int h = rem / per, q = rem - h * per;
     const int cell = ids[id];
+    // a cell the stream could not make resident this call has page -1 (kv_stream.cu, the overflow path): its row reads as zeros,
+    // which the attention weights at zero - the fused readers mask it; here a zero scale gives the same (08.12., the review)
     const long long page = (long long) table[cell / page_size];
-    const long long src = ((page * kv_heads + h) * page_size + (cell % page_size)) * (long long) per + q;
+    const bool missing = page < 0;
+    const long long src = (((missing ? 0 : page) * kv_heads + h) * page_size + (cell % page_size)) * (long long) per + q;
     const long long dst = (id * kv_heads + h) * (long long) per + q;
-    reinterpret_cast<uint2*>(k_scratch)[dst] = reinterpret_cast<const uint2*>(k_pool)[src];
-    reinterpret_cast<uint2*>(v_scratch)[dst] = reinterpret_cast<const uint2*>(v_pool)[src];
+    const uint2 zero = make_uint2(0u, 0u);
+    reinterpret_cast<uint2*>(k_scratch)[dst] = missing ? zero : reinterpret_cast<const uint2*>(k_pool)[src];
+    reinterpret_cast<uint2*>(v_scratch)[dst] = missing ? zero : reinterpret_cast<const uint2*>(v_pool)[src];
 }
 
 // ================= 6. qsa_attend =================

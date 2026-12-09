@@ -1026,7 +1026,7 @@ ENGINE_SERVES_DFLASH2 = True
 #: nine languages (the line is "Drafting: MTP (<reason>)", app/host/src/locales/df2-<lang>.json and en.json).
 DIDNT_FIT = "DFlash2 didn't fit"
 NOT_HERE = "DFlash2 isn't available in this mode"
-NOT_SUPPORTED = "DFlash2 is for Qwen3.8-Flash-Next only"
+NOT_SUPPORTED = "DFlash2 is not set up for this model (its own drafter pack, named in the run config, is what runs it)"
 NOT_DOWNLOADED = "the DFlash2 drafter isn't downloaded yet"
 NOT_THIS_CARD = "DFlash2 isn't available on this graphics card"
 NO_MTP = "the MTP drafter isn't downloaded yet"
@@ -1043,12 +1043,21 @@ REASONS = (DIDNT_FIT, NOT_HERE, NOT_SUPPORTED, NOT_DOWNLOADED, NOT_THIS_CARD, NO
 SLOT_DRAFTS_LINE = "Drafting: DFlash2, one guess window per request slot (spare rows only)"
 
 
-def line(drafter: str, reason: str = "") -> str:
-    """``Drafting: DFlash2``, ``Drafting: MTP (DFlash2 isn't available in this mode)``, ``Drafting: off (no drafter is downloaded yet)``, ``Drafting: none in parallel slots (...)``."""
+#: the drafters a family has, by the one that runs: the line names what ELSE is available (the owner, 09.12.: "make
+#: parenthesis and only show there what other drafters are available. so 'Drafter MTP (other available drafters: DFlash2)'")
+OTHER_DRAFTERS = {"mtp": ("DFlash2",), "dflash2": ("MTP",), "off": ()}
+
+
+def line(drafter: str, reason: str = "", others: tuple[str, ...] | None = None) -> str:
+    """``Drafter DFlash2 (other available drafters: MTP)``, ``Drafter MTP (other available drafters: DFlash2)``, ``Drafter off (other
+    available drafters: MTP, DFlash2)``: which drafter runs and what else the family has.  The reason a drafter was not taken
+    (``reason``) is not in the line - it is ``drafting_reason`` in /metrics (engine_info).  ``Drafting: none in parallel slots``
+    (NONE_IN_SLOTS) says it as it is."""
     if reason == NONE_IN_SLOTS:
         return f"Drafting: {NONE_IN_SLOTS}"
     word = {"mtp": "MTP", "dflash2": "DFlash2", "off": "off"}.get(drafter, drafter)
-    return f"Drafting: {word} ({reason})" if reason else f"Drafting: {word}"
+    rest = [o for o in (others if others is not None else OTHER_DRAFTERS.get(drafter, ())) if o.lower() != word.lower()]
+    return f"Drafter {word} (other available drafters: {', '.join(rest)})" if rest else f"Drafter {word}"
 
 
 def merged_args(cfg: dict[str, Any]) -> list[str]:
@@ -2045,9 +2054,9 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
 _ON = re.compile(r"DFlash2 drafter on\b|sfnx: DFlash2 on card 0\b")      # (the second line is the all-cards split engine's)
 
 
-def fallback_note(log_text: str) -> str:
-    """From one engine start's log: ``Drafting: MTP (DFlash2 didn't fit)`` when the engine fell back from DFlash2, else ``""``. The engine
-    names the reason in its own words; two are told apart: no room in graphics memory, and a mode this build does not support."""
+def _fallback_reason(log_text: str) -> str:
+    """From one engine start's log: the bare reason it fell back from DFlash2, else ``""``. The engine names the reason in its own
+    words; two are told apart: no room in graphics memory, and a mode this build does not support."""
     text = str(log_text or "")
     if _ON.search(text):
         return ""
@@ -2055,10 +2064,19 @@ def fallback_note(log_text: str) -> str:
         return ""
     low = text.lower()
     if "it is for one card and the cli run" in low or "needs a native pack" in low or "it needs --mtp" in low:
-        reason = NOT_HERE
-    else:
-        reason = DIDNT_FIT
-    return mtp_line(reason)
+        return NOT_HERE
+    return DIDNT_FIT
+
+
+def fallback_note(log_text: str) -> str:
+    """From one engine start's log: the drafter line when the engine fell back from DFlash2, else ``""``."""
+    reason = _fallback_reason(log_text)
+    return mtp_line(reason) if reason else ""
+
+
+def fallback_reason(log_text: str) -> str:
+    """The reason the engine fell back from DFlash2, bare (``drafting_reason`` in /metrics); ``""`` when it did not."""
+    return _fallback_reason(log_text)
 
 
 #: A load that is not the person's own asks the signed feed for the tuned drafter at most this often when the answer was "nothing" (strata_control/drafting_fetch.py keeps the mark).
@@ -2089,9 +2107,7 @@ def summary_line(decision: Decision, engine_note: str = "") -> str:
     """The line the Terminal and the app show: what drafts."""
     if engine_note:
         return engine_note
-    if decision.note:
-        return line(decision.drafter, decision.note)
-    return f"Drafting: {LABELS.get(decision.drafter, decision.drafter) if decision.drafter != 'mtp' else 'MTP'}"
+    return line(decision.drafter, decision.note)
 
 
 # --------------------------------------------------------------------------------------------------- what a start did
@@ -2117,11 +2133,11 @@ def engine_info(args: list[Any], log_text: str = "", note: str = "") -> dict[str
     items = [str(a) for a in args]
     asked_dflash2 = any(items[i] == "--draft" and i + 1 < len(items) and items[i + 1] == "dflash2" for i in range(len(items)))
     asked_dspark = any(items[i] == "--draft" and i + 1 < len(items) and items[i + 1] == "dspark" for i in range(len(items)))
-    fell_back = fallback_note(log_text) if asked_dflash2 else ""
+    reason = (fallback_reason(log_text) if asked_dflash2 else "") or note
     drafter = "mtp" if "--mtp" in items else "off"
-    if asked_dflash2 and not fell_back:
-        drafter = "dflash2"
+    if asked_dflash2:
+        drafter = "dflash2" if not reason else "mtp"      # a DFlash2 that fell back drafts with the MTP (the engine's own words, every time)
     elif asked_dspark and "Skipping DSpark drafter" not in str(log_text or ""):
         drafter = "dspark"
-    text = fell_back or (line(drafter, note) if note else "")
-    return {"drafting": drafter, "drafting_note": text}
+    text = line(drafter, reason) if reason else ""
+    return {"drafting": drafter, "drafting_note": text, "drafting_reason": reason}

@@ -58,6 +58,7 @@
 #include "strata/kernels/cvec.hpp"
 #include "strata/kernels/loop_adapter.hpp"
 #include "strata/kernels/gr.hpp"
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/native_mmvq.hpp"
@@ -380,7 +381,7 @@ bool qsa_slots_on() { static const bool v = env_on("STRATA_QSA_SLOTS"); return v
 // STRATA_BATCH_QSA_STREAM_OPT=1 (opt-in, default OFF): in a batch window (both kv_mode==1 streamed KV and
 // kv_mode==0 resident KV), group contiguous rows of the same slot so scores read idx_pooled once per slot, run top-k
 // once across all rows, resolve distinct streamed slots in parallel in a single epoch per slot (falling back to the
-// per-slot/per-row loop if any slot's ntok*max_pages_per_q exceeds its n_slots), and run batched multi-slot attention.
+// per-slot/per-row loop if any slot's rows do not fit its n_slots together), and run batched multi-slot attention.
 bool batch_qsa_stream_opt_on() { static const bool v = env_on("STRATA_BATCH_QSA_STREAM_OPT"); return v; }
 // STRATA_BATCH_SIDE_MIXER=1 (opt-in, default OFF): enable STRATA_SIDE_MIXER=1/2 branches in batch windows
 // (GDN gates + wg on side_/side2_; QSA indexer + scores + top-k on side_, q_chain on side2_).
@@ -2155,7 +2156,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     const char* e = std::getenv("STRATA_DF_QB_Q4");
                     return e == nullptr || std::atoi(e) != 0;
                 }();
-                const bool qb = dec_batch && n > 1 && native_qsa_enabled() && native_rope_enabled() && (!st.kv_q4 || qb_q4);
+                const bool qb = dec_batch && n > 1 && native_qsa_enabled() && native_rope_enabled() && (!(st.kv_q4 || st.kv_nvfp4) || qb_q4);
                 if (!q8_attn) quant_in(xm, (int) N);
                 // STRATA_DF_BRANCH: the query side (q and its norm/RoPE/rotation on side 0, the indexer query on side 1)
                 // beside the K/V side; the indexer query joins before the block scores, the query before attention
@@ -2242,7 +2243,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 strata::kernels::QsaScoreGroups sg{};
                 strata::kernels::KvResolveGroups rg{};
                 if (stream_opt_ok) {
-                    const int64_t max_pages_per_q = (cap_ + s.page_size - 1) / s.page_size + 1;
                     for (int t = tb; t < te && stream_opt_ok;) {
                         const int first = t;
                         while (t < te && brow_[t] == brow_[first]) ++t;
@@ -2262,11 +2262,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         sg.ntok[sg.ng] = ntok;
                         ++sg.ng;
                         if (sx.kv_mode == 1) {
-                            // Never split one slot across two concurrent resolve groups; if ntok*max_pages_per_q
-                            // exceeds this slot's resident capacity (or n_slots < 1024), fall back to the default loop.
-                            const int64_t min_slots = std::max<int64_t>((int64_t) ntok * max_pages_per_q, 1024);
-                            if (rg.ng >= strata::kernels::kKvResolveMaxGroups ||
-                                sx.n_slots < min_slots || !sx.map.page_table || !sx.map.ctl) {
+                            // Never split one slot across two concurrent resolve groups; if the slot cannot hold
+                            // ntok rows together (qsa_kv_resolve_rows; or n_slots < the resolve block's 1,024), fall
+                            // back to the default loop, which attends them a group at a time.
+                            if (rg.ng >= strata::kernels::kKvResolveMaxGroups || sx.n_slots < 1024 ||
+                                ntok > qsa_kv_resolve_rows(sx, *g_, cap_) || !sx.map.page_table || !sx.map.ctl) {
                                 stream_opt_ok = false;
                                 break;
                             }
@@ -2296,6 +2296,33 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 // (qsa_kv_resolve has work per slot then).
                 bool rows_ok = batch_rec_ && !stream_opt_ok && g_batch_attn_rows && te - tb <= strata::kernels::kAttnRowsMax;
                 for (int t = tb; rows_ok && t < te; ++t) rows_ok = slot_ss(t).qsa_states[qi].kv_mode != 1;
+                // A streamed state whose slots cannot hold the selections of `rows` rows together (qsa_kv_resolve_fits):
+                // as many rows as fit (qsa_kv_resolve_rows) are made resident and attended in one batch before the next
+                // group's resolve can take their slots
+                // STRATA_QSA_SPLIT_ATTN=1: the split tensor-core attention where it applies (int8 KV, sm_80+)
+                static const bool split_attn = [] { const char* v = std::getenv("STRATA_QSA_SPLIT_ATTN"); return v != nullptr && std::atoi(v) != 0; }();
+                auto kv_rows_in_groups = [&](const QsaState& sx, int first, int rows) {
+                    const int64_t per = std::min<int64_t>(qsa_kv_resolve_rows(sx, *g_, cap_), rows);
+                    static bool said = false;
+                    if (!said) {
+                        said = true;
+                        std::fprintf(stderr, "strata verify: a streamed layer keeps %lld KV slots, fewer than the selections of "
+                                        "its verify rows together: they are made resident and attended %lld rows at a time "
+                                        "(up to %lld cells a row)\n", (long long) sx.n_slots, (long long) per, (long long) cap_);
+                    }
+                    const QsaAttnPools px = qsa_attn_pools(sx);
+                    for (int t = first; t < first + rows; t += (int) per) {
+                        const int m = (int) std::min<int64_t>(per, first + rows - t);
+                        qsa_kv_resolve(sx, *g_, sel_ + (size_t) t * cap_, step_ + t * kStepCount, m, cap_, cs);
+                        if (!(split_attn && qsa_decode_attn_split(qcur_ + t * NH * HD, px, sel_ + (size_t) t * cap_,
+                                                                  step_ + t * kStepCount, cap_, s,
+                                                                  attn_scratch_ + (size_t) t * attn_scratch_floats_,
+                                                                  (uint64_t) m * (uint64_t) attn_scratch_floats_, attn_ + t * NH * HD, m, cs)))
+                            qsa_decode_attn_batch(qcur_ + t * NH * HD, px, sel_ + (size_t) t * cap_, step_ + t * kStepCount,
+                                                  cap_, s, attn_scratch_ + (size_t) t * attn_scratch_floats_,
+                                                  attn_ + t * NH * HD, m, cs);
+                    }
+                };
                 auto idx_select = [&](cudaStream_t ns) {
                     if (batch_rec_) {
                         const int n_rows = te - tb;
@@ -2471,7 +2498,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                            kc_b, kc_b, (int) (NKV * HD), n, s, cs, mirror ? &hk : nullptr);
                         kv_append_q4_steps(st.v_q4, st.v_q4, st.page_table, step_b, kStepCount, n, vc_b, vc_b, s, cs,
                                            mirror ? &hv : nullptr);
-                    } else if (st.kv_q4)
+                    } else if (st.kv_nvfp4)
+                        kv_append_nvfp4_steps(st.k_nvfp4, st.v_nvfp4, st.page_table, step_b, kStepCount, n, kc_b, vc_b, s, cs,
+                                              &st.host);
+                    else if (st.kv_q4)
                         kv_append_q4_steps(st.k_q4, st.v_q4, st.page_table, step_b, kStepCount, n, kc_b, vc_b, s, cs,
                                            &st.host);
                     else if (st.kv_int8)
@@ -2486,7 +2516,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     const int first = t;
                     const QsaState& st = slot_ss(first).qsa_states[qi];   // the row's own K/V (ss's outside a batch)
                     // a slot's rows in one launch per pool (slot_runs), where the pool's kind has the launch
-                    t = run_end(first, te, slot_runs && !g_no_batch_kv && (st.kv_hybrid || st.kv_q4 || st.kv_int8));
+                    t = run_end(first, te, slot_runs && !g_no_batch_kv && (st.kv_hybrid || st.kv_q4 || st.kv_nvfp4 || st.kv_int8));
                     const int m = t - first;
                     const int32_t* step_t = step_ + first * kStepCount;
                     const float* kc = kcur_ + first * NKV * HD;
@@ -2505,6 +2535,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             kv_append_q4_step(st.v_q4, st.v_q4, st.page_table, step_t, vc, vc, s, cs,
                                               mirror ? &hv : nullptr);
                         }
+                    } else if (st.kv_nvfp4) {
+                        if (m > 1) kv_append_nvfp4_steps(st.k_nvfp4, st.v_nvfp4, st.page_table, step_t, kStepCount, m, kc, vc, s, cs, &st.host);
+                        else kv_append_nvfp4_step(st.k_nvfp4, st.v_nvfp4, st.page_table, step_t, kc, vc, s, cs, &st.host);
                     } else if (st.kv_q4) {
                         if (m > 1) kv_append_q4_steps(st.k_q4, st.v_q4, st.page_table, step_t, kStepCount, m, kc, vc, s, cs, &st.host);
                         else kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, step_t, kc, vc, s, cs, &st.host);
@@ -2662,12 +2695,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             qsa_block_topk(scores_ + (size_t) first * max_blocks_, step_ + first * kStepCount, m, max_blocks_,
                                            cap_, s, sel_ + (size_t) first * cap_, cs);
                         }
-                        qsa_kv_resolve(sx, *g_, sel_ + (size_t) first * cap_, step_ + first * kStepCount, m, cap_, cs);
                         const QsaAttnPools px = qsa_attn_pools(sx);
-                        qsa_decode_attn_batch(qcur_ + first * NH * HD, px, sel_ + (size_t) first * cap_,
-                                              step_ + first * kStepCount, cap_, s,
-                                              attn_scratch_ + (size_t) first * attn_scratch_floats_,
-                                              attn_ + first * NH * HD, m, cs);
+                        if (qsa_kv_resolve_fits(sx, *g_, m, cap_)) {
+                            qsa_kv_resolve(sx, *g_, sel_ + (size_t) first * cap_, step_ + first * kStepCount, m, cap_, cs);
+                            qsa_decode_attn_batch(qcur_ + first * NH * HD, px, sel_ + (size_t) first * cap_,
+                                                  step_ + first * kStepCount, cap_, s,
+                                                  attn_scratch_ + (size_t) first * attn_scratch_floats_,
+                                                  attn_ + first * NH * HD, m, cs);
+                        } else
+                            kv_rows_in_groups(sx, first, m);
                     }
                 } else {
                 if (!sidem) idx_select(cs);
@@ -2680,13 +2716,17 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     return false;
                 }
                 stamp(l, 11, grp);
-                // KV streaming: the n selections' blocks resident (device-side, inside the graph)
-                qsa_kv_resolve(st, *g_, sel_ + (size_t) tb * cap_, step_ + tb * kStepCount, n, cap_, cs);
+                // KV streaming: the n selections' blocks resident (device-side, inside the graph). Rows that do not
+                // fit the slots together are resolved and attended a group at a time below
+                const bool kv_rows_together = qsa_kv_resolve_fits(st, *g_, n, cap_);
+                if (kv_rows_together)
+                    qsa_kv_resolve(st, *g_, sel_ + (size_t) tb * cap_, step_ + tb * kStepCount, n, cap_, cs);
                 stamp(l, 12, grp);
                 if (qbr) join(0);   // the query, for attention
+                if (!kv_rows_together) {
+                    kv_rows_in_groups(st, tb, n);
+                } else {
                 const QsaAttnPools pools = qsa_attn_pools(st);
-                // STRATA_QSA_SPLIT_ATTN=1: the split tensor-core attention where it applies (int8 KV, sm_80+)
-                static const bool split_attn = [] { const char* v = std::getenv("STRATA_QSA_SPLIT_ATTN"); return v != nullptr && std::atoi(v) != 0; }();
                 if (!(split_attn && qsa_decode_attn_split(qcur_ + tb * NH * HD, pools, sel_ + (size_t) tb * cap_,
                                                           step_ + tb * kStepCount, cap_, s,
                                                           attn_scratch_ + (size_t) tb * attn_scratch_floats_,
@@ -2695,6 +2735,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 strata::dispatch::notef("qsa layer: decode attention batch kernels (split tensor-core attention off or declined) kv_rot=%ld", (long) st.kv_rot);
                 qsa_decode_attn_batch(qcur_ + tb * NH * HD, pools, sel_ + (size_t) tb * cap_, step_ + tb * kStepCount, cap_,
                                       s, attn_scratch_ + (size_t) tb * attn_scratch_floats_, attn_ + tb * NH * HD, n, cs);
+                }
                 }
                 }
                 stamp(l, 13, grp);

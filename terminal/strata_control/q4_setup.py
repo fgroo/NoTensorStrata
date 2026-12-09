@@ -30,6 +30,7 @@ import sys
 from typing import Any, Callable
 
 from . import doctor, drafting, model_state
+from . import vision_reader
 from .manifests import q40 as q40_manifest
 
 MiB = 1024 * 1024
@@ -53,7 +54,15 @@ Q4_KV_BYTES_PER_TOKEN = {
     "fp16": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * Q4_HEAD_DIM * 2,   # 20,480 B/tok (2.67 GiB @ 140K)
     "int8": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * Q4_HEAD_DIM * 1,   # 10,240 B/tok (roughly 1:1)
     "fp8": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * Q4_HEAD_DIM * 1,    # 10,240 B/tok (RDNA4 hardware FP8)
+    # the two other cells the engine takes (generate.cpp --kv): 576 and 816 bytes per 1,024 values against int8's 1,056 -
+    # priced against the table's "roughly 1:1" int8 (the owner, 08.12.: int8 is the baseline on RDNA2, q4_0 the fork's
+    # rotated 4-bit, k8v4 int8 K with rotated q4_0 V)
+    "q4_0": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * Q4_HEAD_DIM * 9 // 16,   # 5,760 B/tok
+    "k8v4": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * Q4_HEAD_DIM * 51 // 64,  # 8,160 B/tok
+    # the model's own 4-bit cache (kv_nvfp4.hpp): 128 B of E2M1 + 16 B of UE4M3FN scales a (cell, head) - q4_0's row size
+    "nvfp4": Q4_N_QSA_LAYERS * 2 * Q4_KV_HEADS * (Q4_HEAD_DIM // 2 + Q4_HEAD_DIM // 16),   # 5,760 B/tok
 }
+KV_FORMATS = ("fp16", "int8", "q4_0", "k8v4", "nvfp4")                       # what a person may choose (fp8 is RDNA4's own rule)
 
 # Measured non-expert VRAM base on RX 6800 16 GiB (with trunk + dense + prompt borrow + buffers, excl. drafter weights & KV)
 # Derived from standing/kv-followup measurements:
@@ -125,7 +134,7 @@ class ScenarioEstimate:
     label: str
     drafter: str                        # "dflash2" | "mtp"
     drafter_name: str
-    kv_format: str                      # "fp16" | "fp8"
+    kv_format: str                      # "nvfp4" | "fp16" | "int8" | "q4_0" | "k8v4" | "fp8"
     kv_resident: int                    # 0 = full context in VRAM; N > 0 = N cells resident in VRAM, rest in host RAM
     kv_vram_mib: float
     kv_host_ram_gib: float
@@ -608,8 +617,11 @@ def plan_q4_setup(
     context: int = DEFAULT_CONTEXT,
     reserve_mib: int = DEFAULT_VRAM_RESERVE_MIB,
     rocblas_table_dir: Path | None = None,
+    kv_format: str | None = None,
 ) -> SetupPlan:
-    """Build hardware- and quant-tailored recommendation plan for Qwen4-35B-A3B."""
+    """Build hardware- and quant-tailored recommendation plan for Qwen4-35B-A3B.
+
+    `kv_format`: what the person asked for (KV_FORMATS); None is the card's rule (fp8 on RDNA4, fp16 elsewhere)."""
     if not quants:
         raise ValueError("No Qwen4 pack-* directories found under models root.")
     quant = next((q for q in quants if q.tag == selected_quant_tag), None) or quants[0]
@@ -622,7 +634,9 @@ def plan_q4_setup(
             "Rebuild pack with `--native` / iq_pack.py or choose a native quant."
         )
 
-    kv_format = "fp8" if (gpu.supports_fp8_kv and gpu.family == "rdna4") else "fp16"
+    # the card's rule: hardware FP8 on RDNA4; elsewhere what the shipped q40 config serves since 08.12. - nvfp4 (the owner:
+    # "i will do nvfp4 as kv cache"), fp16 only when asked for
+    kv_format = kv_format if kv_format in KV_FORMATS else ("fp8" if (gpu.supports_fp8_kv and gpu.family == "rdna4") else "nvfp4")
 
     df2_best = next((d for d in drafters if d.kind == "dflash2" and d.vocab_path is not None), None)
     mtp_best = next((d for d in drafters if d.kind == "mtp"), None)
@@ -874,6 +888,21 @@ def synthesize_manifest_quants(
     return quants, drafters
 
 
+QUANT_LAB = {"unsloth": "Unsloth", "ista-daslab": "ISTA-DASLab"}
+
+
+def quant_name(q: q40_manifest.QuantSpec) -> str:
+    """The quantization's own name out of the display name: IQ3_XXS for "Unsloth UD-IQ3_XXS" and for "ISTA-DASLab GSQ-RCO IQ3_XXS"."""
+    name = q.display_name.split()[-1]
+    return name[3:] if name.upper().startswith("UD-") else name
+
+
+def quant_option(q: q40_manifest.QuantSpec) -> str:
+    """One line of the wizard's quant choice list."""
+    return (f"{quant_name(q)} by {QUANT_LAB.get(q.vendor, q.vendor)} - {q.approx_download_gb:.1f} GB download, "
+            f"{q.experts_gib:.1f} GB of experts; {q.plain_state}")
+
+
 def format_quant_picker_table(
     gpu: GpuProfile,
     context: int,
@@ -881,25 +910,35 @@ def format_quant_picker_table(
     kv_format: str = "fp16",
     kv_resident: int = DEFAULT_KV_RESIDENT,
 ) -> list[str]:
-    """Render Plan §5b quant picker table from `manifests.q40` with STATUS and HOW OPTIMISED columns."""
+    """The wizard's quant table in plain words (the owner, 08.12., on the first feedback: the Unsloth / GSQ-RCO distinction
+    "is way to complicated and confusing"): what each one costs on disk, how much of it lives in VRAM on this card, and its
+    state here.  The kernel coverage and the gate a quant was scored in stay in the manifest (QWEN4_QUANTS)."""
     bpt = Q4_KV_BYTES_PER_TOKEN.get(kv_format, Q4_KV_BYTES_PER_TOKEN["fp16"])
     eff_kvr = 0 if (kv_resident <= 0 or kv_resident >= context) else max(4096, kv_resident)
     kv_mib = ((eff_kvr or context) * bpt) / MiB
-    budget_mib = gpu.vram_total_mib - max(DEFAULT_VRAM_RESERVE_MIB, reserve_mib) - Q4_TRUNK_BASE_MIB - 511.0 - kv_mib
+    # secure elastic (08.12.): the setup writes the picture reader as the elastic GPU tower, and the server hands its
+    # room to the engine as --vision-elastic-mib (vision_reader.HIP_ELASTIC_MIB): the reader's room is carved out of
+    # the expert cache's budget at load, so the "In VRAM" share here prices it.  Shown before the wizard's vision
+    # question, so it prices the default (the elastic GPU reader); a no-vision start runs without the pad.
+    budget_mib = (gpu.vram_total_mib - max(DEFAULT_VRAM_RESERVE_MIB, reserve_mib) - vision_reader.HIP_ELASTIC_MIB
+                  - Q4_TRUNK_BASE_MIB - 511.0 - kv_mib)
 
     lines = [
-        f"  {'#':>2} {'Tag':<11} {'Exp GiB':>7} {'Res%':>6} {'Status':<12} {'How Optimised'}",
+        "  Two labs publish this model at similar sizes: Unsloth (files named UD-...) and ISTA-DASLab (GSQ-RCO). Either works, and the",
+        "  drafter, the n-gram table and the vision file are the same for all of them.  Smaller experts (IQ2) read faster and lose",
+        "  more quality; IQ4 keeps the most.  \"In VRAM\" is the share of the experts that lives on the card with KV streaming; the",
+        "  rest streams from RAM.",
+        "",
+        f"  {'#':>2}  {'Quant':<9} {'By':<12} {'Download':>10} {'Experts':>9} {'In VRAM':>9}  State here",
     ]
     for idx, q in enumerate(q40_manifest.QWEN4_QUANTS.values(), 1):
         slot_mib = (q.experts_gib * 1024.0) / Q4_EXPERT_SLOTS_TOTAL
         slots = min(Q4_EXPERT_SLOTS_TOTAL, int(max(0.0, budget_mib) / max(slot_mib, 0.1)))
         res_pct = 100.0 * slots / Q4_EXPERT_SLOTS_TOTAL
-        res_note = "all-resident 16G" if q.all_resident_16g else "streamed (KV+experts)"
-        optimised = f"{q.kernel_coverage} | {res_note} | gate: {q.measured_gate}"
         lines.append(
-            f"  {idx:>2} {q.tag:<11} {q.experts_gib:>7.2f} {res_pct:>5.1f}% {q.status:<12} {optimised}"
+            f"  {idx:>2}  {quant_name(q):<9} {QUANT_LAB.get(q.vendor, q.vendor):<12} {q.approx_download_gb:>7.1f} GB "
+            f"{q.experts_gib:>5.1f} GB {res_pct:>7.1f}%   {q.plain_state}"
         )
-        lines.append(f"     -> {q.status_reason}")
     return lines
 
 
@@ -912,6 +951,7 @@ def save_prefs(
     kv_resident_override: int | None = None,
     reserve_mib_override: int | None = None,
     context_override: int | None = None,
+    engram: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Persist user-chosen defaults to JSON without touching repo configs."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -930,6 +970,8 @@ def save_prefs(
         "reserve_mib": res_mib,
         "kv_format": plan.kv_format,
         "kv_resident": kvr,
+        # the n-gram table the person chose and where it was found: the launch reads this path (the link)
+        "engram": engram,
         "drafter": "dflash2" if (use_dflash2 and plan.recommend_drafter == "dflash2") else "mtp",
         "draft_model": str(plan.recommend_drafter_path) if (use_dflash2 and plan.recommend_drafter == "dflash2" and plan.recommend_drafter_path) else None,
         "draft_vocab": str(plan.recommend_vocab_path) if plan.recommend_vocab_path else None,
@@ -1006,7 +1048,19 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
             return 2
 
     hip_dir = Path(__file__).resolve().parents[1] / "tools" / "hip"
-    plan = plan_q4_setup(cpu, gpu, mem, quants, drafters, selected_quant_tag=args.quant,
+    # The saved setup state is the default quant (08.12. trap: a plain `setup q40` on an existing install planned
+    # the manifest's first tag and would have flipped the served quant gsq3xxs -> iq3_xxs).  --quant wins; an
+    # explicit --save doubles as the state file to read (the tests' redirection).
+    state_path = args.save if args.save else default_prefs_path()
+    saved_quant = None
+    try:
+        saved_quant = json.loads(state_path.read_text(encoding="utf-8-sig")).get("quant_tag") or None
+    except (OSError, ValueError):
+        pass
+    default_quant = args.quant or saved_quant or "iq3_xxs"
+    if saved_quant and not args.quant:
+        print(f"  Installed quant from the saved setup state: {saved_quant}", file=sys.stderr)
+    plan = plan_q4_setup(cpu, gpu, mem, quants, drafters, selected_quant_tag=default_quant,
                          context=args.ctx, reserve_mib=args.reserve_mib, rocblas_table_dir=hip_dir)
 
     if args.json:
@@ -1048,8 +1102,9 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
             for idx, q in enumerate(quants, 1):
                 rec_lbl = " (recommended)" if idx == 1 else ""
                 print(f"  {idx}. {q.tag:<10} ({q.experts_mib:.0f} MiB experts, {q.total_disk_gib:.2f} GiB disk){rec_lbl}")
+            default_lbl = default_quant if any(q.tag == default_quant for q in quants) else quants[0].tag
             try:
-                q_ans = input_fn(f"Select default quant tag or number [{quants[0].tag}]: ").strip()
+                q_ans = input_fn(f"Select default quant tag or number [{default_lbl}]: ").strip()
             except EOFError:
                 q_ans = ""
             if q_ans:
@@ -1058,7 +1113,9 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
                 elif any(q.tag == q_ans for q in quants):
                     chosen_quant_tag = q_ans
                 else:
-                    print(f"  Unknown quant '{q_ans}', keeping {quants[0].tag}.")
+                    print(f"  Unknown quant '{q_ans}', keeping {default_lbl}.")
+            elif default_quant in {q.tag for q in quants}:
+                chosen_quant_tag = default_quant          # enter = the saved state's quant
             if chosen_quant_tag and chosen_quant_tag != plan.quant.tag:
                 plan = plan_q4_setup(cpu, gpu, mem, quants, drafters, selected_quant_tag=chosen_quant_tag,
                                      context=plan.context, reserve_mib=plan.reserve_mib, rocblas_table_dir=hip_dir)

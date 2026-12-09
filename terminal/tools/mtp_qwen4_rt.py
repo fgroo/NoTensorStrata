@@ -1,8 +1,14 @@
-"""tools/mtp_qwen4_rt.py - the published Qwen4-35B-A3B MTP sidecar as a Strata drafter runtime.
+"""tools/mtp_qwen4_rt.py - a Qwen4-35B-A3B MTP block as a Strata drafter runtime.
 
-The sidecar (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`, 2.0 GB) is a 41-block qwen4exp file: `blk.40.*` (a full attention
-block with hyper-connections and a Q8_0 shared expert), `blk.40.nextn.*` (eh_proj / enorm / hnorm and the hc head),
-`token_embd` and `output`.  The engine's drafter runtime (`core/mtp.cpp`) is Flash-Next's `fc_*` layout.  The two
+Two files hold that block, and both are 41-block qwen4exp files: `blk.40.*` (a full attention block with
+hyper-connections and a shared expert), `blk.40.nextn.*` (eh_proj / enorm / hnorm and the hc head), `token_embd` and
+`output`:
+  * the published sidecar (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`, 2.0 GB): every dense tensor and the experts Q8_0 - the
+    more precise drafter, the setup's first choice;
+  * the block inside the model's own shard 1 (Unsloth's UD-* and ISTA-DASLab's GSQ-RCO alike; tools/qwen4_split_gguf.py
+    --mtp-out writes it out, 1.2 GB): it carries the quant's own types (Q4_K, IQ4_NL, Q6_K ...), a little less precise
+    - what the setup builds from when the sidecar is not at hand.
+The engine's drafter runtime (`core/mtp.cpp`) is Flash-Next's `fc_*` layout, and it takes q8_0 / f32 / bf16.  The two
 are the same computation written differently:
 
   fc_embedding  = eh_proj[:, :N]      (the token-embedding half)      applied to enorm(e)
@@ -14,16 +20,25 @@ are the same computation written differently:
   mlp.shared_expert.*                 <- ffn_*_shexp
 
 Dense tensors are Q8_0 (or F32/1-D norms, BF16 for the hyper-connection projections), matching what
-tools/mtp_rt.py writes.  The routed experts are the sidecar's Q8_0 gate/up/down, sliced per expert into the native
-`[gate rows | up rows | down rows]` blob - the engine's native expert kernels take Q8_0 unchanged.
+tools/mtp_rt.py writes.  A Q8_0 tensor's bytes go in as they are; a tensor of any other type is dequantized and
+written as Q8_0, once, here - never labelled what it is not, and a type that cannot be dequantized ends the build
+naming the tensor.  The routed experts go the same way: sliced per expert into the native `[gate rows | up rows |
+down rows]` blob.
 
-    python tools/mtp_qwen4_rt.py --gguf mtp-Qwen4-35B-A3B-Q8_0.gguf --out mtp/rt
+The runtime is built in `<out>.tmp` beside its target and moved in when it is whole: an error leaves no half-written
+runtime behind and never costs the one that was there.  `source.txt` names the file it was built from and what was
+converted.
+
+    python tools/mtp_qwen4_rt.py --gguf MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf --out mtp/rt
+    python tools/mtp_qwen4_rt.py --gguf strata/mtp-from-shard.gguf --out mtp/rt
 
 Then run the engine with `--mtp mtp/rt --spec 4`.
 """
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -78,13 +93,50 @@ def main() -> int:
                     help="GemmaRMSNorm weights are stored as w-1: add 1 before writing (the Flash-Next checkpoint's convention)")
     a = ap.parse_args()
     out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+    stage = out.with_name(out.name + ".tmp")
+    shutil.rmtree(stage, ignore_errors=True)
+    stage.mkdir(parents=True)
+    opened: list[Out] = []                               # the writer build() opened, for the cleanup below
+    try:
+        summary, source_line = build(a, stage, opened)
+    except BaseException:
+        if opened and not opened[0].f.closed:
+            opened[0].f.close()                          # a file still open cannot go on Windows
+        shutil.rmtree(stage, ignore_errors=True)       # no half-written runtime, and the one in `out` is untouched
+        raise
+    # what the setup keeps beside the runtime (the vocabulary) travels with it; then the whole directory changes at once
+    if out.is_dir():
+        for name in os.listdir(out):
+            if not (stage / name).exists():
+                shutil.copy2(out / name, stage / name)
+    old = out.with_name(out.name + ".old")
+    shutil.rmtree(old, ignore_errors=True)
+    if out.is_dir():
+        os.replace(out, old)
+    try:
+        os.replace(stage, out)
+    except BaseException:
+        if old.is_dir():
+            os.replace(old, out)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+    print(f"wrote {out}: {summary}")
+    print(f"  source.txt: {source_line}")
+    return 0
+
+
+def build(a: argparse.Namespace, out: Path, opened: list) -> tuple[str, str]:
     r = gguf.GGUFReader(a.gguf)
     T = {t.name: t for t in r.tensors}
+    read_types: dict[str, str] = {}                     # every tensor read, by the type it came in as
 
     def vals(name: str) -> np.ndarray:
         t = T[name]
-        return gguf.quants.dequantize(np.asarray(t.data).reshape(-1), t.tensor_type).astype(np.float32)
+        read_types[name] = type_name(t)
+        try:
+            return gguf.quants.dequantize(np.asarray(t.data).reshape(-1), t.tensor_type).astype(np.float32, copy=False)
+        except NotImplementedError as e:               # a type this library cannot dequantize: said, never mislabelled
+            raise SystemExit(f"{t.name} is {type_name(t)}: this library cannot dequantize it ({e})") from None
 
     def mat(name: str) -> np.ndarray:
         """numpy [out, in] float32."""
@@ -93,14 +145,26 @@ def main() -> int:
         ne1 = int(t.shape[1]) if len(t.shape) > 1 else 1
         return vals(name).reshape(ne1, ne0)
 
+    def is_q8(t) -> bool:
+        return int(t.tensor_type) == int(Q.Q8_0)
+
+    def type_name(t) -> str:
+        return getattr(t.tensor_type, "name", str(t.tensor_type))
+
     def raw_bytes(name: str) -> bytes:
-        return np.ascontiguousarray(T[name].data).tobytes()
+        """A Q8_0 tensor's bytes as they are; anything else dequantized and written as Q8_0 (the engine's kinds are q8_0 / f32 / bf16)."""
+        t = T[name]
+        if is_q8(t):
+            read_types[name] = "Q8_0"
+            return np.ascontiguousarray(t.data).tobytes()
+        return q8_0(vals(name))
 
     def norm_values(name: str) -> np.ndarray:
         v = vals(name)
         return v + 1.0 if a.plus_one_norms else v
 
     o = Out(out)
+    opened.append(o)
     # ---- input branches: eh_proj -> fc_embedding | fc_hidden (columns 0..N-1 = embedding, N..2N-1 = hidden)
     eh = mat("blk.40.nextn.eh_proj.weight")
     n = 2048
@@ -169,16 +233,27 @@ def main() -> int:
 
     # ---- routed experts: Q8_0 gate/up/down per expert -> the native [gate | up | down] blob
     gt, ut, dt = T["blk.40.ffn_gate_exps.weight"], T["blk.40.ffn_up_exps.weight"], T["blk.40.ffn_down_exps.weight"]
-    for t, name in ((gt, "gate"), (ut, "up"), (dt, "down")):
-        if int(t.tensor_type) != int(Q.Q8_0):
-            raise SystemExit(f"{name} experts are {t.tensor_type}, not Q8_0")
     ne = int(gt.shape[2])
     h, ff = int(gt.shape[0]), int(gt.shape[1])
     gu_row = (h // 32) * 34
     d_row = (ff // 32) * 34
-    gbytes = np.ascontiguousarray(gt.data).reshape(ne, ff, gu_row)
-    ubytes = np.ascontiguousarray(ut.data).reshape(ne, ff, gu_row)
-    dbytes = np.ascontiguousarray(dt.data).reshape(ne, h, d_row)
+
+    def expert_bytes(t, rows: int, cols: int, row_bytes: int) -> np.ndarray:
+        """Each expert's [rows, row_bytes] of Q8_0: the tensor's own bytes when it is Q8_0, else its rows dequantized and Q8_0."""
+        if is_q8(t):
+            read_types[t.name] = "Q8_0"
+            return np.ascontiguousarray(t.data).reshape(ne, rows, row_bytes)
+        raw = np.asarray(t.data).reshape(ne, -1)        # one expert at a time: ~20 MB, not the whole projection
+        read_types[t.name] = type_name(t)
+        out_rows = []
+        for e in range(ne):
+            v = gguf.quants.dequantize(raw[e], t.tensor_type).astype(np.float32, copy=False).reshape(rows, cols)
+            out_rows.append(np.frombuffer(q8_0(v), np.uint8).reshape(rows, row_bytes))
+        return np.stack(out_rows)
+
+    gbytes = expert_bytes(gt, ff, h, gu_row)
+    ubytes = expert_bytes(ut, ff, h, gu_row)
+    dbytes = expert_bytes(dt, h, ff, d_row)
     blob = 2 * ff * gu_row + h * d_row
     with open(out / "experts.bin", "wb") as f:
         for e in range(ne):
@@ -194,9 +269,23 @@ def main() -> int:
         f"n_ff {ff}\n"
         f"blob_bytes {blob}\n",
         encoding="utf-8")
-    print(f"wrote {out}: dense.bin {dense_bytes} B ({len(o.lines)} tensors), experts.bin {ne * blob} B "
-          f"({ne} x {blob} B Q8_0)")
-    return 0
+    # what was converted: a dense weight or an expert that came in as anything but Q8_0 and is written q8_0 (the engine's
+    # kind).  The hc projections and the router are written bf16 and the norms f32 from their values whatever they came
+    # as - the layout's own convention, not a conversion.
+    layout_own = ("hc_attn", "hc_ffn", "hc_head", "ffn_gate_inp", "norm", "enorm", "hnorm")
+    came: dict[str, int] = {}
+    for name, src in read_types.items():
+        if src != "Q8_0" and not any(k in name for k in layout_own):
+            came[src] = came.get(src, 0) + 1
+    if came:
+        source_line = "converted to q8_0: " + ", ".join(f"{src} x{n}" for src, n in sorted(came.items())) \
+                      + " (the model's own block carries the quant's types)"
+    else:
+        source_line = ("nothing was converted: the dense weights and the experts came in Q8_0 (the hc projections are "
+                       "written bf16 and the norms f32 from their values, as the layout has them)")
+    (out / "source.txt").write_text(f"{Path(a.gguf).resolve()}\n{source_line}\n", encoding="utf-8")
+    return (f"dense.bin {dense_bytes} B ({len(o.lines)} tensors), experts.bin {ne * blob} B "
+            f"({ne} x {blob} B Q8_0)"), source_line
 
 
 if __name__ == "__main__":

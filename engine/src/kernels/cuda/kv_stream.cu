@@ -1,5 +1,6 @@
 // src/kernels/cuda/kv_stream.cu - see include/strata/kernels/kv_stream.hpp.
 #include "strata/kernels/kv_stream.hpp"
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 
@@ -40,6 +41,11 @@ Runs runs_of(const QsaAttnPools& slots, const KvHostPools& host, int fmt, const 
         r.src[1] = (const uint8_t*) host.k_scale; r.dst[1] = (uint8_t*) slots.k_scale; r.len[1] = scales;
         r.src[2] = (const uint8_t*) host.v_q4;    r.dst[2] = (uint8_t*) slots.v_q4;    r.len[2] = v;
         r.n = 3;
+    } else if (fmt == kKvNvfp4) {
+        const int bytes = rows * (int) kv_nvfp4_bytes_per_head((int) s.head_dim);
+        r.src[0] = (const uint8_t*) host.k_nvfp4; r.dst[0] = (uint8_t*) slots.k_nvfp4; r.len[0] = bytes;
+        r.src[1] = (const uint8_t*) host.v_nvfp4; r.dst[1] = (uint8_t*) slots.v_nvfp4; r.len[1] = bytes;
+        r.n = 2;
     } else if (fmt == kKvQ4) {
         const int bytes = rows * (int) kv_q4_bytes_per_head((int) s.head_dim);
         r.src[0] = (const uint8_t*) host.k_q4; r.dst[0] = (uint8_t*) slots.k_q4; r.len[0] = bytes;
@@ -88,10 +94,10 @@ __device__ int block_scan(int v, int* warp_sums, int& total) {
 
 __device__ __forceinline__ void resolve_body(KvStreamMap m, const int32_t* __restrict__ ids,
                                              const int32_t* __restrict__ steps, int n_q, int cap, int page_size) {
-    __shared__ int s_nmiss, s_lookups, s_cut;
+    __shared__ int s_nmiss, s_lookups, s_cut, s_drop;
     __shared__ int warp_sums[32];
     const int epoch = m.ctl[0] + 1;
-    if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; }
+    if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; s_drop = 0; }
     __syncthreads();
     // 1. hits take this epoch and their reference bit; a missing block is claimed exactly once (-1 -> -2)
     int lookups = 0;
@@ -107,7 +113,14 @@ __device__ __forceinline__ void resolve_body(KvStreamMap m, const int32_t* __res
                 m.slot_stamp[sl] = epoch;
                 m.slot_ref[sl] = 1;
             } else if (sl == -1 && atomicCAS(&m.page_table[b], -1, -2) == -1) {
-                m.miss_block[atomicAdd(&s_nmiss, 1)] = b;
+                // The list holds n_slots misses.  A claim beyond it is let go at once (-2 -> -1), so a later call can take the
+                // block: its cells are masked this call (the reader's page -1) and the call is counted as an overflow below.  This is
+                // reachable: the per-slot verify path resolves all of a slot's rows in one call with no slot guard (verify.cpp), and
+                // the spill walk may step the window down to 8192 or 4096 cells (08.12.).  Before, the write ran past miss_block into
+                // whatever followed it, step 3 re-pointed the table from those bytes, and a claim lost that way stayed at -2 for good.
+                const int mi = atomicAdd(&s_nmiss, 1);
+                if (mi < (int) m.n_slots) m.miss_block[mi] = b;
+                else { atomicExch(&m.page_table[b], -1); atomicAdd(&s_drop, 1); }
             }
         }
     }
@@ -115,7 +128,7 @@ __device__ __forceinline__ void resolve_body(KvStreamMap m, const int32_t* __res
     __syncthreads();
     // 2. one victim per miss: a clock sweep from the hand. A slot this call uses (stamp == epoch) is never taken;
     //    a referenced one loses its bit as the hand passes it and is taken on the next pass.
-    const int need = s_nmiss, n = (int) m.n_slots;
+    const int n = (int) m.n_slots, need = s_nmiss < n ? s_nmiss : n;   // only listed misses are placed
     int hand = m.ctl[1], got = 0;
     for (int scanned = 0; got < need && scanned < 3 * n; scanned += RT) {
         const int j = (int) (((long long) hand + threadIdx.x) % n);
@@ -143,7 +156,7 @@ __device__ __forceinline__ void resolve_body(KvStreamMap m, const int32_t* __res
     const int placed = got < need ? got : need;
     for (int k = threadIdx.x; k < need; k += RT) {
         const int b = m.miss_block[k];
-        if (k >= placed) { m.page_table[b] = -1; continue; }   // overflow: never happens with a legal n_slots
+        if (k >= placed) { m.page_table[b] = -1; continue; }   // no slot left for it: let go again (counted in ctl[3])
         const int sl = m.miss_slot[k];
         const int old = m.slot_block[sl];
         if (old >= 0) m.page_table[old] = -1;
@@ -156,7 +169,7 @@ __device__ __forceinline__ void resolve_body(KvStreamMap m, const int32_t* __res
         m.ctl[0] = epoch;
         m.ctl[1] = hand;
         m.ctl[2] = placed;
-        if (placed < need) m.ctl[3] += 1;
+        if (placed < need || s_drop > 0) m.ctl[3] += 1;
         unsigned long long* c = reinterpret_cast<unsigned long long*>(m.ctl + 4);
         c[0] += (unsigned long long) placed;
         c[1] += (unsigned long long) s_lookups;
@@ -255,6 +268,7 @@ uint64_t kv_block_bytes(const QsaShapes& s, int fmt) {
     if (fmt == kKvHybrid)
         return rows * (uint64_t) s.head_dim + rows * (uint64_t) (s.head_dim / KV_Q8_GROUP) * 2 +
                rows * kv_q4_bytes_per_head((int) s.head_dim);
+    if (fmt == kKvNvfp4) return rows * kv_nvfp4_bytes_per_head((int) s.head_dim) * 2;
     if (fmt == kKvQ4) return rows * kv_q4_bytes_per_head((int) s.head_dim) * 2;
     return fmt == kKvInt8 ? rows * (uint64_t) s.head_dim * 2 + rows * (uint64_t) (s.head_dim / KV_Q8_GROUP) * 2 * 2
                 : rows * (uint64_t) s.head_dim * 2 * 2;

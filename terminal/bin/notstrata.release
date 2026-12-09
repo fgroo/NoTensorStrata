@@ -19,6 +19,12 @@
 #   notstrata use <N|NAME|DIR>   select the model to serve (persists across launchers)
 #   ... no-vision                start WITHOUT the vision block (vision is on by default) - a modifier on any mode
 #   ... vision                   force the vision block (refuses when it cannot be had) - a modifier on any mode
+#   ... video                    video input on: native video (v2) when the serve can, else v1's frames - a modifier
+#   ... video=native             force the native temporal-pair path (refuses, naming what is missing, when the
+#                                vision block, an mmproj, ffmpeg or ffprobe is not there)
+#   ... video=frames             force v1's frames path
+#   ... no-video                 video input off (both paths)
+#   NOTENSOR_VIDEO=native|frames|auto|off    the same choice as an environment variable (a video= modifier wins)
 #   notstrata parallel           2 slots x 64K ctx (the measured 16 GiB ceiling)
 #   notstrata ink                serve Inkling-2-Mini on upstream's engine (quality: the fp32-faithful path); ink-fast = the fork's engine
 #                                 - its own pick ($NOTENSOR_INKLING_MODEL as a path
@@ -37,7 +43,7 @@
 #                                 until the branch is in this one
 #   notstrata build-q4           the q4_lite engine into terminal/build-x3d-q4 (notstrata build's options + the geometry)
 #   notstrata build              the verified HIP build (internet at configure time)
-#   notstrata pack               build pack/swift15-ud31 from the selected shards
+#   notstrata pack               build pack/qwen38fn-ud31 from the selected shards
 #   notstrata setup [--plan|--yes|--quant TAG|--ctx N|--json]
 #                                inspect CPU ISA (AVX-512 vs AVX2), RAM, GPU arch (RDNA2/3/4/APU), 2 GiB reserve,
 #                                and local quants/drafters; prompts to enable default --kv-resident N & DFlash2
@@ -370,6 +376,12 @@ cmd_heal() {
 }
 
 cmd_doctor() {
+  local target=${1:-}
+  if [ -n "$target" ]; then
+    local root; root=$(resolve_root)
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.doctor_cli --models "$root" --model "$target" --repo-root "$REPO_ROOT"
+    return $?
+  fi
   local root; root=$(resolve_root)
   local fail=0 t=""
   echo "models root: $root"
@@ -399,7 +411,7 @@ cmd_doctor() {
   sw=$(sysctl -n vm.swappiness 2>/dev/null || echo "?")
   if [ "$sw" != "?" ] && [ "$sw" -le 60 ]; then ok "vm.swappiness=$sw"; else warn "vm.swappiness=$sw - with zram it churns the engine's pageable memory (60 measured better on this box)"; fi
   echo "pack:"
-  [ -e pack/swift15-ud31/native_experts.txt ] && ok "pack/swift15-ud31 built" || { bad "pack not built — run: notstrata pack"; fail=1; }
+  [ -e pack/qwen38fn-ud31/native_experts.txt ] && ok "pack/qwen38fn-ud31 built" || { bad "pack not built — run: notstrata pack"; fail=1; }
   [ -e "pack/mtp-rt-final/dense.txt" ] && ok "MTP drafter pack" || { bad "pack/mtp-rt-final missing — drafting disabled unless built (README step 2c)"; }
   echo "model:"
   local json cands n sel
@@ -433,6 +445,31 @@ cmd_doctor() {
       fail=1
     fi
   fi
+  echo "video:"
+  # native video v2 (the plan §2D-1): the decode tools, the reader's temporal-pair mark (VIDEO_PAIR1 on its READY
+  # line) and the engine's INFO native_video marker, for both builds.  A binary that is not built is "unknown",
+  # never a failure of the doctor's own: frames (v1) run without any of the three.
+  if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+    ok "ffmpeg + ffprobe ($(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f3))"
+  else
+    bad "ffmpeg/ffprobe missing - video input needs them (Arch: pacman -S ffmpeg)"; fail=1
+  fi
+  local rd eng
+  rd="$TERMINAL/build-vision/bin/strata-vision"
+  if [ -x "$rd" ]; then
+    if grep -aq "VIDEO_PAIR1" "$rd"; then ok "native video reader: VIDEO_PAIR1 ($rd)"
+    else warn "native video reader: not in this build ($rd)"; fi
+  else
+    warn "native video reader: unknown ($rd not built - run: notstrata build-vision)"
+  fi
+  for eng in "$TERMINAL/build-x3d/strata" "$TERMINAL/build-x3d-q4/strata"; do
+    if [ -x "$eng" ]; then
+      if grep -aq "native_video" "$eng"; then ok "native video engine: INFO native_video ($eng)"
+      else warn "native video engine: not in this build ($eng)"; fi
+    else
+      warn "native video engine: unknown ($eng missing)"
+    fi
+  done
   echo "ledger:"
   if [ ! -d hardware ]; then
     ok "no hardware ledger in this tree (release-authored; nothing to check)"
@@ -484,11 +521,14 @@ MODELS_ROOT=""
 CTX=""
 FORCE_VISION=""
 NO_VISION=""
+VIDEO_FLAG=""
 ASK_PROMPT=""
+DOCTOR_MODEL=""
 Q4_CFG_VARIANT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    parallel|ink|ink-fast|build|build-q4|build-vision|build-all|pack|doctor|models|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    parallel|ink|ink-fast|build|build-q4|build-vision|build-all|pack|models|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    doctor) MODE=doctor; shift; if [ $# -gt 0 ] && [[ "$1" != -* ]]; then DOCTOR_MODEL=$1; shift; fi;;
     setup) MODE=setup; shift; break;;
     ud) MODE=serve; shift;;      # the old spelling of the default serve (kept: it is in the owner's history)
     q40mid) MODE=q40; shift;;   # a synonym of q40 (the owner, 05.12.)
@@ -496,6 +536,10 @@ while [ $# -gt 0 ]; do
     q40-1m|q40_1m|q40-1024k) MODE=q40; Q4_CFG_VARIANT="-1m"; shift;;
     no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
     vision) FORCE_VISION=1; shift;;   # a modifier on any mode: force the vision block
+    video) VIDEO_FLAG=auto; shift;;          # video input on: native when the serve can, else frames
+    video=native) VIDEO_FLAG=native; shift;; # force the native temporal-pair path
+    video=frames) VIDEO_FLAG=frames; shift;; # force the v1 frames path
+    no-video) VIDEO_FLAG=off; shift;;        # video input off (both paths)
     use) MODE=use; USE_ARG=$2; shift 2;;
     select) MODE=select; SELECT_DIR=$2; shift 2;;
     ram) MODE=ram; RAM_SUB=${2:-status}; RAM_PAGES=${3:-}; if [ $# -ge 3 ]; then shift 3; elif [ $# -ge 2 ]; then shift 2; else shift; fi;;
@@ -519,14 +563,15 @@ done
 case $MODE in
   setup)
     ROOT=$(resolve_root)
+    [ "$ROOT" = "./models" ] && ROOT="$REPO_ROOT/models"
     cd "$TERMINAL" || exit 1
-    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.q4_setup --models "$ROOT" "$@"
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.setup_cli --models "$ROOT" "$@"
     exit $?;;
   select) cmd_select "$SELECT_DIR"; exit 0;;
   models) cmd_models; exit 0;;
   use)    cmd_use "${USE_ARG:-}"; exit 0;;
   ask)    cmd_ask "$ASK_PROMPT"; exit $?;;
-  doctor) cmd_doctor; exit $?;;
+  doctor) cmd_doctor "$DOCTOR_MODEL"; exit $?;;
   stop)   cmd_stop; exit $?;;
   heal)   cmd_heal; exit $?;;
   ram)    cmd_ram "${RAM_SUB:-status}" "${RAM_PAGES:-}"; exit $?;;
@@ -574,7 +619,7 @@ case $MODE in
     ENTRY=$(MODELS_ROOT=$ROOT "$PY_BIN" "$SCAN" --json | jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry')
     [ -n "$ENTRY" ] && [ -f "$ENTRY" ] || die "entry shard not found for $SEL"
     export STRATA_GGUF_PY="${STRATA_GGUF_PY:-$TERMINAL/build-x3d/_deps/strata_llamacpp-src/gguf-py}"
-    "$PY_BIN" "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/swift15-ud31 --compat-bf16
+    "$PY_BIN" "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/qwen38fn-ud31 --compat-bf16
     exit 0;;
 esac
 
@@ -614,7 +659,7 @@ if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
 elif [ "$MODE" = q38 ] || [ "$MODE" = q38fn ]; then
   # the family by its name, the measured posture of the default serve (whatever `use` selected)
   SEL=$(pick_one_family "$JSON" 'flash[ -]?next' NOTENSOR_Q38_MODEL "Qwen3.8 Flash-Next")
-  CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen38fn.json
 elif [ "$MODE" = q40 ]; then
   SEL=$(pick_one_family "$JSON" 'qwen4-35b' NOTENSOR_Q4_QUANT "Qwen4-35B-A3B")
   CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen4${Q4_CFG_VARIANT}.json
@@ -625,7 +670,7 @@ else
   if ! SEL=$(pick_model "$ROOT"); then
     die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
   fi
-  CFGSRC=$SERVE_RUN_DIR/serve/strata-swift15-ud.json
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen38fn.json
 fi
 DERIVED=$(mktemp /tmp/notstrata-config-XXXXXX.json)
 if [ "$MODE" = q40 ]; then
@@ -635,10 +680,10 @@ if [ "$MODE" = q40 ]; then
   Q4TAG=${Q4QUANT,,}; Q4TAG=${Q4TAG#ud-}   # UD-IQ3_XXS -> iq3_xxs: the pack and trunk views are named without the vendor prefix
   Q4PACK=$Q4ROOT/strata/pack-$Q4TAG
   Q4TRUNK=$Q4ROOT/strata/trunk40-$Q4TAG.gguf
-  [ -e "$Q4PACK/native_experts.txt" ] && [ -d "$Q4PACK/tokenizer" ] || die "notstrata $MODE: no pack for $Q4QUANT at $Q4PACK (native_experts.txt, tokenizer/) - docs/QWEN4_35B.md: tools/iq_pack.py"
-  [ -e "$Q4TRUNK" ] || die "notstrata $MODE: $Q4TRUNK missing - the trunk view of the quant's first shard (docs/QWEN4_35B.md)"
-  [ -e "$Q4ROOT/strata/mtp-q4-rt/dense.txt" ] || die "notstrata $MODE: no MTP drafter pack at $Q4ROOT/strata/mtp-q4-rt - docs/QWEN4_35B.md"
-  [ -e "$Q4ROOT/strata/expert-profile-q4.bin" ] || die "notstrata $MODE: no expert profile at $Q4ROOT/strata/expert-profile-q4.bin - docs/QWEN4_35B.md"
+  [ -e "$Q4PACK/native_experts.txt" ] && [ -d "$Q4PACK/tokenizer" ] || die "notstrata $MODE: no pack for $Q4QUANT at $Q4PACK (native_experts.txt, tokenizer/) — run 'notstrata setup q40'"
+  [ -e "$Q4TRUNK" ] || die "notstrata $MODE: $Q4TRUNK missing — run 'notstrata setup q40'"
+  [ -e "$Q4ROOT/strata/mtp-q4-rt/dense.txt" ] || die "notstrata $MODE: no MTP drafter pack at $Q4ROOT/strata/mtp-q4-rt — run 'notstrata setup q40 --drafter mtp'"
+  [ -e "$Q4ROOT/strata/expert-profile-q4.bin" ] || die "notstrata $MODE: no expert profile at $Q4ROOT/strata/expert-profile-q4.bin — run 'notstrata setup q40'"
   # the n-gram table: NOTENSOR_Q4_PLE, else the separate Q8_0 engram beside the model (engram/*Q8_0*: the same table as the
   # quant's IQ4_NL second shard at rel. RMSE 0.0053 instead of 0.0758 - measured 04.12. at no cost: a lookup is one
   # 4 KiB page either way), else the quant's second shard.  Read with --ple-io direct, never ram (the owner's rule)
@@ -652,7 +697,9 @@ if [ "$MODE" = q40 ]; then
      '.args |= map(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end)
       | .vision |= (if . == null then . else map_values(if type == "string" then (gsub("__Q4ROOT__"; $m) | gsub("__Q4PACK__"; $pack) | gsub("__Q4TRUNK__"; $trunk) | gsub("__Q4PLE__"; $ple)) else . end) end)
       | .exe = $exe | .tokenizer = ($pack + "/tokenizer") | .model_name = $name' "$CFGSRC" > "$DERIVED"
-  Q4SETUP="$HOME/.notensor/q4-setup.json"
+  STATE_BASE=${NOTENSOR_STATE_DIR:-$HOME/.notensor}
+  Q4SETUP="$STATE_BASE/q40-setup.json"
+  [ -f "$Q4SETUP" ] || Q4SETUP="$STATE_BASE/q4-setup.json"
   if [ -z "${NOTENSOR_IGNORE_Q4_SETUP:-}" ] && [ -f "$Q4SETUP" ]; then
     "$PY_BIN" - "$DERIVED" "$Q4SETUP" <<'PY'
 import json, os, sys
@@ -719,6 +766,28 @@ if [ ! -e "pack/mtp-rt-final/dense.txt" ] && jq -e '.args | index("--mtp")' "$DE
   jq '.args |= (del(.[index("--mtp")], .[index("--mtp") + 1], .[index("--spec")], .[index("--spec") + 1], .[index("--spec-min-p")], .[index("--spec-min-p") + 1]))' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
+STATE_BASE=${NOTENSOR_STATE_DIR:-$HOME/.notensor}
+if [ "$MODE" = q38 ] || [ "$MODE" = q38fn ]; then
+  Q38SETUP="$STATE_BASE/q38-setup.json"
+  if [ -z "${NOTENSOR_IGNORE_Q38_SETUP:-}" ] && [ -f "$Q38SETUP" ]; then
+    Q38CTX=$(jq -r '.context // empty' "$Q38SETUP" 2>/dev/null || true)
+    if [ -n "$Q38CTX" ] && [ "$Q38CTX" != "null" ]; then
+      jq --arg c "$Q38CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
+         "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+    fi
+    Q38VIS=$(jq -r '.vision // empty' "$Q38SETUP" 2>/dev/null || true)
+    if [ "$Q38VIS" = "off" ] && [ -z "$FORCE_VISION" ]; then NO_VISION=1; fi
+  fi
+elif [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
+  INKSETUP="$STATE_BASE/ink-setup.json"
+  if [ -z "${NOTENSOR_IGNORE_INK_SETUP:-}" ] && [ -f "$INKSETUP" ]; then
+    INKCTX=$(jq -r '.context // empty' "$INKSETUP" 2>/dev/null || true)
+    if [ -n "$INKCTX" ] && [ "$INKCTX" != "null" ]; then
+      jq --arg c "$INKCTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
+         "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+    fi
+  fi
+fi
 fi
 if [ -n "$CTX" ]; then
   jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
@@ -755,7 +824,7 @@ fi
 if [ "$MODE" = ink ]; then
   # upstream's engine reads the GGUF itself (no pack); the serve routes a config that names it (arch inkling2_loop) to it
   INKBIN=$TERMINAL/build-x3d/src/inkling2/strata-inkling   # the config's exe is made absolute against the same base
-  [ -x "$INKBIN" ] || die "$INKBIN is not built - from terminal/: cmake -S ../engine -B build-x3d the README's build block && cmake --build build-x3d --target strata-inkling"
+  [ -x "$INKBIN" ] || die "$INKBIN is not built - from terminal/: cmake -S ../engine -B build-x3d this launcher's own build flags && cmake --build build-x3d --target strata-inkling"
   jq --arg n "$ENTRY" '.args |= (del(.[index("--native")], .[index("--native") + 1]) + ["--native", $n])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
@@ -804,6 +873,34 @@ if [ "$want_vision" = 1 ]; then
   fi
 else
   jq 'del(.vision)' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+
+# video input (the plan §2D-1): a `video` / `video=native` / `video=frames` / `no-video` modifier, or
+# NOTENSOR_VIDEO=native|frames|auto|off (the modifier wins).  Without either, nothing is injected and the serve's
+# own default stands (v1's frames path, videos on).  `video=native` is verified here, naming what is missing, per
+# the plan: the vision block with a resolved mmproj, then ffmpeg and ffprobe on PATH; the serve adds --native-video
+# to the engine and the reader when the config asks for it.
+VIDEO_MODE=${NOTENSOR_VIDEO:-}
+[ -n "$VIDEO_FLAG" ] && VIDEO_MODE=$VIDEO_FLAG
+case "$VIDEO_MODE" in
+  native|frames|auto|off) ;;
+  "") ;;
+  *) die "video=... / NOTENSOR_VIDEO: native, frames, auto or off (got $VIDEO_MODE)";;
+esac
+if [ -n "$VIDEO_MODE" ]; then
+  if [ "$VIDEO_MODE" = off ]; then
+    jq '.video = {"enabled": false}' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+  else
+    case "$MODE" in ink|ink-fast) die "video=$VIDEO_MODE: the ink serve carries no vision block (no inkling2v reader) - videos are off there";; esac
+    if [ "$VIDEO_MODE" = native ]; then
+      jq -e 'if .vision == null then error("no vision block") else (.vision.mmproj | length > 0) end' "$DERIVED" >/dev/null 2>&1 \
+        || die "video=native needs the vision block with a picture reader for this model (an mmproj beside it, or of its projector type) - see: notstrata models; notstrata doctor"
+      command -v ffmpeg >/dev/null || die "video=native needs ffmpeg on PATH (Arch: pacman -S ffmpeg)"
+      command -v ffprobe >/dev/null || die "video=native needs ffprobe on PATH (Arch: pacman -S ffmpeg)"
+    fi
+    jq --arg m "$VIDEO_MODE" '.video = {"enabled": true, "mode": $m, "fps": 2.0, "max_pairs": 64, "tokens_per_pair": 256}' \
+       "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+  fi
 fi
 
 # the measured environment posture (reference box; AGENTS.md canonical posture)
@@ -874,6 +971,9 @@ if [ -n "${NOTENSOR_DRY_RUN:-}" ]; then
   echo "[dry-run] notstrata $MODE: port $PORT, config $CFG"
   jq -r '"[dry-run] exe \(.exe)\n[dry-run] model \(.model_name // "-") | tokenizer \(.tokenizer // "-") | sampling \(.sampling // {} | tojson)\n[dry-run] args \(.args | join(" "))"' "$CFG"
   exit 0
+fi
+if ss -ltnH "sport = :$PORT" 2>/dev/null | grep -q .; then
+  die "notstrata $MODE: port $PORT is busy - free it: 'notstrata stop' (or 'notstrata heal'), or pick another port: notstrata $MODE -p <port>.  Updating instead?  docs/UPDATE.md - the step-by-step reload (build first, then stop, start, verify)"
 fi
 if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
 cd "$SERVE_RUN_DIR" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}

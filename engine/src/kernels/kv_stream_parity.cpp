@@ -10,6 +10,7 @@
 //   4. a ring (the MTP drafter's layout) restored from the host copy reads the same values as the resident pool.
 // INT8, FP16, Q4_0 (PR #21) and hybrid K8V4 pools; K8V4's appends are the engine's folded calls (layer.cpp), its host
 // copy written through kv_hybrid_k_half / kv_hybrid_v_half.
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -57,6 +58,10 @@ struct Pools {   // one K/V pool set of `pages` pages
             p.k_q = host ? halloc<int8_t>(rows * s.head_dim) : dalloc<int8_t>(rows * s.head_dim);
             p.k_scale = host ? halloc<uint16_t>(rows * 4) : dalloc<uint16_t>(rows * 4);
             p.v_q4 = host ? halloc<uint8_t>(b) : dalloc<uint8_t>(b);
+        } else if (fmt == k::kKvNvfp4) {
+            const size_t b = rows * k::kv_nvfp4_bytes_per_head((int) s.head_dim);
+            p.k_nvfp4 = host ? halloc<uint8_t>(b) : dalloc<uint8_t>(b);
+            p.v_nvfp4 = host ? halloc<uint8_t>(b) : dalloc<uint8_t>(b);
         } else if (fmt == k::kKvQ4) {
             const size_t b = rows * k::kv_q4_bytes_per_head((int) s.head_dim);
             p.k_q4 = host ? halloc<uint8_t>(b) : dalloc<uint8_t>(b);
@@ -74,7 +79,7 @@ struct Pools {   // one K/V pool set of `pages` pages
     k::QsaAttnPools attn(const int32_t* table) const {
         k::QsaAttnPools a;
         a.k_pool = p.k_pool; a.v_pool = p.v_pool; a.k_q = p.k_q; a.v_q = p.v_q; a.k_scale = p.k_scale;
-        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.page_table = table;
+        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.k_nvfp4 = p.k_nvfp4; a.v_nvfp4 = p.v_nvfp4; a.page_table = table;
         return a;
     }
 };
@@ -87,7 +92,8 @@ void append(const Pools& pl, const int32_t* table, const int32_t* step, const fl
         k::kv_append_q8_step(pl.p.k_q, pl.p.k_q, pl.p.k_scale, pl.p.k_scale, table, step, kc, kc, s, nullptr,
                              host ? &hk : nullptr);
         k::kv_append_q4_step(pl.p.v_q4, pl.p.v_q4, table, step, vc, vc, s, nullptr, host ? &hv : nullptr);
-    } else if (fmt == k::kKvQ4) k::kv_append_q4_step(pl.p.k_q4, pl.p.v_q4, table, step, kc, vc, s, nullptr, host);
+    } else if (fmt == k::kKvNvfp4) k::kv_append_nvfp4_step(pl.p.k_nvfp4, pl.p.v_nvfp4, table, step, kc, vc, s, nullptr, host);
+    else if (fmt == k::kKvQ4) k::kv_append_q4_step(pl.p.k_q4, pl.p.v_q4, table, step, kc, vc, s, nullptr, host);
     else if (fmt == k::kKvInt8) k::kv_append_q8_step(pl.p.k_q, pl.p.v_q, pl.p.k_scale, pl.p.v_scale, table, step, kc, vc, s, nullptr, host);
     else k::kv_append_step(pl.p.k_pool, pl.p.v_pool, table, step, kc, vc, s, nullptr, host);
 }
@@ -115,7 +121,7 @@ std::vector<int32_t> selection(int64_t n_kv, int64_t width, std::mt19937& rng) {
 }
 
 bool run(int fmt) {
-    const char* name = fmt == k::kKvHybrid ? "k8v4" : fmt == k::kKvQ4 ? "q4_0" : fmt == k::kKvInt8 ? "int8" : "fp16";
+    const char* name = fmt == k::kKvNvfp4 ? "nvfp4" : fmt == k::kKvHybrid ? "k8v4" : fmt == k::kKvQ4 ? "q4_0" : fmt == k::kKvInt8 ? "int8" : "fp16";
     k::QsaShapes s = k::qsa_real_shapes();
     const int64_t N = 40000, n_blocks = (N + 3) / 4, n_slots = 8 * 516 + 700;   // must evict: slots < blocks
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), NQ = 8;
@@ -235,12 +241,84 @@ bool run(int fmt) {
     }
     return bad == 0;
 }
+
+// 08.12.: a call that names more distinct blocks than there are slots.  Reachable - the per-slot verify path resolves all of a
+// slot's rows in one call with no slot guard, and the spill walk may step the window down to 8192 or 4096 cells - and before the
+// fix the claim list was written past its end and a lost claim left its block at -2 for good.  Checks: the guard after the list
+// is intact, no block is left at -2, exactly n_slots blocks are resident and consistently mapped, the overflow is counted, the
+// next call over the same selection is still said, and a selection that fits leaves the overflow count where it was.
+bool run_overflow() {
+    k::QsaShapes s = k::qsa_real_shapes();
+    const int64_t n_slots = 1024, n_blocks = 2048, named = 1800, cap = named;
+    Pools slots, host;
+    slots.alloc(n_slots, s, k::kKvInt8, false);
+    host.alloc(n_blocks, s, k::kKvInt8, true);
+    k::KvStreamMap m;
+    m.page_table = dalloc<int32_t>(n_blocks);
+    m.slot_block = dalloc<int32_t>(n_slots); m.slot_stamp = dalloc<int32_t>(n_slots); m.slot_ref = dalloc<int32_t>(n_slots);
+    int32_t* both = dalloc<int32_t>(2 * n_slots + 64);             // the claim list, a guard, then the slot list
+    m.miss_block = both; m.miss_slot = both + n_slots + 64;
+    ck(cudaMemset(both + n_slots, 0x5A, 64 * 4), "guard");
+    m.ctl = dalloc<int32_t>(k::kKvCtlInts);
+    m.n_blocks = n_blocks; m.n_slots = n_slots;
+    k::kv_stream_reset(m, nullptr);
+    int32_t* ids = dalloc<int32_t>(cap);
+    int32_t* steps = dalloc<int32_t>(k::kStepCount);
+    {
+        std::vector<int32_t> h((size_t) cap), st((size_t) k::kStepCount, 0);
+        for (int64_t i = 0; i < named; ++i) h[i] = (int32_t) (i * s.page_size);   // ascending: one lookup a block
+        st[k::kStepPos] = (int32_t) (n_blocks * s.page_size - 1); st[k::kStepWidth] = (int32_t) cap;
+        ck(cudaMemcpy(ids, h.data(), cap * 4, cudaMemcpyHostToDevice), "ids");
+        ck(cudaMemcpy(steps, st.data(), k::kStepCount * 4, cudaMemcpyHostToDevice), "steps");
+    }
+    std::vector<int32_t> pt(n_blocks), sb(n_slots), guard(64);
+    auto check = [&](const char* when) {
+        ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
+        ck(cudaMemcpy(sb.data(), m.slot_block, n_slots * 4, cudaMemcpyDeviceToHost), "sb");
+        ck(cudaMemcpy(guard.data(), both + n_slots, 64 * 4, cudaMemcpyDeviceToHost), "guard");
+        int bad = 0, resident = 0;
+        for (int64_t b = 0; b < n_blocks; ++b) {
+            if (pt[b] < -1) ++bad;                                       // a claim never let go
+            if (pt[b] >= 0) { ++resident; if (pt[b] >= (int32_t) n_slots || sb[pt[b]] != (int32_t) b) ++bad; }
+        }
+        for (auto g : guard) if (g != (int32_t) 0x5A5A5A5A) ++bad;
+        for (int64_t sl = 0; sl < n_slots; ++sl) if (sb[sl] >= 0 && (sb[sl] >= (int32_t) n_blocks || pt[sb[sl]] != (int32_t) sl)) ++bad;
+        if (resident != (int) n_slots) ++bad;
+        std::printf("  overflow, %s: %d blocks resident (%d slots), %d inconsistencies\n", when, resident, (int) n_slots, bad);
+        return bad;
+    };
+    const int width_all = (int) cap;
+    k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, k::kKvInt8, ids, steps, 1, cap, s, nullptr);
+    ck(cudaDeviceSynchronize(), "resolve1");
+    const k::KvStreamCounters c1 = k::kv_stream_counters(m);
+    int bad = check("call 1: 1,800 blocks named");
+    if (!c1.overflow || c1.overflow_count < 1) { ++bad; std::printf("  overflow, call 1: not counted\n"); }
+    k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, k::kKvInt8, ids, steps, 1, cap, s, nullptr);
+    ck(cudaDeviceSynchronize(), "resolve2");
+    const k::KvStreamCounters c2 = k::kv_stream_counters(m);
+    bad += check("call 2: the same again");
+    if (c2.overflow_count <= c1.overflow_count) { ++bad; std::printf("  overflow, call 2: not said\n"); }
+    {
+        std::vector<int32_t> st((size_t) k::kStepCount, 0);
+        st[k::kStepPos] = (int32_t) (n_blocks * s.page_size - 1); st[k::kStepWidth] = 100;
+        ck(cudaMemcpy(steps, st.data(), k::kStepCount * 4, cudaMemcpyHostToDevice), "steps2");
+    }
+    k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, k::kKvInt8, ids, steps, 1, cap, s, nullptr);
+    ck(cudaDeviceSynchronize(), "resolve3");
+    const k::KvStreamCounters c3 = k::kv_stream_counters(m);
+    bad += check("call 3: 100 blocks, fits");
+    if (c3.overflow_count != c2.overflow_count || c3.calls != c2.calls + 1) { ++bad; std::printf("  overflow, call 3: counted wrong\n"); }
+    std::printf("  overflow: calls %llu, overflow count %llu -> %llu -> %llu, %d failures\n", (unsigned long long) c3.calls,
+                (unsigned long long) c1.overflow_count, (unsigned long long) c2.overflow_count, (unsigned long long) c3.overflow_count, bad);
+    (void) width_all;
+    return bad == 0;
+}
 }  // namespace
 
 int main() {
     std::printf("kv_stream_parity: streamed vs resident KV, bitwise\n");
-    const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run(k::kKvHybrid);
-    if (!a || !b || !c || !d) ++g_fail;
+    const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run(k::kKvHybrid), e = run(k::kKvNvfp4), f = run_overflow();
+    if (!a || !b || !c || !d || !e || !f) ++g_fail;
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }

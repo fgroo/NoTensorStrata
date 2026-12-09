@@ -12,7 +12,11 @@ never from filenames or hardcoded paths:
   lora       tensors under lora.*
 
 A "candidate" is one model: all files of a split set in the same directory.
-The complete-candidates list is what the launchers serve from.
+The complete-candidates list is what the launchers serve from.  A candidate's quant_tag is read off its
+shard's own name (the pinned files of strata_control/manifests/q40.py: UD-IQ3_XXS -> iq3_xxs,
+GSQ-RCO-IQ3_XXS -> gsq3xxs) wherever the files lie - a quant folder or flat in the family folder
+(strata_control/layout.py, 08.12.: "every shard in a single unnested folder"); "" when the name is not
+one of the manifest's or the manifest is not in this tree.
 
 usage:
   shard_scan.py [--json] [--root DIR]     # DIR defaults to $MODELS_ROOT or ./models
@@ -102,6 +106,35 @@ def classify(kvs, tensors):
     return "unknown"
 
 
+_MANIFEST_TAGS: dict[str, str] | None = None
+
+
+def _manifest_tags() -> dict[str, str]:
+    """The q40 manifest's shard names by quant tag (its own published names), once a process; empty without the manifest."""
+    global _MANIFEST_TAGS
+    if _MANIFEST_TAGS is None:
+        tags: dict[str, str] = {}
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from strata_control.manifests import q40
+            for tag, q in q40.QWEN4_QUANTS.items():
+                for fid in q.file_ids:
+                    spec = q40.QWEN4_FILES.get(fid)
+                    if spec is None:
+                        continue
+                    tags[os.path.basename(spec.remote_path)] = tag
+                    tags[os.path.basename(spec.local_rel)] = tag
+        except Exception:  # noqa: BLE001 - a tree without the manifest: no tags, by name only
+            pass
+        _MANIFEST_TAGS = tags
+    return _MANIFEST_TAGS
+
+
+def quant_tag(file_name: str) -> str:
+    """The quant tag a shard's own name carries in the q40 manifest, or "" when it carries none."""
+    return _manifest_tags().get(os.path.basename(file_name), "")
+
+
 def find_ggufs(root):
     found = []
     for dirpath, _dirnames, filenames in os.walk(root):
@@ -184,6 +217,7 @@ def scan(root):
         cand = {
             "dir": mdir,
             "split_base": sbase,
+            "quant_tag": next((t for t in (quant_tag(m["file"]) for m in members) if t), ""),
             "split_count": scount,
             "arch": next((m["arch"] for m in members if m["arch"]), ""),
             "model_name": next((m["model_name"] for m in members if m["model_name"]), sbase),
@@ -204,6 +238,7 @@ def scan(root):
         if ent.get("role") == "experts":
             candidates.append({
                 "dir": ent["dir"], "split_base": os.path.basename(ent["path"]), "split_count": 1,
+                "quant_tag": quant_tag(ent["file"]),
                 "arch": ent["arch"], "model_name": ent["model_name"], "size_label": ent["size_label"],
                 "complete": True, "serves_experts": True, "members_present": [0], "missing_members": [],
                 "entry": ent["path"], "experts_bytes": ent["bytes"], "engrams": [], "bytes": ent["bytes"],

@@ -81,6 +81,7 @@ class QuantSpec:
     all_resident_16g: bool = False
     measured_gate: str = ""
     notes: str = ""
+    plain_state: str = ""             # its state here in plain words, for the setup's quant list (no kernel or gate names)
 
 
 @dataclasses.dataclass(frozen=True)

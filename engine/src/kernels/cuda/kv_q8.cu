@@ -89,8 +89,11 @@ __global__ void kv_gather_q8_kernel(const int8_t* __restrict__ k_q, const int8_t
     const int rem = (int) (i % (kv_heads * (long long) per));
     const int h = rem / per, q4 = rem - h * per;
     const int cell = ids[id];
+    // a cell the stream could not make resident this call has page -1 (kv_stream.cu, the overflow path): its row reads as zeros,
+    // which the attention weights at zero - the fused readers mask it; here a zero scale gives the same (08.12., the review)
     const long long page = (long long) table[cell / page_size];
-    const long long row = (page * kv_heads + h) * page_size + (cell % page_size);
+    const bool missing = page < 0;
+    const long long row = ((missing ? 0 : page) * kv_heads + h) * page_size + (cell % page_size);
     const int d = q4 * 4;
     const int groups = head_dim / KV_Q8_GROUP;
     const float ks = f32_from_f16(k_scale[row * groups + d / KV_Q8_GROUP]);
@@ -103,6 +106,7 @@ __global__ void kv_gather_q8_kernel(const int8_t* __restrict__ k_q, const int8_t
     vo.x = f16_from_f32((float) vc.x * vs); vo.y = f16_from_f32((float) vc.y * vs);
     vo.z = f16_from_f32((float) vc.z * vs); vo.w = f16_from_f32((float) vc.w * vs);
     const long long dst = (id * kv_heads + h) * (long long) per + q4;
+    if (missing) { ko.x = ko.y = ko.z = ko.w = vo.x = vo.y = vo.z = vo.w = 0; }   // a non-resident cell: +0
     reinterpret_cast<ushort4*>(k_scratch)[dst] = ko;
     reinterpret_cast<ushort4*>(v_scratch)[dst] = vo;
 }
@@ -132,8 +136,11 @@ __global__ void kv_gather_q8_wide_kernel(const int8_t* __restrict__ k_q, const i
     const int rem = (int) (i % (kv_heads * (long long) per));
     const int h = rem / per, q8 = rem - h * per;
     const int cell = ids[id];
+    // a cell the stream could not make resident this call has page -1 (kv_stream.cu, the overflow path): its row reads as zeros,
+    // which the attention weights at zero - the fused readers mask it; here a zero scale gives the same (08.12., the review)
     const long long page = (long long) table[cell / page_size];
-    const long long row = (page * kv_heads + h) * page_size + (cell % page_size);
+    const bool missing = page < 0;
+    const long long row = ((missing ? 0 : page) * kv_heads + h) * page_size + (cell % page_size);
     const int d = q8 * 8;                    // 8 divides KV_Q8_GROUP, so all 8 values share the group's scale
     const int groups = head_dim / KV_Q8_GROUP;
     const float ks = f32_from_f16(k_scale[row * groups + d / KV_Q8_GROUP]);
@@ -148,6 +155,7 @@ __global__ void kv_gather_q8_wide_kernel(const int8_t* __restrict__ k_q, const i
     vo.x = q8_pair_to_f16x2(vc + 0, vs); vo.y = q8_pair_to_f16x2(vc + 2, vs);
     vo.z = q8_pair_to_f16x2(vc + 4, vs); vo.w = q8_pair_to_f16x2(vc + 6, vs);
     const long long dst = (id * kv_heads + h) * (long long) per + q8;
+    if (missing) { ko.x = ko.y = ko.z = ko.w = vo.x = vo.y = vo.z = vo.w = 0; }   // a non-resident cell: +0
     reinterpret_cast<uint4*>(k_scratch)[dst] = ko;
     reinterpret_cast<uint4*>(v_scratch)[dst] = vo;
 }

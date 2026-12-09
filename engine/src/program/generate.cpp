@@ -103,6 +103,7 @@
 #include "strata/kernels/native_qsa_indexer.hpp"
 #include "strata/kernels/native_rope.hpp"
 #include "strata/kernels/mrope.hpp"
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/core/native_head.hpp"
@@ -975,6 +976,10 @@ struct Options {
     /// `VRAM <reserve_mib>` command can give part of it back to other programs and take it again.  Off: one cudaMalloc.
     bool vram_elastic = false;
     int64_t vram_segment_mib = 512;
+    /// Secure elastic (08.12.): `--vision-elastic-mib N` - the picture reader's room held by THIS engine as one plain
+    /// allocation, carved out of the expert cache's budget at load (the cache pays in slots, never out of the reserve).
+    /// The serve releases it for the reader's spawn and arms it again on idle: ELASTIC_RELEASE / ELASTIC_ARM.
+    int vision_elastic_mib = 0;
     /// `--vram-reserve-later-mib N`: the reserve on a layer split's later cards (default: the same as the first).
     /// A card that drives no display needs less than the one the monitors are on.
     int vram_reserve_later_mib = -1;
@@ -1248,6 +1253,8 @@ void usage() {
                  "  --ple-sync-submit    A/B arm: submit table reads on the token thread (default: an I/O thread)\n"
                  "  --kv fp16|int8       KV storage (plan v0.3 P7): int8 codes + fp16 scale per 64 values, half the\n"
                  "                       VRAM; default fp16 until gate G-C accepts int8\n"
+                 "  --kv nvfp4           4-bit E2M1 with a UE4M3FN scale a 16 values - the K/V cache the model was trained\n"
+                 "                       with (kv_nvfp4.hpp): half of int8's memory like q4_0, unrotated; streams too\n"
                  "  --kv q4_0            4-bit K/V after a Hadamard rotation (PR #21): half of int8's memory,\n"
                  "                       slightly lower precision (see bench/results/2026-09-27-kv-q4)\n"
                  "  --kv k8v4            hybrid: INT8 K (exact attention scores) + rotated Q4_0 V, 816 B/cell\n"
@@ -1332,9 +1339,13 @@ void usage() {
                  "                       if that branch is revisited)\n"
                  "  --session-min-free-mib N  --serve: disk space a SAVE must leave free (default 4096; 0 = no check)\n"
                  "  --session-save-reclaim  --serve: reclaim unpinned host caches if SAVE needs RAM (opt-in)\n"
-                 "  --vram-elastic       --serve (#533, opt-in, NVIDIA): the expert cache in segments (--vram-segment-mib,\n"
+                 "  --vram-elastic       --serve (#533, opt-in): the expert cache in segments (--vram-segment-mib,\n"
                  "                       default 512), so the command `VRAM <reserve_mib>` (the server's POST /v1/vram) can\n"
                  "                       give VRAM back to other programs between requests and take it back later\n"
+                  "  --vision-elastic-mib N  --serve (secure elastic): VRAM this engine holds for the picture reader as one\n"
+                  "                       plain allocation, carved out of the expert cache's budget at load (the reader's\n"
+                  "                       room is never free VRAM); ELASTIC_RELEASE hands it over for the reader's spawn,\n"
+                  "                       ELASTIC_ARM takes it back when the reader is idle\n"
                  "  --batch N / --slots N  --serve (opt-in): up to N requests decode together in batch slots (2..8\n"
                  "                       normally; --batch-mtp waves more through eight-row windows),\n"
                  "                       each slot with its own session (VRAM like the main one); docs/BATCHING.md\n"
@@ -4087,6 +4098,7 @@ int main(int argc, char** argv) {
         else if (a == "--vram-reserve-mib") { o.vram_reserve_mib = std::atoi(next("--vram-reserve-mib")); o.vram_reserve_given = true; }
         else if (a == "--vram-reserve-later-mib")
             o.vram_reserve_later_mib = std::atoi(next("--vram-reserve-later-mib"));
+        else if (a == "--vision-elastic-mib") o.vision_elastic_mib = std::atoi(next("--vision-elastic-mib"));
         else if (a == "--prefill") {
             const std::string v = next("--prefill");
             o.prefill_auto = v == "auto" || v.rfind("auto:", 0) == 0;
@@ -5125,12 +5137,14 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (o.kv == "q4") o.kv = "q4_0";
-    if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, int8, q4_0 or k8v4\n");
+    if (o.kv == "fp4") o.kv = "nvfp4";
+    if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "nvfp4" && o.kv != "k8v4") {
+        std::fprintf(stderr, "strata generate: --kv must be fp16, int8, nvfp4, q4_0 or k8v4\n");
         return 2;
     }
     strata::core::qsa_set_kv_int8(o.kv == "int8");
     strata::core::qsa_set_kv_q4(o.kv == "q4_0");   // PR #21: 4-bit codes after a Hadamard rotation (kv_q4.hpp)
+    strata::core::qsa_set_kv_nvfp4(o.kv == "nvfp4");   // --kv nvfp4 (kv_nvfp4.hpp): the model's own 4-bit cache, unrotated
     // STRATA_KV_ROT=1: INT8 K/V through the Hadamard rotation --kv q4_0 already uses. Opt-in: first-token KL to
     // fp16 K/V improved on an NVFP4 pack (0.0066 -> 0.0051) but not on IQ2_XS (0.0022 -> 0.0054)
     const char* kv_rot = std::getenv("STRATA_KV_ROT");
@@ -7303,8 +7317,9 @@ int main(int argc, char** argv) {
                 if (r < pages) mode = 1;
             }
             const bool q4 = strata::core::qsa_kv_q4();
+            const bool nv4 = strata::core::qsa_kv_nvfp4();
             const bool hyb = strata::core::qsa_kv_hybrid();
-            const bool i8 = strata::core::qsa_kv_int8() && !q4;
+            const bool i8 = strata::core::qsa_kv_int8() && !q4 && !nv4;
             std::vector<strata::core::QsaState> qs((size_t) g.n_qsa_layers());
             for (int64_t j = 0; j < g.n_qsa_layers(); ++j) {
                 qs[(size_t) j].max_cells = o.max_context;
@@ -7312,6 +7327,7 @@ int main(int argc, char** argv) {
                 qs[(size_t) j].n_pages = pages;
                 qs[(size_t) j].kv_int8 = i8;
                 qs[(size_t) j].kv_q4 = q4;
+                qs[(size_t) j].kv_nvfp4 = nv4;
                 qs[(size_t) j].kv_hybrid = hyb;
             }
             strata::core::SessionState ss{};
@@ -9243,6 +9259,27 @@ int main(int argc, char** argv) {
     // sees the memory this process actually has left rather than the card's idle figure - and refuses with both
     // numbers if the slots do not fit, instead of handing back a cache smaller than it was asked for.
     mem_mark("the weights, the session and the drafter");
+    // THE VISION PAD (secure elastic, --vision-elastic-mib): the picture reader's room held as ONE plain allocation
+    // beside the reserve, BEFORE the expert cache is sized - every free-VRAM read below (the auto sizing, the pack
+    // caps) already excludes it, so the cache pays for the pad in slots, never out of the reserve (the owner's rule
+    // after the live 512K serve: the floor fell to 332 MiB of the 2,048 promised).  Plain cudaMalloc/cudaFree only:
+    // this driver never credits a segmented release and mis-translates a remap (08.12., measured), none of which is
+    // on this path.  The serve releases the pad while the reader's process spawns and arms it again on idle.
+    void* vision_pad = nullptr;          // the held allocation (device 0); null while released
+    int vision_pad_mib = 0;              // the size it stands armed with (the replies' and the INFO line's fact)
+    if (o.vision_elastic_mib > 0) {
+        if (g_warm_thr.joinable()) g_warm_thr.join();   // the GEMM warm-up allocates VRAM: it lands before the pad
+        const cudaError_t pe = cudaMalloc(&vision_pad, (size_t) o.vision_elastic_mib << 20);
+        if (pe == cudaSuccess) {
+            vision_pad_mib = o.vision_elastic_mib;
+            std::fprintf(stderr, "strata generate: the picture reader's pad held: %d MiB of VRAM (the expert cache is "
+                                 "sized without it; ELASTIC_RELEASE hands it to the reader's spawn, ELASTIC_ARM takes "
+                                 "it back)\n", vision_pad_mib);
+        } else {
+            std::fprintf(stderr, "strata generate: the picture reader's pad (%d MiB) failed: %s - no pad this start\n",
+                         o.vision_elastic_mib, cudaGetErrorString(pe));
+        }
+    }
     strata::core::ExpertCache xcache;
     // THE HEAD BEFORE THE CACHE: the native head and the logits are allocated above, before the expert arena (#620)
     const bool auto_cache = o.expert_cache < 0;
@@ -9779,7 +9816,18 @@ int main(int argc, char** argv) {
                                       [](int n) { return n > 0; }) ? "the helper caches on other GPUs"
                         : o.vram_segment_mib < 64 ? "--vram-segment-mib is below 64" : nullptr;
 #if defined(STRATA_USE_HIP)
-        if (why == nullptr) why = "it is NVIDIA-only for now";
+        // The segmented cache RUNS on HIP (expert_cache_segmented_test: open, shrink keeps every slot's bytes at its
+        // address, grow remaps, a refused shrink counts only what stays mapped).  What this driver cannot demonstrate is
+        // the point of the flag on a shared card: measured 08.12. (gfx1030, ROCm 7.2.4) a segment's unmap+release succeed
+        // and yet no reading credits the VRAM back - hipMemGetInfo and the card's sysfs both keep it held (an 8 MiB
+        // segment mapped: sysfs +188 MiB with the page tables; after release: +0; remap cycles stable, delta 0, so the
+        // driver reuses the pages internally without saying so).  Forced on with STRATA_VRAM_ELASTIC_HIP=1.
+        if (why == nullptr) {
+            const char* ev = std::getenv("STRATA_VRAM_ELASTIC_HIP");
+            if (ev == nullptr || ev[0] == '\0' || ev[0] == '0')
+                why = "this HIP driver keeps a released segment's VRAM held (measured 08.12., gfx1030 ROCm 7.2.4: "
+                      "hipMemGetInfo and sysfs never credit the unmap+release) - STRATA_VRAM_ELASTIC_HIP=1 runs it anyway";
+        }
 #endif
         if (why != nullptr) {
             std::fprintf(stderr, "strata generate: --vram-elastic is off: %s\n", why);
@@ -16405,7 +16453,7 @@ int main(int argc, char** argv) {
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
                         "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%lld "
-                        "tail_role_token=%lld vram_elastic=%d "
+                        "tail_role_token=%lld vram_elastic=%d vision_elastic_mib=%d vision_elastic_armed=%d "
                         "prefill_cap=%lld prefill_stages=%d stream_all_min=%lld prefill_pipe=%g%s engine=" STRATA_VERSION "\n",
                         (long long) o.max_context, o.kv.c_str(),
                         (long long) (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1
@@ -16419,6 +16467,7 @@ int main(int argc, char** argv) {
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.conversation_cache_min_tokens,
                         (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
+                        vision_pad_mib, vision_pad != nullptr ? 1 : 0,
                         // the prompt path: its chunk cap (the VRAM command's relend can lower it later), the stages a
                         // prompt flows through, the chunk size from which a chunk streams every expert, --prefill-pipe
                         (long long) o.prefill_chunk, sp.stage_count(),
@@ -16860,7 +16909,7 @@ int main(int argc, char** argv) {
                 dev_sel = (int) std::strtoll(tk[1].c_str(), nullptr, 10);
             } else { e = "expected: VRAM [reserve_mib] [dev]"; return false; }
             if (!xcache.segmented()) {
-                e = "VRAM needs an engine started with --vram-elastic (NVIDIA GPU, --serve)";
+                e = "VRAM needs an engine started with --vram-elastic (--serve)";
                 return false;
             }
             if (src.complement_ready()) {
@@ -16987,6 +17036,71 @@ int main(int argc, char** argv) {
                         "expert_cache_full_mib=%lld vram_free_mib=%lld prompt_chunk=%lld%s\n", reserve,
                         sum_slots, sum_full, (long long) (sum_mapped >> 20), (long long) (sum_bytes >> 20),
                         (long long) (free_b >> 20), (long long) o.prefill_chunk, extra.c_str());
+            return true;
+        };
+        // The vision pad's two commands (secure elastic; between requests, like VRAM): `ELASTIC_RELEASE` frees the
+        // held pad so the reader's process finds the room for its spawn; `ELASTIC_ARM [mib]` allocates it again once
+        // the reader is gone (idle).  Both idempotent.  The reply is one line - `ELASTIC released ...` or
+        // `ELASTIC armed ...` - or ERR with the reason; the serve reads it the way it reads VRAM's.
+        auto elastic_command = [&](const std::string& cmd, std::string& e) -> bool {
+            const bool release = cmd.rfind("ELASTIC_RELEASE", 0) == 0;
+            long long arm_mib = o.vision_elastic_mib;
+            if (!release) {
+                const std::string rest = cmd.size() > 11 ? cmd.substr(11) : "";
+                for (char ch : rest)
+                    if (ch != ' ' && (ch < '0' || ch > '9')) { e = "expected: ELASTIC_ARM [mib]"; return false; }
+                if (!rest.empty()) arm_mib = std::strtoll(rest.c_str(), nullptr, 10);
+                if (arm_mib <= 0) { e = "expected: ELASTIC_ARM [mib]"; return false; }
+            }
+            if (o.vision_elastic_mib <= 0 && vision_pad_mib <= 0) {
+                e = "ELASTIC: the engine has no pad (start with --vision-elastic-mib)";
+                return false;
+            }
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                e = std::string("ELASTIC: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            const auto t0 = Clock::now();
+            size_t free_b = 0, total_b = 0;
+            if (release) {
+                if (vision_pad != nullptr) {
+                    const cudaError_t fe = cudaFree(vision_pad);
+                    if (fe != cudaSuccess) {
+                        (void) cudaGetLastError();   // clear the sticky error: the serve goes on either way
+                        e = std::string("ELASTIC: the release failed: ") + cudaGetErrorString(fe);
+                        return false;
+                    }
+                    vision_pad = nullptr;
+                }
+                cudaMemGetInfo(&free_b, &total_b);
+                std::fprintf(stderr, "strata serve: ELASTIC_RELEASE: the pad is out, CUDA0 %lld MiB free, in %.0f ms\n",
+                             (long long) (free_b >> 20),
+                             std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+                std::printf("ELASTIC released vram_free_mib=%lld\n", (long long) (free_b >> 20));
+            } else {
+                if (vision_pad != nullptr && vision_pad_mib != (int) arm_mib) {   // a re-arm at another size
+                    if (cudaFree(vision_pad) != cudaSuccess) (void) cudaGetLastError();
+                    vision_pad = nullptr;
+                }
+                if (vision_pad == nullptr) {
+                    const cudaError_t pe = cudaMalloc(&vision_pad, (size_t) arm_mib << 20);
+                    if (pe != cudaSuccess) {
+                        (void) cudaGetLastError();   // the failed call leaves a sticky error: clear it before the reads
+                        vision_pad = nullptr;
+                        cudaMemGetInfo(&free_b, &total_b);
+                        e = "ELASTIC: the arm failed (" + std::string(cudaGetErrorString(pe)) + ", " +
+                            std::to_string((long long) (free_b >> 20)) + " MiB free)";
+                        return false;
+                    }
+                    vision_pad_mib = (int) arm_mib;
+                }
+                cudaMemGetInfo(&free_b, &total_b);
+                std::fprintf(stderr, "strata serve: ELASTIC_ARM: the pad held (%d MiB), CUDA0 %lld MiB free, in %.0f ms\n",
+                             vision_pad_mib, (long long) (free_b >> 20),
+                             std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+                std::printf("ELASTIC armed mib=%d vram_free_mib=%lld\n", vision_pad_mib, (long long) (free_b >> 20));
+            }
+            std::fflush(stdout);
             return true;
         };
         // ---- --batch: the slots of the batch windows
@@ -18717,6 +18831,14 @@ int main(int argc, char** argv) {
                 if (batch_on()) verr = "VRAM: not while batch slots are decoding";
                 else vram_command(line, verr);
                 if (!verr.empty()) std::printf("ERR %s\n", verr.c_str());
+                std::fflush(stdout);
+                continue;
+            }
+            if (line.rfind("ELASTIC_ARM", 0) == 0 || line.rfind("ELASTIC_RELEASE", 0) == 0) {   // the vision pad (secure elastic): between requests, like VRAM
+                std::string eerr;
+                if (batch_on()) eerr = "ELASTIC: not while batch slots are decoding";
+                else elastic_command(line, eerr);
+                if (!eerr.empty()) std::printf("ERR %s\n", eerr.c_str());
                 std::fflush(stdout);
                 continue;
             }
@@ -23739,7 +23861,10 @@ int main(int argc, char** argv) {
                 auto kv_arrays = [&](const strata::core::QsaState& st) {
                     const bool h = st.kv_mode != 0;
                     std::vector<std::pair<const void*, int64_t>> a;
-                    if (st.kv_q4) {
+                    if (st.kv_nvfp4) {
+                        const int64_t nb = (int64_t) strata::kernels::kv_nvfp4_bytes_per_head((int) qs.head_dim);
+                        a = {{h ? st.host.k_nvfp4 : st.k_nvfp4, nb}, {h ? st.host.v_nvfp4 : st.v_nvfp4, nb}};
+                    } else if (st.kv_q4) {
                         const int64_t q4b = (int64_t) strata::kernels::kv_q4_bytes_per_head((int) qs.head_dim);
                         a = {{h ? st.host.k_q4 : st.k_q4, q4b}, {h ? st.host.v_q4 : st.v_q4, q4b}};
                     } else if (st.kv_hybrid) {

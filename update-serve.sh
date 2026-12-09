@@ -6,7 +6,7 @@
 #
 # usage: update-serve.sh --mode q40 [--port 23420] [--ref origin/main] [--extra "--flag ..."]
 #                        [--skip-build] [--dry-run] [--allow-serve-restart]
-#   --mode   q40 | q38 | q40-512k | q40-1m | ink          (REQUIRED - what you serve)
+#   --mode   q40[-<256k|512k|1m>] | q38 | ink  (REQUIRED - what you serve; the context token as the launcher reads it, k or K, m or M)
 #   --port   the port you serve on (default 23420 - say which, always)
 #   --ref    the commit/tag to update to (default origin/main)
 #   --extra  extra launcher args you were running, quoted (e.g. '--extra "video=native"')
@@ -38,7 +38,9 @@ fi
 WAS_UP=$(curl -s -m 3 "$H/health" || true)
 [ -n "$WAS_UP" ] || { echo "nothing is serving on $PORT - a plain start needs no swap: notstrata $MODE -p $PORT"; exit 0; }
 case "$MODE" in
-  q40|q40-512k|q40-1m) VARIANT=""; if [ "$MODE" = q40-512k ]; then VARIANT=-512k; fi; if [ "$MODE" = q40-1m ]; then VARIANT=-1m; fi
+  q40|q40[-_]*|q40mid) MODE=${MODE,,}; VARIANT=""; _sfx=${MODE#q40}; _sfx=${_sfx#[-_]}   # the context token as the launcher reads it (q40-512K, q40_1m)
+                       case "${_sfx}" in ""|256k|262144) ;; 512k|524288) VARIANT=-512k;; 1m|1024k|1048576) VARIANT=-1m;;
+                         *) echo "unknown q40 preset '$MODE' - the context is 256K (q40), 512K (q40-512k) or 1M (q40-1m; k or K, m or M)"; exit 2;; esac
                        BUILDS="build-q4 build-vision"; CFG="serve/strata-qwen4${VARIANT}.json";;
   q38)                 BUILDS="build build-vision";    CFG=serve/strata-qwen38fn.json;;
   ink)                 BUILDS="build";                 CFG=serve/strata-inkling-2-mini.json;;
@@ -107,7 +109,7 @@ say "== swapping the engine child (pid $EP, child of serve.server $SP) - the ser
 kill "$EP"
 sleep 2
 say "== VERIFY: a request waits through the respawn and completes"
-S=$(curl -s -m 300 "$H/v1/chat/completions" -H 'Content-Type: application/json' \
+S=$(curl -s -m 300 "$H/v1/chat/completions" -H 'Content-Type: application/json' -H 'X-Strata-No-Notice: 1' \
   -d '{"messages":[{"role":"user","content":"reply with the single word: ready"}],"max_tokens":4,"reasoning_effort":"none"}' \
   | python3 -c "import json,sys; j=json.load(sys.stdin); print(repr(((j.get('choices') or [{}])[0].get('message') or {}).get('content','')))" 2>/dev/null || echo "SMOKE FAILED - read your serve log")
 say "smoke: $S"

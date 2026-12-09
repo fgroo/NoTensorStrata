@@ -220,6 +220,11 @@ struct QsaState {
     bool kv_q4 = false;
     uint8_t* k_q4 = nullptr;
     uint8_t* v_q4 = nullptr;
+    /// `--kv nvfp4` (qsa_set_kv_nvfp4, kv_nvfp4.hpp): unrotated E2M1 + UE4M3FN scales, 144 B per cell and head - the
+    /// same row size as q4_0's, no rotation (the model was trained with this cache)
+    bool kv_nvfp4 = false;
+    uint8_t* k_nvfp4 = nullptr;
+    uint8_t* v_nvfp4 = nullptr;
     /// Hybrid K8V4: K in INT8 (unrotated - the scores stay exact), V in rotated Q4_0 (kv_q4.hpp): 816 B per cell.
     /// Uses k_q/k_scale + v_q4. Mode 0 only (no KV streaming, no ring); under this setting the MTP drafter's
     /// ring state stays plain INT8, so the block movers never see the hybrid layout.
@@ -323,12 +328,15 @@ bool qsa_kv_int8();
 /// PR #21: store K/V as Q4_0 after a Hadamard rotation (`--kv q4_0`): 576 B per cell, vs 1,056 in INT8.
 void qsa_set_kv_q4(bool enabled);
 bool qsa_kv_q4();
+void qsa_set_kv_nvfp4(bool enabled);
+bool qsa_kv_nvfp4();
 /// Hybrid K8V4 (`--kv k8v4`): K in INT8, V in rotated Q4_0 - 816 B per cell; streams with --kv-resident too.
 void qsa_set_kv_hybrid(bool enabled);
 bool qsa_kv_hybrid();
-/// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvHybrid).
+/// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvHybrid / kKvNvfp4).
 inline int qsa_kv_format(const QsaState& st) {
     if (st.kv_hybrid) return strata::kernels::kKvHybrid;   // K8V4: its own three runs (kv_stream.cu)
+    if (st.kv_nvfp4) return strata::kernels::kKvNvfp4;
     return st.kv_q4 ? strata::kernels::kKvQ4 : st.kv_int8 ? strata::kernels::kKvInt8 : strata::kernels::kKvF16;
 }
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
@@ -337,6 +345,22 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
 strata::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
                     int64_t cap, void* stream);
+/// How many rows of up to `cap` cells a streamed state resolves together: as many as fit its slots side by side,
+/// at least one. A row names at most ceil(cap / page_size) + 1 blocks (whole blocks, the partial threshold block,
+/// the tail), and a slot is never taken from a row the same call uses, so rows attended in one batch must fit
+/// `n_slots` together; a group smaller than the batch is resolved and attended before the next group's resolve
+/// can take its slots. A streamed state holds qsa_kv_resident_min() / page_size = 1,024 slots at the default
+/// floor, and kv_stream_resolve refuses fewer than its 1,024-thread block, so one row always fits.
+inline int64_t qsa_kv_resolve_rows(const QsaState& st, const ModelGeometry& g, int64_t cap) {
+    if (st.kv_mode != 1) return INT64_MAX;
+    const int64_t per_row = (cap + qsa_shapes(g).page_size - 1) / qsa_shapes(g).page_size + 1;
+    const int64_t rows = st.n_slots / per_row;
+    return rows < 1 ? 1 : rows;
+}
+/// Whether the `n_q` rows fit one resolve (qsa_kv_resolve_rows); false: the caller attends them a group at a time.
+inline bool qsa_kv_resolve_fits(const QsaState& st, const ModelGeometry& g, int64_t n_q, int64_t cap) {
+    return n_q <= qsa_kv_resolve_rows(st, g, cap);
+}
 /// Zeroes the pools AND the indexer, so a fresh sequence matches the reference's own `zeros()`.  The KV pool
 /// matters even for cells that are never attended, because `kv_gather` reads whatever the selection names.
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream);

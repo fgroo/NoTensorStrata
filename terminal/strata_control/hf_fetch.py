@@ -55,7 +55,9 @@ def _part_path(dst: Path) -> Path:
 
 
 def is_verified(dst: Path, spec: RemoteFileSpec) -> bool:
-    """True when `dst` exists with exact pinned size and matching `.done` stamp."""
+    """True when `dst` exists with exact pinned size and a `.done` stamp: the pinned one (its SHA-256 was matched once), or
+    the one that recorded an accepted upload of another revision - which is trusted only while the file's fingerprint
+    (first and last MiB) is still the one that was accepted."""
     mark = _done_path(dst)
     if not (dst.is_file() and mark.is_file()):
         return False
@@ -63,14 +65,42 @@ def is_verified(dst: Path, spec: RemoteFileSpec) -> bool:
         if dst.stat().st_size != spec.bytes:
             return False
         data = json.loads(mark.read_text(encoding="utf-8"))
-        return data.get("sha256") == spec.sha256 and int(data.get("bytes", -1)) == spec.bytes
+        if int(data.get("bytes", -1)) != spec.bytes:
+            return False
+        if data.get("accepted_unpinned"):
+            return bool(data.get("fingerprint")) and data.get("fingerprint") == fingerprint(dst)
+        return data.get("sha256") == spec.sha256
     except (OSError, ValueError, TypeError):
         return False
+
+
+def fingerprint(path: Path) -> str:
+    """A cheap tripwire, not a proof: the SHA-256 of the file's first and last MiB (the whole file when it is that small).
+    An accepted upload is remembered by it, so a file replaced or truncated-and-refilled under the same name and size
+    is seen again by the content check that took it."""
+    size = path.stat().st_size
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        h.update(f.read(min(size, 1 << 20)))
+        if size > 2 << 20:
+            f.seek(size - (1 << 20))
+        h.update(f.read(1 << 20) if size > 1 << 20 else b"")
+    return h.hexdigest()
 
 
 def write_done_mark(dst: Path, spec: RemoteFileSpec) -> None:
     tmp = dst.with_name(dst.name + ".done.tmp")
     tmp.write_text(json.dumps({"sha256": spec.sha256, "bytes": spec.bytes, "commit": spec.commit}), encoding="utf-8")
+    atomic.replace(tmp, _done_path(dst))
+
+
+def write_accepted_mark(dst: Path, spec: RemoteFileSpec, actual_sha256: str, why: str) -> None:
+    """The stamp of a file of the pinned size that is another upload of the same thing, taken on its content (`why`): it is
+    remembered by its OWN hash and fingerprint and under no commit, so nothing ever calls it the pinned file."""
+    tmp = dst.with_name(dst.name + ".done.tmp")
+    tmp.write_text(json.dumps({"sha256": actual_sha256, "bytes": spec.bytes, "commit": None, "pinned_commit": spec.commit,
+                               "pinned_sha256": spec.sha256, "accepted_unpinned": why, "fingerprint": fingerprint(dst)}),
+                   encoding="utf-8")
     atomic.replace(tmp, _done_path(dst))
 
 
@@ -85,11 +115,21 @@ def verify_file(dst: Path, spec: RemoteFileSpec) -> bool:
 
 
 def _find_local_candidate(spec: RemoteFileSpec, dst: Path, local_dirs: list[Path]) -> Path | None:
+    """Where the pinned file may already be: the layout's place, a local source folder (by its relative path, its repository path,
+    its name), and - since the downloads lie flat in the family folder (strata_control/layout.py, 08.12.) - one folder under the
+    family folder by its own name (a quant folder, engram/, MTP/, mmproj-vision/ of an earlier layout), by size."""
     candidates = [dst]
     for base in local_dirs:
         candidates.append(base / spec.local_rel)
         candidates.append(base / spec.remote_path)
         candidates.append(base / Path(spec.remote_path).name)
+    # (only while the layout's place is free: a file of the wrong size or hash THERE is the caller's error to raise, not
+    # something to quietly replace from a sibling folder)
+    name = Path(spec.remote_path).name
+    if not dst.exists() and dst.parent.is_dir():
+        for sub in sorted(dst.parent.iterdir()):
+            if sub.is_dir() and sub.name not in ("strata", ".cache"):
+                candidates.append(sub / name)
     for cand in candidates:
         try:
             if cand.is_file() and cand.stat().st_size == spec.bytes:
@@ -97,6 +137,16 @@ def _find_local_candidate(spec: RemoteFileSpec, dst: Path, local_dirs: list[Path
         except OSError:
             continue
     return None
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """A hard link when one filesystem holds both (a 27 GB shard adopted in no time and no room), a copy across two."""
+    try:
+        os.link(src, dst)
+        return
+    except OSError:
+        pass
+    shutil.copyfile(src, dst)
 
 
 def _copy_if_file_url(url: str, dst: Path) -> bool:
@@ -197,24 +247,36 @@ def fetch_file(
     dry_run: bool = False,
     progress_cb: Callable[[int, int], None] | None = None,
     log: Callable[[str], None] = print,
+    accept_unpinned: Callable[[Path], tuple[bool, str]] | None = None,
 ) -> Path:
-    """Ensure `spec` exists at `family_dir / spec.local_rel` with verified size and SHA-256."""
+    """Ensure `spec` exists at `family_dir / spec.local_rel` with verified size and SHA-256.
+
+    `accept_unpinned`: a file of the pinned size whose hash is another upload's is taken when this says, from its
+    content, that it is what the step needs (`(True, why)`; the Qwen4 shards: a later upload of the same model).  It is
+    said so, and remembered under its own hash."""
     spec.validate()
     dst = spec.target_path(family_dir)
     if is_verified(dst, spec):
-        log(f"  [ok] {spec.local_rel} (verified)")
+        mark = _done_path(dst)
+        try:
+            data = json.loads(mark.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            data = {}
+        note = f" (an earlier upload, accepted on its content: {data['accepted_unpinned']})" if data.get("accepted_unpinned") else ""
+        log(f"  [ok] {spec.local_rel} (verified{note})")
         return dst
 
     # Adopt already-present file on disk or in local source folders before any network I/O
     cand = _find_local_candidate(spec, dst, local_dirs or [])
     if cand is not None:
         log(f"  [check] verifying existing {cand} ...")
-        if sha256_file(cand) == spec.sha256:
+        got = sha256_file(cand)
+        if got == spec.sha256:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if cand.resolve() != dst.resolve():
                 if not dry_run:
                     part = _part_path(dst)
-                    shutil.copyfile(cand, part)
+                    _link_or_copy(cand, part)
                     atomic.replace(part, dst)
                     write_done_mark(dst, spec)
             else:
@@ -223,6 +285,14 @@ def fetch_file(
             log(f"  [ok] {spec.local_rel} (SHA-256 matched local file)")
             return dst
         if cand.resolve() == dst.resolve():
+            if accept_unpinned is not None:
+                ok, why = accept_unpinned(cand)
+                if ok:
+                    if not dry_run:
+                        write_accepted_mark(cand, spec, got, why)
+                    log(f"  [ok] {spec.local_rel}: {why}; it is another upload than the pinned one "
+                        f"(hash {got[:12]}..., pinned {spec.sha256[:12]}...)")
+                    return dst
             raise FetchError(
                 f"existing file {dst} has wrong SHA-256 (expected {spec.sha256[:12]}...)",
                 f"remove or replace {dst} and re-run setup",

@@ -24,7 +24,7 @@
     "--prefill",
     "auto",
     "--kv",
-    "fp16",
+    "nvfp4",
     "--pcie-frac",
     "0.30",
     "--prompt-cache-every",
@@ -60,10 +60,14 @@
     "/opt/rocm/lib"
   ],
   "vision": {
-    "exe": "build-vision/bin/strata-vision",
-    "mmproj": "__Q4ROOT__/mmproj-vision/mmproj-F16.gguf",
+    "exe": "build-vision-hip/bin/strata-vision-hip",
+    "cpu_exe": "build-vision/bin/strata-vision",
+    "mmproj": "__Q4ROOT__/mmproj-F16.gguf",
     "model": "",
-    "gpu": false,
+    "gpu": true,
+    "elastic": true,
+    "elastic_mib": 1024,
+    "elastic_idle_s": 180,
     "max_tokens": 300,
     "threads": "auto",
     "video": {
@@ -79,7 +83,7 @@
     "max_pairs": 64,
     "tokens_per_pair": 256
   },
-"backend": "hip",
+  "backend": "hip",
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "reasoning_effort_map": {
@@ -104,7 +108,7 @@
   },
   "sampling_off": {
     "temperature": 0.7,
-    "top_p": 0.80,
+    "top_p": 0.8,
     "top_k": 20,
     "min_p": 0.0,
     "presence_penalty": 1.5,
@@ -113,7 +117,7 @@
   "fit_max_tokens": true,
   "content_loop_recovery": "stop",
   "answer_room": true,
-  "_comment_vision": "the vision offload (owner, 05.12., per the README: 'How Vision Support Works'): the picture reader beside the model runs on the CPU and system RAM - gpu false, 8 threads = the physical cores, ~1.1-1.4 GB of RAM, zero VRAM; --vision is the bare flag in args; the launcher fills __Q4ROOT__ and roots the relative exe against its own tree (terminal/); notstrata with NO_VISION=1 removes the section for one start",
-  "_comment_max_context": "262144 (256K) = sweet spot on 64 GiB RAM + RX 6800 16 GiB with --kv-resident 32768 (~5.00 GiB host KV, +179 MiB VRAM idx/RoPE metadata vs 140K -> ~7,908 resident experts, ~27.8 GiB RAM free). 512K and 1M presets live in strata-qwen4-512k.json and strata-qwen4-1m.json.",
+  "_comment_vision": "vision (owner, 08.12.): the picture reader beside the model is the HIP tower (exe, gpu true) where ROCm's build packages built it - 186 ms a pair, ~913 MiB of VRAM at 300 image tokens - unloaded after elastic_idle_s without a picture (elastic; the next picture reloads it in ~2.6 s); the CPU reader (cpu_exe: 8 threads, ~1.1-1.4 GB of RAM, zero VRAM) is the fallback; --vision is the bare flag in args; the launcher fills __Q4ROOT__ and roots the relative exe against its own tree (terminal/); notstrata with NO_VISION=1 removes the section for one start",
+  "_comment_max_context": "262144 (256K) = sweet spot on 64 GiB RAM + RX 6800 16 GiB with --kv-resident 32768 and the KV cache in nvfp4 (5,760 B a token: ~1.41 GiB host KV at the full window; the fp16 cache was ~5.00 GiB and measured ~7,908 resident experts, ~27.8 GiB RAM free). 512K and 1M presets live in strata-qwen4-512k.json and strata-qwen4-1m.json.",
   "effort_position": "end"
 }

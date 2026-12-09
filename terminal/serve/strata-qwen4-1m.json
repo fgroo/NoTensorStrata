@@ -24,7 +24,7 @@
     "--prefill",
     "auto",
     "--kv",
-    "int8",
+    "nvfp4",
     "--pcie-frac",
     "0.30",
     "--prompt-cache-every",
@@ -60,10 +60,14 @@
     "/opt/rocm/lib"
   ],
   "vision": {
-    "exe": "build-vision/bin/strata-vision",
-    "mmproj": "__Q4ROOT__/mmproj-vision/mmproj-F16.gguf",
+    "exe": "build-vision-hip/bin/strata-vision-hip",
+    "cpu_exe": "build-vision/bin/strata-vision",
+    "mmproj": "__Q4ROOT__/mmproj-F16.gguf",
     "model": "",
-    "gpu": false,
+    "gpu": true,
+    "elastic": true,
+    "elastic_mib": 1024,
+    "elastic_idle_s": 180,
     "max_tokens": 300,
     "threads": "auto",
     "video": {
@@ -79,7 +83,7 @@
     "max_pairs": 64,
     "tokens_per_pair": 256
   },
-"backend": "hip",
+  "backend": "hip",
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "reasoning_effort_map": {
@@ -105,7 +109,7 @@
   },
   "sampling_off": {
     "temperature": 0.7,
-    "top_p": 0.80,
+    "top_p": 0.8,
     "top_k": 20,
     "min_p": 0.0,
     "presence_penalty": 1.5,
@@ -114,6 +118,6 @@
   "fit_max_tokens": true,
   "content_loop_recovery": "stop",
   "answer_room": true,
-  "_comment_max_context": "1048576 (1M) preset: native RoPE (no YaRN) + --kv int8 + --kv-resident 32768 (~10.31 GiB host K/V instead of 20.00 GiB fp16, ~330 MiB VRAM ring + 1.50 GiB VRAM metadata), conversation-cache-mib 2048 for 64 GiB RAM margin.",
+  "_comment_max_context": "1048576 (1M) preset: native RoPE (no YaRN) + --kv nvfp4 + --kv-resident 32768 (~5.62 GiB host K/V at the full window instead of 20.00 GiB fp16: 5,760 B a token), conversation-cache-mib 2048 for 64 GiB RAM margin.",
   "effort_position": "end"
 }

@@ -18,6 +18,21 @@ alone, with those tensors apart.  This tool writes one GGUF that is exactly that
 
 The output is a normal single-shard GGUF.  Use it as `--native` (and `--native-dense-gguf` where that is wanted);
 `--ple-gguf` keeps pointing at the original shard 1 so the PLE table is still found in shard 2.
+
+`--mtp-out` writes the MTP block the same file carries as the drafter's sidecar, the file tools/mtp_qwen4_rt.py
+takes instead of the 2.0 GB `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`:
+
+    python tools/qwen4_split_gguf.py --gguf model-00001-of-00002.gguf --out model-trunk40.gguf --mtp-out mtp.gguf
+    python tools/qwen4_split_gguf.py --gguf model-00001-of-00002.gguf --mtp-out mtp.gguf     # the sidecar alone
+
+  * the blocks [trunk, block_count) (`nextn_predict_layers` of them, `blk.40.*` here: the attention block, its
+    `blk.40.nextn.*` tensors, the indexer) plus `token_embd` and `output`, every tensor byte for byte under its
+    own name - the runtime reads `blk.40.*` and the merged `hc_*_down_inject` (it splits down/inject itself; the
+    MTP block is full attention, it has no `attn_qkv_gate` / `ssm_beta_alpha`), so nothing is split or renumbered.
+  * the source's KVs, verbatim except the shard's `split.*`: `block_count` 41 and `nextn_predict_layers` 1 as in
+    the published sidecar, which is what names `blk.40` and keeps the 41-entry per-layer arrays whole.
+
+`--mtp-out` on a file without an in-file MTP block is an error (exit 1) and nothing is written.
 """
 from __future__ import annotations
 
@@ -31,6 +46,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _paths import gguf_lib  # noqa: E402
 gguf = gguf_lib()
+
+# what tools/mtp_qwen4_rt.py reads besides the MTP block: the embedding and the head the drafter shares with the trunk
+MTP_SHARED = ("token_embd.weight", "output.weight")
 
 
 def merged_splits(meta: dict) -> dict:
@@ -70,48 +88,50 @@ def merged_splits(meta: dict) -> dict:
     return out
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--gguf", required=True, help="the model's shard 1")
-    ap.add_argument("--out", required=True)
-    a = ap.parse_args()
-    src = Path(a.gguf)
-    r = gguf.GGUFReader(str(src))
-    meta = {k: f.contents() for k, f in r.fields.items() if not k.startswith("GGUF.")}
-    arch = meta.get("general.architecture")
-    if arch != "qwen4exp":
-        print("this is %r, not a qwen4exp file" % (arch,))
-        return 1
-    p = "qwen4exp."
-    block_count = int(meta[p + "block_count"])
-    n_mtp = int(meta.get(p + "nextn_predict_layers", 0) or 0)
-    trunk = block_count - n_mtp
-    if n_mtp <= 0:
-        print("the file has no in-file MTP block (block_count %d); nothing to cut" % block_count)
-    splits = merged_splits(meta)
-    drop_prefix = "blk.%d." % trunk
+def in_mtp_block(name: str, trunk: int) -> bool:
+    """`blk.<l>.*` with l >= trunk: one of the MTP blocks, not a trunk layer."""
+    if not name.startswith("blk."):
+        return False
+    l, _, rest = name[4:].partition(".")
+    return bool(rest) and l.isdigit() and int(l) >= trunk
 
-    w = gguf.GGUFWriter(a.out, arch="qwen4exp")
-    w.data_alignment = r.alignment
-    written = 0
+
+def copy_kv(w, r, trunk: int | None) -> None:
+    """The source's KVs, without the shard's (split.*: the output is one file - split.count / split.no /
+    split.tensors.count would make the engine and the packer look for shards beside it).  `trunk` given: the trunk
+    view's edits (block_count, no nextn, the per-layer arrays cut); None: verbatim, for the MTP sidecar."""
+    p = "qwen4exp."
     for key, f in r.fields.items():
-        # The output is one shard: split.count / split.no / split.tensors.count of the source would make the
-        # engine and the packer look for shards beside it.
         if key.startswith("GGUF.") or key == "general.architecture" or key.startswith("split."):
             continue
         vtype = gguf.GGUFValueType(f.types[0])
         subtype = gguf.GGUFValueType(f.types[1]) if len(f.types) > 1 else None
         val = f.contents()
-        if key == p + "block_count":
-            val = trunk
-        elif key == p + "nextn_predict_layers":
-            continue
-        elif key in (p + "attention.compress_ratios", p + "attention.recurrent_layers"):
-            val = list(val)[:trunk]
+        if trunk is not None:
+            if key == p + "block_count":
+                val = trunk
+            elif key == p + "nextn_predict_layers":
+                continue
+            elif key in (p + "attention.compress_ratios", p + "attention.recurrent_layers"):
+                val = list(val)[:trunk]
         w.add_key_value(key, val, vtype, subtype)
 
+
+def write(w) -> None:
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
+def write_trunk(r, out: str, meta: dict, trunk: int, n_mtp: int) -> int:
+    splits = merged_splits(meta)
+    w = gguf.GGUFWriter(out, arch="qwen4exp")
+    w.data_alignment = r.alignment
+    copy_kv(w, r, trunk)
+    written = 0
     for t in r.tensors:
-        if t.name.startswith(drop_prefix) or t.name == "per_layer_token_embd.weight":
+        if in_mtp_block(t.name, trunk) or t.name == "per_layer_token_embd.weight":
             continue
         data = t.data
         if t.name in splits:
@@ -132,12 +152,61 @@ def main() -> int:
         if written % 64 == 0:
             print("%d tensors" % written, flush=True)
 
-    w.write_header_to_file()
-    w.write_kv_data_to_file()
-    w.write_tensors_to_file()
-    w.close()
+    write(w)
     print("wrote %s: %d tensors, trunk %d (+%d MTP left out), %d splits"
-          % (a.out, written, trunk, n_mtp, sum(len(v) for v in splits.values())))
+          % (out, written, trunk, n_mtp, sum(len(v) for v in splits.values())))
+    return 0
+
+
+def write_mtp(r, out: str, trunk: int, n_mtp: int) -> int:
+    w = gguf.GGUFWriter(out, arch="qwen4exp")
+    w.data_alignment = r.alignment
+    copy_kv(w, r, None)
+    written = nbytes = 0
+    for t in r.tensors:
+        if in_mtp_block(t.name, trunk) or t.name in MTP_SHARED:
+            w.add_tensor(t.name, t.data, raw_dtype=t.tensor_type)
+            written += 1
+            nbytes += t.n_bytes
+
+    write(w)
+    print("wrote %s: %d tensors, %d B - the %d MTP block(s) blk.%d..%d and %s, verbatim"
+          % (out, written, nbytes, n_mtp, trunk, trunk + n_mtp - 1, " / ".join(MTP_SHARED)))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--gguf", required=True, help="the model's shard 1")
+    ap.add_argument("--out", help="the trunk view (the 40-block qwen4exp file)")
+    ap.add_argument("--mtp-out", help="the in-file MTP block as the drafter's sidecar (tools/mtp_qwen4_rt.py --gguf)")
+    a = ap.parse_args()
+    if not a.out and not a.mtp_out:
+        ap.error("one of --out / --mtp-out")
+    src = Path(a.gguf)
+    r = gguf.GGUFReader(str(src))
+    meta = {k: f.contents() for k, f in r.fields.items() if not k.startswith("GGUF.")}
+    arch = meta.get("general.architecture")
+    if arch != "qwen4exp":
+        print("this is %r, not a qwen4exp file" % (arch,))
+        return 1
+    p = "qwen4exp."
+    block_count = int(meta[p + "block_count"])
+    n_mtp = int(meta.get(p + "nextn_predict_layers", 0) or 0)
+    trunk = block_count - n_mtp
+    if n_mtp <= 0:
+        if a.mtp_out:
+            print("the file has no in-file MTP block (block_count %d, no nextn_predict_layers): nothing to write to %s"
+                  % (block_count, a.mtp_out))
+            return 1
+        print("the file has no in-file MTP block (block_count %d); nothing to cut" % block_count)
+
+    if a.out:
+        rc = write_trunk(r, a.out, meta, trunk, n_mtp)
+        if rc:
+            return rc
+    if a.mtp_out:
+        return write_mtp(r, a.mtp_out, trunk, n_mtp)
     return 0
 
 

@@ -165,7 +165,7 @@ case "${1:-}" in
     PYTHONPATH="$TERMINAL_DIR" "$VENV_PY" -m strata_control.rocm_check --mode runtime --repo-root "$REPO_ROOT" --quiet-ok || true
     exec "$NOTSTRATA" setup "$@"
     ;;
-  doctor|select|models|use|pack|stop|heal|ram|parallel|q38|q38fn|q40|q40-512k|q40-1m|q40mid|ink|ink-fast|build|build-q4|build-vision|build-all|setup)
+  doctor|select|models|use|pack|stop|heal|ram|parallel|q38|q38fn|q40|q40[-_]*|q40mid|ink|ink-fast|build|build-q4|build-vision|build-all|setup)
     ensure_runtime_pkgs
     exec "$NOTSTRATA" "$@"
     ;;

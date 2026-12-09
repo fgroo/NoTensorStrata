@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from strata_control import vision_reader as VR
+
 #: The reserve a Windows Strix Halo config gets when nothing else gives one: the engine's own default (--vram-reserve-mib 700), written down so the engine's
 #: Windows floor of 2560 MiB does not replace it (G16).  The app's own reserve and the one pictures on write are 700 or more already, so this is one rule for
 #: every size on a single-card Windows Strix Halo (no size threshold: a new model of unknown size could hang the same way).
@@ -349,9 +351,10 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
                 ok(f"The expert cache is sized from the graphics memory ({f'{carve:g} GB ' if carve > 0 else ''}carve-out + shared), not from the RAM.")
     if vision != "none":
         args += ["--vision"]
-        if VISION[vision]["reserve_mib"]:
+        on_demand = VR.elastic(reader)             # the AMD reader on demand holds no VRAM while idle: nothing is reserved for it
+        if VISION[vision]["reserve_mib"] and not on_demand:
             args += ["--vram-reserve-mib", str(VISION[vision]["reserve_mib"])]
-        if vision == "gpu" and a.vram_reserve_mib is None and 0 < gpu.get("vram_gb", 0.0) <= 12.5:
+        if vision == "gpu" and not on_demand and a.vram_reserve_mib is None and 0 < gpu.get("vram_gb", 0.0) <= 12.5:
             # a tip only (recommend, never force): on a 12 GB card the encoder's 700 MiB can leave ~200 MiB free
             print(f"  tip: images on a {gpu['vram_gb']:.0f} GB card can leave little VRAM free; if a request stalls, "
                   f"run setup again with --vram-reserve-mib {VISION_GPU_SMALL_RESERVE_MIB}")
@@ -565,7 +568,6 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
                          "model": str(ready_paths(model, models_dir)["dense"] if ready else shards[0]),
                          "gpu": vision == "gpu", "max_tokens": vt}
         if reader is not None:                          # AMD: the HIP reader with the CPU reader behind it, or the CPU reader
-            from strata_control import vision_reader as VR
             cfg["vision"] = VR.vision_section(reader, cfg["vision"])
         if vision == "cpu":
             cfg["vision"]["threads"] = vision_threads()

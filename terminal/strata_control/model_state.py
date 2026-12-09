@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,6 @@ _ALIASES = {
     "q4": "q40",
     "q40": "q40",
     "q40mid": "q40",
-    "q40-512k": "q40",
-    "q40-1m": "q40",
     "q4_lite": "q40",
     "qwen4": "q40",
     "qwen4-35b-a3b": "q40",
@@ -35,8 +34,10 @@ _ALIASES = {
 
 
 def normalize_model(name: str) -> str:
-    """Map launcher/model spelling onto canonical isolation key (`q40`, `q38`, `ink`)."""
+    """Map launcher/model spelling onto canonical isolation key (`q40`, `q38`, `ink`).  The q40 presets carry their
+    context as a token after the preset (q40-512k, q40_1M - the launcher's spelling, either case): the family is q40."""
     key = (name or "").strip().lower()
+    key = re.sub(r"^q40[-_](256k|512k|1m|1024k|262144|524288|1048576)?$", "q40", key)   # the launcher's own spellings, nothing else
     if key in _ALIASES:
         return _ALIASES[key]
     raise ValueError(f"unknown model {name!r}; expected one of: q40, q38, ink")

@@ -23,7 +23,8 @@ math, facts, the long-context needle — every cut must pass; the runs held 0 ms
 | **Qwen3.8-Flash-Next** (UD-IQ1_S) | 976 | 933 | 68.2 | 59.2 | 59.9 | 15.3 GiB |
 
 Real agent traffic (thinking text) reads 72–113 tok/s on Qwen4 35B A3B, 48–57 tok/s on
-Qwen3.8-Flash-Next. The Flash-Next row is its validated 2026-12-03 posture (140K context) — the engine
+Qwen3.8-Flash-Next. The KV cache is nvfp4 on every context - the format comparison run (fp16 / int8 /
+q4_0 / nvfp4, same config): nvfp4 the fastest on every decode row, all formats PASS every gate. The Flash-Next row is its validated 2026-12-03 posture (140K context) — the engine
 unchanged since; Qwen4-35B-A3B is this cut's gate (256K context, the DFlash2 drafter).
 
 New in this fork:
@@ -31,9 +32,11 @@ New in this fork:
 - **RDNA2 kernels** — EXPDEC expert kernels, the IQ1/IQ2 expert family, the Wave32 DFlash2 Q4 GEMM; every change
   verified bitwise identical before it ships — the per-quant coverage: [docs/OPTIMIZED-QUANTS.md](docs/OPTIMIZED-QUANTS.md)
 - **DFlash2 speculative decoding** (lossless by construction: the verifier decides every token) and **256K
-  context by default** for q40 (`q40-512k` / `q40-1m` presets, opt-in int8 KV)
+  context by default** for q40 (`q40-512k` / `q40-1m` presets) — the KV cache is nvfp4 on every preset, a lossy
+  4-bit format ([docs/Q40.md](docs/Q40.md) has the numbers); `--kv fp16` restores the exact cache
 - **Video and image input on by default** — videos as temporal pairs (the model sees frame order), `file://` or
-  base64, no flags; `video=frames` / `no-vision` to change it
+  base64, no flags; `video=frames` / `no-vision` to change it. The picture reader runs on the GPU where ROCm's
+  build packages built it, unloaded after an idle spell; the CPU reader is the fallback
 - **A new, simpler file structure** — templated configs, per-model manifests and docs, setup state isolated per
   model in `~/.notensor/`
 

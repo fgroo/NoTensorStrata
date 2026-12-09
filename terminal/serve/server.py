@@ -519,6 +519,408 @@ PEER_STALL_S = _timeout_env("STRATA_PEER_STALL_S", 120.0)
 # ------------------------------------------------------------------------------------------------ engines
 
 
+# --- the release notice (the owner, 07.12., after the 12-07 release went out) --------------------------------
+# When the serve starts on a new version it owes every harness ONE deterministic "what's new" line: the launcher
+# exports the serve tree's exact tag (NOTENSOR_RELEASE) and its notes (NOTENSOR_RELEASE_NOTES - the release
+# commit's `Notes:` line, else its subject).  The first chat request after the start carries the notice as the
+# leading text of its reply, once per version (a stamp beside the setup state), identical text every time.
+# the state folder: the launcher's NOTENSOR_STATE_DIR override, else ~/.notensor - every notice file below lives in it,
+# so a scratch state dir (a test run, a side-port serve) never touches the person's real stamp (09.12.: the suite's runs
+# and the live serve wrote one file; a lost update between them left the real stamp holding test state)
+STATE_DIR = Path(os.environ.get("NOTENSOR_STATE_DIR") or (Path.home() / ".notensor")).expanduser()
+SEEN_RELEASE = STATE_DIR / "seen-release.json"   #: the notice state (per notice: deliveries, last emit, seen keys)
+RELEASE_OPT_OUT = STATE_DIR / "release-notice.opt-out"  #: touch this file: the whole feature goes quiet
+UPDATE_ALERT_FILE = STATE_DIR / "agent-update-alert"   #: the operator's alert file (the wa
+UPDATE_ALERT_FILE_LEGACY = STATE_DIR / "agent-patch-notes"  #: the old name - read for one release
+PATCH_NOTES_SHIPPED = Path(__file__).resolve().parents[2] / "PATCH-NOTES.md"  #: the tree's own notes (ships with every update; the same format)tcher parses it)
+NOTICE_MAX_DELIVERIES = 3    #: a notice is delivered at most this many times before it retires
+NOTICE_COOLDOWN_S = 3600.0   #: the minimum gap between two deliveries of the same notice (the anti-annoyance)
+NOTICE_CHECK_EVERY_S = 30.0  #: the new-commit check's cadence (local git only - never the network)
+NOTICE_ALERT_CHECK_S = 3600.0   #: the agent-update-alert's cadence (DEFAULT-ON: an ls-remote ping once an
+                                #: hour while the serve runs; NOTENSOR_UPDATE_ALERT=0 stands the whole
+                                #: alert down; NOTENSOR_UPDATE_ALERT_S overrides the gap)
+                                 #: pulled, the tree untouched; offline it fails and is skipped silently
+NOTICE_TICK_S = 0.5          #: the watcher's poll tick (the notes file and the arm latency)
+
+NO_NOTICE_HEADER = "X-Strata-No-Notice"   #: a probe's per-request opt-out: the notice is skipped and NOT consumed
+
+
+def release_notice_sentence(tag: str, notes: str) -> str:
+    """The deterministic notice for a tag and its notes - identical every time, never sampled.  Three
+    sections joined by blank-blank: the ALERT (what happened), the WHAT'S-NEW (the release's own
+    words), the FLOW (how to update once) - the decorated frame draws each as its own box."""
+    notes = (notes or "").strip()
+    alert = f"[automatic notice from the Strata serve, not the model] NoTensorStrata {tag}: new commits are in."
+    body = notes if notes else "the release commit's Notes: line carries the what's-new (git log)."
+    flow = ("To update a running serve without a stranded request, see docs/UPDATE.md. The serve hears your "
+            "next turn: \"remind me later\" (it comes back at the next start), \"don't ask again\" (never "
+            "announced again), or \"do it automatic\" (this serve updates itself). Have fun context maxxing! 🎉")
+    return f"{alert}\n\n\n{body}\n\n\n{flow}"
+
+
+def release_notice_text() -> tuple[str, str]:
+    """(tag, notice) out of the launcher's environment; ("", "") = untagged tree: no notice, ever."""
+    tag = (os.environ.get("NOTENSOR_RELEASE") or "").strip()
+    if not tag:
+        return "", ""
+    return tag, release_notice_sentence(tag, os.environ.get("NOTENSOR_RELEASE_NOTES") or "")
+
+
+def parse_patch_notes(raw: str) -> tuple[str, str]:
+    """An update-alert file: the first line `release: <tag>`, the rest the message."""
+    lines = raw.strip().splitlines()
+    if not lines:
+        return "", ""
+    m = re.match(r"\s*release:\s*(\S+)\s*$", lines[0])
+    if not m:
+        return "", ""
+    return m.group(1), "\n".join(lines[1:]).strip()
+
+
+def poll_patch_notes(svc, path, last):
+    """One watcher tick for the message file: changed -> re-read the operator's message (the first line
+    `release: <tag>` names the tag label; the rest is the notice).  The message alone arms nothing - the
+    TRIGGER is check_new_commits (a new commit on the serve tree)."""
+    st = path.stat()
+    key = (st.st_mtime_ns, st.st_size)
+    if key == last:
+        return last
+    tag, notes = parse_patch_notes(path.read_text(encoding="utf-8"))
+    svc.notice_tag = tag
+    svc.notice_message = notes
+    return key
+
+
+def _tag_delivered(svc, tag: str) -> bool:
+    """A tag that was delivered (the state's key holds it with deliveries on the clock) or retired
+    (seen_keys) stands down - the shipped file must not preempt the channel with it again."""
+    st = svc.notice_state or {}
+    return tag in (st.get("seen_keys") or []) or (st.get("key") == tag and st.get("deliveries", 0) >= 1)
+
+
+def watch_release_notes(svc, path: Path, git_root: Path | None, stop):
+    """One message channel, two triggers: the OPERATOR's file (~/.notensor/agent-update-alert or
+    NOTENSOR_UPDATE_ALERT_FILE) carries the what's-new text, and check_new_commits arms it - locally
+    (a new HEAD on the tree) or remotely (the agent-update-alert: ls-remote, then the fetched release
+    commit's Notes: line). The stamp is per key: a delivered alert never re-delivers."""
+    ticks = 0
+
+    def poll_tick():
+        try:
+            tag, notes = parse_patch_notes(path.read_text(encoding="utf-8"))
+            if tag:
+                svc.notice_tag = tag
+                svc.notice_message = notes
+        except (OSError, ValueError):
+            pass
+
+    try:
+        poll_tick()                                           # the message, if a file exists already
+        if git_root:
+            svc.check_new_commits(git_root)                  # the baseline / a resumed cycle
+    except (OSError, ValueError):
+        pass
+    while not stop.is_set():
+        stop.wait(NOTICE_TICK_S)
+        ticks += 1
+        poll_tick()
+        if git_root and ticks % max(1, int(NOTICE_CHECK_EVERY_S / NOTICE_TICK_S)) == 0:
+            try:
+                svc.check_new_commits(git_root)
+            except (OSError, ValueError):
+                pass
+
+
+def notice_opted_out() -> bool:
+    """The standing opt-out: the opt-out file exists, or NOTENSOR_RELEASE_NOTICE=0 at start."""
+    return RELEASE_OPT_OUT.is_file() or os.environ.get("NOTENSOR_RELEASE_NOTICE") == "0"
+
+
+def load_notice_state() -> dict:
+    try:
+        st = json.loads(SEEN_RELEASE.read_text(encoding="utf-8-sig"))
+        if isinstance(st, dict):
+            return st
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def save_notice_state(state: dict) -> None:
+    try:
+        SEEN_RELEASE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SEEN_RELEASE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(SEEN_RELEASE)
+    except OSError:
+        pass
+
+
+# The notice rides THE SAME STREAM as the model's tokens, as its own delimited block at the head of the reply -
+# the channel every harness already reads (the owner: "use the same request as the model uses when streaming").
+# The chunk that carries it is also marked `strata_notice` for a machine filter.  The cache: the reply becomes
+# the next request's FRESH region whatever it contains, so a stable one-time block at its head invalidates no
+# cached prefix - it costs its own ~40 tokens of prefill, once per version.
+NOTICE_GAP = "\n\n"          #: the notice's block separator; the model's text follows it
+
+NOTICE_WIDTH = 64            #: the banner's frame width (the text wraps inside it)
+NOTICE_ANIMATE_S = 0.18      #: the line-by-line reveal's pace (0 = the whole block at once)
+#: An emoji's cell width is the viewer font's, not the server's: the owner's terminal draws the party-popper one cell
+#: narrow and the bell two (the first "one space too much", then "the space is still missing"), a standard terminal draws
+#: both two.  No server can know a font - it can be told: NOTICE_FRAME_NARROW lists the characters the terminal draws one
+#: cell narrow (the frame counts them one), and every row still closes on the same column on that terminal.  The tell
+#: reads NOTICE_FRAME_NARROW from the environment, else the state file notice-frame-narrow - a tell that needs no
+#: launcher and can be changed without a serve restart (the owner's: since 09.12.).  The tell may also carry the token
+#: EMOJI: every emoji char counts one cell - the owner's terminal draws the whole emoji range one narrow (the bell in
+#: the title and the party-popper in the body, 09.12.: "missing one space" with only the popper told).
+NOTICE_TELL_EMOJI = "EMOJI"
+NOTICE_EMOJI_CHARS = re.compile(
+    "[\U0001F000-\U0001FAFF\U0001FC00-\U0001FFFD\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF\u24C2\u3030\u303D"
+    "\u3297\u3299\u00A9\u00AE\u203C\u2049\u2122\u2139\u2934\u2935\uFE0F\u200D\u20E3]")
+
+
+def notice_frame_narrow() -> tuple[frozenset[str], bool]:
+    """The frame's width tell: NOTICE_FRAME_NARROW in the environment (the env wins when set), else the state file
+    notice-frame-narrow - a tell that needs no launcher and can be changed without a serve restart.  It names the
+    characters the viewer draws one cell narrow (one per line or as a string); the token EMOJI widens it to every
+    emoji char.  ((empty, False) = none: the standard widths stand)."""
+    chars = os.environ.get("NOTICE_FRAME_NARROW")
+    if chars is None:
+        try:
+            chars = (STATE_DIR / "notice-frame-narrow").read_text(encoding="utf-8")
+        except OSError:
+            chars = ""
+    return frozenset(ch for ch in chars if not ch.isspace()), NOTICE_TELL_EMOJI in chars
+
+
+def decorate_notice(notice: str) -> str:
+    """The stream-only design layer (the owner, 08.12. late: "go freaky with designs and colored stream"): the
+    notice as ANSI-colored banners in the terminal - deterministic bytes for the same text.  The notice's own
+    sections (three newlines in a row - the owner: "create new borders when three newlines in a row") each get
+    their own border, the LAST box being the patch-notes box and carrying the docs/UPDATE.md row; every row is
+    a closed box row (the owner, 09.12.: "now the right side have a open border. i cant take this anymore"), the
+    emoji stay in the frame (09.12.: "why are the emojis and colors missing now"), and NOTICE_FRAME_NARROW
+    names the characters the viewer's terminal draws one cell narrow (or the token EMOJI: the whole emoji range) so
+    the rows still line up there; inside a
+    section an indented line is kept as written (the phrase list), plain text re-wraps to the rail by DISPLAY width
+    (an emoji counts len 1, renders two - the wrap must count what the row draws), a blank line is a blank row.  Only the wire gets this: /health, the stamp and the notes
+    file stay the plain sentence.  A client that does not render ANSI sees the rail and rules as text - still
+    unmistakably not the model's words."""
+    width = max(NOTICE_WIDTH, 40)
+    inner = width - 4
+    frame, txt = "\x1b[1;95m", "\x1b[0m"          # bold magenta frame, reset
+    body_c, dim = "\x1b[1;96m", "\x1b[2m"         # bold cyan text, dim
+    title = "🔔 STRATA · AUTOMATIC NOTICE · not the model"
+
+    def wide(line: str) -> int:
+        import unicodedata
+        return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in line)
+
+    narrow, emoji_all = notice_frame_narrow()
+
+    def wide(line: str) -> int:                 # noqa: F811 - the standard widths, less the ones this terminal draws narrow
+        import unicodedata
+        return sum(1 if ch in narrow or (emoji_all and NOTICE_EMOJI_CHARS.match(ch))
+                   else (2 if unicodedata.east_asian_width(ch) in "WF" else 1) for ch in line)
+
+    def row(line: str, color: str = body_c) -> str:
+        return frame + "│ " + txt + color + line + txt + " " * max(0, inner - wide(line)) + frame + " │" + txt
+
+    def wrap_display(ln: str, subsequent: str = "") -> list[str]:
+        """Greedy word wrap by DISPLAY width: textwrap counts len(), and an emoji counts len 1 but renders two cells -
+        a fragment wrapped to the rail by len can overflow the rail by the emoji's extra cell and push that row's right
+        border out of column (the gap next to the party emoji).  A word wider than the rail is hard-broken."""
+        rows: list[str] = []
+        indent, cur = "", ""
+        for w in ln.split():
+            if cur:
+                if wide(indent + cur) + 1 + wide(w) <= inner:
+                    cur += " " + w
+                    continue
+                rows.append(indent + cur)
+                indent = subsequent
+                cur = ""
+            if wide(indent + w) > inner:                    # the word alone overflows the rail: hard-break it
+                chunk = ""
+                for ch in w:
+                    if wide(indent + chunk + ch) > inner:
+                        rows.append(indent + chunk)
+                        indent = subsequent
+                        chunk = ch
+                    else:
+                        chunk += ch
+                cur = chunk
+            else:
+                cur = w
+        if cur:
+            rows.append(indent + cur)
+        return rows
+
+    def section_rows(text: str) -> list[str]:
+        rows: list[str] = []
+        for ln in text.splitlines():
+            ln = ln.rstrip().replace("`", "")    # markup, not content: a markdown client draws the code span without it
+            if not ln:
+                rows.append(row(" ", dim))                  # a blank line: a blank row inside the box
+            elif ln[:1] in (" ", "\t"):
+                # an indented line: kept as a list row, wrapped with a hanging indent (the phrase list)
+                for piece in wrap_display(ln, "  ") or [""]:
+                    rows.append(row(piece))
+            else:
+                for piece in wrap_display(ln) or [""]:
+                    rows.append(row(piece))
+        return rows
+
+    sections = [s for s in re.split(r"\n[ \t]*\n[ \t]*\n", notice.strip()) if s.strip()]
+    if sections and "docs/UPDATE.md" not in notice:
+        # the pointer row rides the LAST box - but only when the notice text does not already name the doc
+        # (the builder's sentences name docs/UPDATE.md themselves since 820bd0cd6 - only a notice whose
+        # text never mentions the doc gets the pointer row)
+        sections[-1] = sections[-1] + "\ndocs/UPDATE.md - update without stranding the session"
+    if os.environ.get("NOTENSOR_NOTICE_PLAIN") == "1" or (STATE_DIR / "notice-plain").is_file():
+        # the zero-risk fallback (the owner's alignment chase, 09.12. night): indented plain text - no frame, no
+        # color, nothing a font can shift; the sections keep their blank-line separation
+        return "\n\n".join("\n".join(("  " + ln).rstrip() for ln in sec.splitlines() if ln.strip()) for sec in sections) + "\n"
+    out = [frame + "╭" + "─" * (width - 2) + "╮" + txt,
+           row(" " * max(0, (inner - wide(title)) // 2) + title)]   # centered by DISPLAY width: the emoji renders 2, len() says 1
+    for si, sec in enumerate(sections):
+        if si:
+            out += [frame + "╰" + "─" * (width - 2) + "╯" + txt, "", frame + "╭" + "─" * (width - 2) + "╮" + txt]
+        out += section_rows(sec)
+    out.append(frame + "╰" + "─" * (width - 2) + "╯" + txt)
+    return "\n".join(out) + "\n\n"
+
+
+def openai_notice_chunks(chunks, svc, opt_out=False):
+    """The notice rides the same stream as the model's tokens, taken lazily: at the request's head, or spliced
+    at the next chunk boundary when the watcher arms it mid-stream.  The carrying chunk is marked
+    `strata_notice`; the model's chunks follow unchanged."""
+    it = iter(chunks)
+    first = None
+    while first is None:                     # the keep-alives (None) pass; the first real chunk carries the ids
+        try:
+            first = next(it)
+        except StopIteration:
+            return
+    delivered = False
+    lines = []
+    line_at = 0
+
+    def take_lines():
+        """The notice's banner lines when a notice is ready (taken once); [] when nothing is pending.  The
+        caller yields them PACED (NOTICE_ANIMATE_S between the lines: the frame draws itself in the client)."""
+        nonlocal delivered, lines, line_at
+        if delivered:
+            return True                                  # already revealing: keep pacing the rest
+        notice, mark = svc.take_release_notice(opt_out)
+        if not notice:
+            return False
+        delivered = True
+        lines = decorate_notice(notice).split("\n")
+        line_at = 0
+        mark()                                           # the buffer is committed: every line will be yielded
+        return True
+
+    def next_line_chunk():
+        nonlocal line_at
+        line = lines[line_at]
+        line_at += 1
+        tail = "\n\n" if line_at >= len(lines) else "\n"
+        return {"id": first.get("id", ""), "object": "chat.completion.chunk", "created": first.get("created", 0),
+                "model": first.get("model", ""), "strata_notice": True,
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": line + tail},
+                             "finish_reason": None}]}, NOTICE_ANIMATE_S if line_at < len(lines) else 0.0
+
+    if take_lines():
+        while line_at < len(lines):
+            chunk, pace = next_line_chunk()
+            yield chunk
+            if pace and NOTICE_ANIMATE_S > 0:
+                time.sleep(pace)
+    yield first
+    for c in it:
+        if take_lines():
+            while line_at < len(lines):
+                chunk, pace = next_line_chunk()
+                yield chunk
+                if pace and NOTICE_ANIMATE_S > 0:
+                    time.sleep(pace)
+        yield c
+
+
+def anthropic_notice_events(events, svc, opt_out=False):
+    """The notice opens the answer's first TEXT content block (a thinking reply's first block is a THINKING
+    block - a text_delta inside it is malformed for strict clients); the message_start copy carries
+    `strata_notice: true` for a machine filter; a watcher arm mid-block splices after that block's next delta."""
+    marked = False
+    delivered = False
+    text_idx = None
+
+    def splice(idx):
+        """The notice as paced text deltas: the frame draws itself inside the text block."""
+        nonlocal delivered
+        if delivered:
+            return
+        notice, mark = svc.take_release_notice(opt_out)
+        if not notice:
+            return
+        delivered = True
+        lines = decorate_notice(notice).split("\n")
+        for i, line in enumerate(lines):
+            tail = "\n\n" if i == len(lines) - 1 else "\n"
+            yield ("content_block_delta", {"type": "content_block_delta", "index": idx,
+                                           "delta": {"type": "text_delta", "text": line + tail}})
+            if i < len(lines) - 1:
+                time.sleep(NOTICE_ANIMATE_S)
+        mark()
+
+    for item in events:
+        if not marked and item is not None and item[0] == "message_start":
+            marked = True
+            name, e = item
+            yield (name, {**e, "message": {**e.get("message", {}), "strata_notice": True}})
+            continue
+        if not delivered and item is not None and item[0] == "content_block_start" \
+                and (item[1].get("content_block") or {}).get("type") == "text":
+            text_idx = item[1].get("index", 0)
+        yield item
+        if not delivered and item is not None and text_idx is not None \
+                and item[0] in ("content_block_start", "content_block_delta"):
+            for n in splice(text_idx):
+                yield n
+
+
+def responses_notice_events(events, svc, opt_out=False):
+    """The notice leads the answer's first response.output_text.delta (the emitted copy only; the assembler's
+    own text is internal, so a collected reply is prefixed by responses_notice_prefix instead)."""
+    done = False
+    for e in events:
+        if not done and e is not None and e.get("type") == "response.output_text.delta":
+            notice, mark = svc.take_release_notice(opt_out)
+            if notice:
+                done = True
+                lines = decorate_notice(notice).split("\n")
+                original = e.get("delta") or ""
+                for i, line in enumerate(lines):
+                    tail = "\n\n" if i == len(lines) - 1 else "\n"
+                    content = line + tail + (original if i == len(lines) - 1 else "")
+                    yield {**e, "delta": content}
+                    if i < len(lines) - 1:
+                        time.sleep(NOTICE_ANIMATE_S)
+                continue
+        yield e
+
+
+def responses_notice_prefix(reply: dict, notice: str) -> dict:
+    """The non-stream Responses reply: the decorated notice in front of the first output_text part."""
+    for item in reply.get("output") or []:
+        for part in item.get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "output_text":
+                part["text"] = decorate_notice(notice) + (part.get("text") or "")
+                return reply
+    return reply
+
+
 class MockEngine:
     """Replays a scripted completion (text) as token ids, one per step, then the end-of-turn token.  Given a list of
     scripts, each request gets the next one and the last one repeats (a tool call, then the answer after it)."""
@@ -1417,6 +1819,51 @@ class StrataEngine:
                 return out
             if time.time() > deadline:
                 raise EngineDied("the engine did not answer the VRAM command")
+
+    def _elastic(self, cmd: str, timeout: float = 60.0) -> dict:
+        """`ELASTIC_RELEASE` / `ELASTIC_ARM <mib>` between requests (the caller holds the service's FIFO): the engine
+        frees or re-takes the picture reader's pad it loaded with (--vision-elastic-mib, secure elastic).
+        -> the engine's figures (vram_free_mib, and mib when armed); raises ValueError with the engine's reason
+        (e.g. no pad: the engine was started without --vision-elastic-mib), EngineDied when it ended."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        self.proc.stdin.write(cmd + "\n")
+        self.proc.stdin.flush()
+        deadline = time.time() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty:
+                raise EngineDied(f"the engine did not answer {cmd.split()[0]}") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            line = line.strip()
+            if line.startswith("ERR"):
+                raise ValueError(line[4:].strip() or f"the engine refused {cmd.split()[0]}")
+            if line.startswith("ELASTIC "):
+                out = {}
+                for kv in line.split()[1:]:
+                    if "=" not in kv:        # "released" / "armed": the state word, not a figure
+                        continue
+                    k, _, v = kv.partition("=")
+                    out[k] = int(v) if v.lstrip("-").isdigit() else v
+                if "vram_free_mib" in out:
+                    self.info["vram_free_mib"] = out["vram_free_mib"]
+                return out
+            if time.time() > deadline:
+                raise EngineDied(f"the engine did not answer {cmd.split()[0]}")
+
+    def elastic_release(self, timeout: float = 60.0) -> dict:
+        """The picture reader's pad out (the engine's --vision-elastic-mib allocation freed), so the reader's spawn
+        finds the room.  The caller holds the service's FIFO (a request must not run while the pad is out)."""
+        with self._exclusive_control():
+            return self._elastic("ELASTIC_RELEASE", timeout)
+
+    def elastic_arm(self, mib: int | None = None, timeout: float = 60.0) -> dict:
+        """The pad back: the engine allocates the picture reader's room again (the reader is idle/gone).
+        mib None: the size the engine loaded with."""
+        with self._exclusive_control():
+            return self._elastic("ELASTIC_ARM" + ("" if mib is None else f" {int(mib)}"), timeout)
 
     def pen_from_key(self, orig_len: int, prompt_len: int) -> str:
         """` pen_from=N` for a leg that continues a request (prompt + what it generated): where the reply began, Strata's penalty window start. The all-cards split engine
@@ -3224,6 +3671,14 @@ class Vision:
         self.elastic = cfg.get("elastic") is True
         self.elastic_mib = self.elastic_ask_mib(cfg, self.max_tokens)
         self.elastic_idle_s = float(cfg.get("elastic_idle_s") or 120)
+        # The VRAM shed floor (08.12. night, the owner's second desktop crash): when free VRAM is under this and
+        # the GPU reader is resident, the reader unloads NOW instead of waiting out elastic_idle_s - the desktop's
+        # compositor dies first when the card runs out (kwin's 5.2 MiB / 2 MiB-aligned buffer failed at ~1 GiB
+        # free).  The next picture reloads the reader.  0 = off; the default prices one reader's room of headroom.
+        try:
+            self.shed_free_mib = int(cfg.get("shed_free_mib") or 1200)
+        except (TypeError, ValueError):
+            self.shed_free_mib = 1200
         if not lazy and not self.elastic:
             try:
                 self._start()
@@ -3275,6 +3730,27 @@ class Vision:
             args.append("--native-video")
             args += ["--video-max-tokens", str(int(cfg.get("video_max_tokens") or 256))]
         return args
+
+    def demote_to_cpu(self) -> bool:
+        """The hierarchy's demote rung (08.12. night, the owner: "just offloads into system ram, like hierarchy"):
+        under VRAM pressure the GPU reader steps down and the CPU reader (system RAM, no VRAM) takes the pictures
+        - video keeps working, slower - and the GPU reader's ~0.9 GiB goes back to the card.  False when there is
+        no CPU reader to step down to."""
+        if getattr(self, "on_cpu", False) or getattr(self, "cpu_only", False) or not getattr(self, "fallback", None):
+            return False
+        self.unload()
+        self.spawn, self.fallback, self.on_cpu = self.fallback, None, True
+        return True
+
+    def can_promote_to_gpu(self) -> bool:
+        """Demoted and a GPU reader is available: promotable when the card has headroom again."""
+        return bool(getattr(self, "on_cpu", False) and getattr(self, "gpu_spawn", None))
+
+    def promote_to_gpu(self):
+        """Step back up: the next start is the GPU reader again (a failed GPU start still falls back to the
+        CPU reader, as always)."""
+        if self.can_promote_to_gpu():
+            self.spawn, self.on_cpu = self.gpu_spawn, False
 
     def _ensure_dir(self) -> bool:
         """#3370: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder is unloaded; the next
@@ -3959,6 +4435,18 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             note += " and --vram-reserve-mib 700"
         print(f'[strata] the config has a "vision" section but no --vision in its args: {note} (run setup again with '
               "--vision to write them)", flush=True)
+    # secure elastic (08.12., the owner's rule - the reader's room is never free VRAM): an elastic GPU reader's room
+    # is the engine's pad (--vision-elastic-mib, carved out of the expert cache's budget at load); the serve releases
+    # it for the reader's spawn and arms it again on idle (_vision_up / _vision_idle_down).  The person's own flag in
+    # the args wins; a config without an elastic GPU reader starts no pad - today's behaviour.
+    if isinstance(cfg.get("vision"), dict) and cfg["vision"].get("elastic") and cfg["vision"].get("gpu") \
+            and "--vision-elastic-mib" not in args:
+        try:
+            pad_mib = Vision.elastic_ask_mib(cfg["vision"], Vision.token_limit(cfg["vision"]))
+        except Exception:                                    # noqa: BLE001 - no pad degrades to today's room check
+            pad_mib = 0
+        if pad_mib > 0:
+            args += ["--vision-elastic-mib", str(pad_mib)]
     # native video v2 (the config's "video" block): the engine takes --native-video when the mode asks for it - an
     # explicit "native" always (a build without the flag refuses loudly), an "auto" only when this binary itself
     # advertises the feature (its INFO native_video marker), so an old build keeps running as frames
@@ -4447,7 +4935,34 @@ INKLING_REWRAP_BUDGET = 512
 INKLING_ANSWER_OPENER = "<|message_model|><|content_text|>"     # what opens the model's text turn (finish_prompt's, the empty-reply retry's)
 
 
+def request_log_path(engine_log) -> str | None:
+    """The per-request record file beside the engine's log - <its folder>/requests-<its stem>.jsonl (08.12.: the owner, after a
+    restart, had no trace of a session that felt like "holes in the attention"; the finish reason, the reasoning recoveries,
+    the tokens and the speeds of every request now land in a file).  None when the engine has no log: nothing is written that
+    the person did not ask for by naming one."""
+    try:
+        path = Path(engine_log.name)
+    except (AttributeError, TypeError):
+        return None
+    if str(path) in (os.devnull, "/dev/null"):
+        return None
+    return str(path.with_name("requests-" + path.stem + ".jsonl"))
+
+
 class Service:
+    def log_request(self, record: dict) -> None:
+        """One JSON line per finished request in self.request_log (request_log_path); a failure to write it is never felt."""
+        if not self.request_log:
+            return
+        keys = ("time", "duration_s", "finish", "prompt_tokens", "reused", "output_tokens", "reasoning_recoveries",
+                "reasoning_repeat_coverage", "prompt_ms", "decode_ms", "decode_tok_s", "drafts_offered", "drafts_accepted",
+                "hit_rate", "pcie_share")
+        try:
+            with open(self.request_log, "a", encoding="utf-8") as f:
+                f.write(json.dumps({k: record.get(k) for k in keys}) + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
+
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  sampling_defaults_off: dict | None = None, fit_max_tokens: bool = True, video: dict | None = None):
@@ -4529,6 +5044,7 @@ class Service:
         self.api_requests = collections.deque(maxlen=100)  # bounded I/O in memory; no headers or API keys
         self.request_trace = threading.local()
         self.history = collections.deque(maxlen=500)    # the last finished requests, newest last (GET /metrics)
+        self.request_log = request_log_path(getattr(engine, "log", None))   # one line a finished request, beside the engine's log
         # since the server started (the Monitor's totals, issue #35)
         self.totals = {"since": time.time(), "requests": 0, "prompt_tokens": 0, "reused": 0, "output_tokens": 0,
                        "prompt_ms": 0.0, "decode_ms": 0.0,
@@ -4559,7 +5075,20 @@ class Service:
         self.before_load_strict = False                  # #1997: refuse (503) whenever it fails
         self.vram_reserve = None                         # #533: the last POST /v1/vram reserve (None: the start's)
         self.vram_reserve_asked = False                  # a POST /v1/vram was made (vram_reserve None is then asked)
+        tag, notice = release_notice_text()
+        self.release = tag or None                       # the serve tree's tag ("": a dev tree, no notice)
+        self.notice_state = load_notice_state()          # the shared notice state (commit baseline, deliveries)
+        self.notice_key = None
+        self.notice_deliveries = 0
+        self.notice_last_emit = 0.0
+        self.notice_cooldown_s = NOTICE_COOLDOWN_S
+        self.notice_message = None                       # the agent-update-alert message (the watcher refreshes it)
+        self.notice_tag = None
+        self.release_notice_pending = notice if notice and not notice_opted_out() else None
+        if self.release_notice_pending:
+            self.notice_key = tag
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
+        self.vision_pad_out = False                      # secure elastic: the engine's --vision-elastic-mib pad is out (the reader's spawn has the room)
         self.vision_no_shrink = False                    # the engine said its cache never shrinks (no --vram-elastic)
         self.vision_no_shrink_said = False
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
@@ -5038,6 +5567,17 @@ class Service:
         has no such command: it answered "VRAM n" with its usage text ("expected: GEN <max_new> ..."), 0.2.15 release test."""
         return "vram_elastic" in (getattr(self.engine, "info", None) or {})
 
+    def _engine_has_vision_pad(self) -> bool:
+        """Does the running engine hold the picture reader's pad (--vision-elastic-mib, secure elastic)?  The INFO line
+        says so (vision_elastic_mib > 0).  On a pad engine the reader's room is never free VRAM: _vision_up releases
+        the pad for the reader's spawn instead of asking the expert cache, and a released pad IS the room - the room
+        check reads no free-VRAM figure at all."""
+        info = getattr(self.engine, "info", None) or {}
+        try:
+            return int(info.get("vision_elastic_mib") or 0) > 0
+        except (TypeError, ValueError):
+            return False
+
     def _vision_up(self):
         """The image turn's start for an elastic encoder that is not running (the caller holds self.fifo): the expert
         cache first keeps the encoder's elastic_mib of VRAM free on top of the reserve, then the encoder starts (load and
@@ -5057,7 +5597,17 @@ class Service:
             return
         if self.loaded() and not self._engine_has_vram_command():
             self.vision_no_shrink = self.vision_no_shrink_said = True      # the Qwen3.6 engine: no VRAM command (it would answer with its usage text)
-        if hasattr(self.engine, "vram") and self.loaded() and not self.vision_no_shrink:
+        if self.loaded() and self._engine_has_vision_pad() and hasattr(self.engine, "elastic_release"):
+            # secure elastic: the pad is the reader's room; the spawn takes the pad's room, not free VRAM
+            try:
+                out = self.engine.elastic_release()
+                self.vision_pad_out = True
+                self.vision_held = True
+                print(f"[strata] images: the picture reader's pad is out ({out.get('vram_free_mib')} MiB of VRAM free "
+                      "for the spawn)", flush=True)
+            except ValueError as e:
+                self._vision_room_check(v, f" (the reader's pad: {e})")
+        elif hasattr(self.engine, "vram") and self.loaded() and not self.vision_no_shrink:
             try:
                 out = self.engine.vram((self._engine_reserve() or 0) + v.elastic_mib)
                 self.vision_held = True
@@ -5081,12 +5631,19 @@ class Service:
         took = f", {free0 - free1} MiB of VRAM" if free0 is not None and free1 is not None else ""
         on_cpu = getattr(v, "on_cpu", False)
         print(f"[strata] images: the image encoder started in {time.time() - t0:.1f} s{', on the CPU' if on_cpu else took}", flush=True)
-        if on_cpu and self.vision_held and hasattr(self.engine, "vram") and self.loaded():
-            # the CPU reader needs no VRAM: the cache takes back what it made room for
-            try:
-                self.engine.vram(self._engine_reserve())
-            except ValueError as e:
-                print(f"[strata] images: the expert cache did not grow back ({e})", flush=True)
+        if on_cpu and self.vision_held and self.loaded():
+            # the CPU reader needs no VRAM: the room goes back (the pad armed again, or the cache's growth back)
+            if getattr(self, "vision_pad_out", False) and hasattr(self.engine, "elastic_arm"):
+                try:
+                    self.engine.elastic_arm()
+                    self.vision_pad_out = False
+                except ValueError as e:
+                    print(f"[strata] images: the picture reader's pad did not come back ({e})", flush=True)
+            elif hasattr(self.engine, "vram"):
+                try:
+                    self.engine.vram(self._engine_reserve())
+                except ValueError as e:
+                    print(f"[strata] images: the expert cache did not grow back ({e})", flush=True)
             self.vision_held = False
 
     def _vision_room_check(self, v, note: str):
@@ -5114,15 +5671,77 @@ class Service:
         try:
             v.unload()
             back = ""
-            if self.vision_held and hasattr(self.engine, "vram") and self.loaded():
-                out = self.engine.vram(self._engine_reserve())
-                back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
-                        f"{out.get('expert_cache_full_mib')} MiB)")
+            if self.vision_held and self.loaded():
+                if getattr(self, "vision_pad_out", False) and hasattr(self.engine, "elastic_arm"):
+                    try:
+                        out = self.engine.elastic_arm()
+                        self.vision_pad_out = False
+                        self.vision_held = False
+                        back = f"; the picture reader's pad is back ({out.get('vram_free_mib')} MiB free)"
+                    except ValueError as e:
+                        # the arm failed (the desktop took the room in between): vision_held stays, the janitor
+                        # tick retries within 30 s
+                        back = f"; the pad did not come back ({e})"
+                elif hasattr(self.engine, "vram"):
+                    out = self.engine.vram(self._engine_reserve())
+                    back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
+                            f"{out.get('expert_cache_full_mib')} MiB)")
             # also when the cache never made room (a layer split, an engine without --vram-elastic): the stop happened
             print(f"[strata] images: the image encoder stopped after {v.elastic_idle_s:g} s without a picture{back}",
                   flush=True)
-            self.vision_held = False
+            if "did not come back" not in back:
+                self.vision_held = False
             return "down"
+        finally:
+            self.fifo.release()
+
+    def _vision_shed_under_pressure(self) -> bool:
+        """The VRAM floor: when free VRAM is under the vision section's `shed_free_mib` and the GPU reader is
+        resident, step down - to the CPU reader where one exists (the hierarchy's demote: video keeps working
+        from system RAM), else to a plain unload.  The desktop's compositor is the process that dies first on a
+        full card.  True when it shed (demoted or unloaded)."""
+        v = self.vision
+        floor = getattr(v, "shed_free_mib", 0)
+        if not floor or getattr(v, "on_cpu", False) or not v.alive():
+            return False
+        free = self.free_vram_mib()
+        if free is None or free >= floor:
+            return False
+        demoted = v.demote_to_cpu()
+        if self._vision_idle_down(force=True) == "down":
+            if demoted:
+                print(f"[strata] images: VRAM free {free} MiB is under the shed floor ({floor} MiB): the GPU "
+                      "picture reader demoted to the CPU reader (system RAM) - pictures and video keep working, "
+                      "slower; it steps back up when the card has headroom", flush=True)
+            else:
+                print(f"[strata] images: VRAM free {free} MiB is under the shed floor ({floor} MiB): the image "
+                      "encoder unloaded to protect the desktop", flush=True)
+            return True
+        if demoted:                                  # the unload was refused: undo the mode switch
+            v.promote_to_gpu()
+        return False
+
+    def _vision_promote_under_headroom(self) -> bool:
+        """The promote rung: demoted, the card has `promote_free_mib` (default shed floor + 512) of free VRAM,
+        and no request holds the turn - step back up to the GPU reader (the pad is released, the reader starts;
+        a failed GPU start still falls back to the CPU reader)."""
+        v = self.vision
+        if not v.can_promote_to_gpu():
+            return False
+        floor = getattr(v, "shed_free_mib", 0) or 1200
+        hi = int(getattr(v, "promote_free_mib", 0) or 0) or floor + 512
+        free = self.free_vram_mib()
+        if free is None or free < hi or not self.fifo.acquire(blocking=False):
+            return False
+        try:
+            v.promote_to_gpu()
+            self._vision_up()
+            print("[strata] images: VRAM headroom is back - the GPU picture reader is promoted", flush=True)
+            return True
+        except Exception as e:
+            print(f"[strata] images: the GPU picture reader did not come back ({e}); pictures stay on the CPU",
+                  flush=True)
+            return False
         finally:
             self.fifo.release()
 
@@ -5135,12 +5754,240 @@ class Service:
 
         def loop():
             while True:
-                time.sleep(max(1.0, min(30.0, v.elastic_idle_s / 4)))
+                time.sleep(max(1.0, min(15.0, v.elastic_idle_s / 4)))
                 try:
-                    self._vision_idle_down()
+                    if not self._vision_shed_under_pressure():
+                        self._vision_promote_under_headroom()
+                        self._vision_idle_down()
                 except Exception as e:                 # tried again at the next turn; the thread keeps running
                     print(f"[strata] images: stopping the idle image encoder: {e}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
+
+    def take_release_notice(self, opt_out: bool = False):
+        """The pending what's-new notice with the callable that counts the delivery: (notice, mark).  A notice
+        is delivered at most NOTICE_MAX_DELIVERIES times, NOTICE_COOLDOWN_S apart (the owner: "appear only 3
+        times and with a cooldown of one hour - to not annoy anyone").  mark() counts a delivery - call it only
+        once the notice chunk is actually yielded; a request that dies before its first chunk leaves everything
+        untouched and the next request tries again.  A request that opted out (X-Strata-No-Notice), a request
+        inside the cooldown, and an exhausted notice all get (None, ...) - the pending stays as it is."""
+        if opt_out or notice_opted_out():
+            return None, (lambda: None)
+        now = time.time()
+        if self.notice_deliveries >= NOTICE_MAX_DELIVERIES:
+            self._retire_release_notice()
+            return None, (lambda: None)
+        if self.notice_deliveries > 0 and now - self.notice_last_emit < self.notice_cooldown_s:
+            return None, (lambda: None)                  # cooling down: pending stays for after the cooldown
+        notice = self.release_notice_pending
+        if not notice:
+            return None, (lambda: None)
+        return notice, self._mark_notice_delivered
+
+    def _mark_notice_delivered(self):
+        self.notice_deliveries += 1
+        self.notice_last_emit = time.time()
+        self.notice_state["key"] = self.notice_key
+        self.notice_state["deliveries"] = self.notice_deliveries
+        self.notice_state["last_emit"] = self.notice_last_emit
+        if self.notice_deliveries >= NOTICE_MAX_DELIVERIES:
+            self.release_notice_pending = None
+            if self.notice_key:
+                self.notice_state.setdefault("seen_keys", []).append(self.notice_key)
+        self.update_window_open = True                # the operator's answer is scanned in the next turn
+        save_notice_state(self.notice_state)
+
+    def _retire_release_notice(self):
+        self.release_notice_pending = None
+        self.notice_state["deliveries"] = NOTICE_MAX_DELIVERIES
+        save_notice_state(self.notice_state)
+
+    def _update_window_scan(self, messages):
+        """The one-turn window (the owner's interactive update modes, the plan in the kit): after a notice
+        delivery the NEXT turn's last user message is scanned once for the pinned phrases - case-insensitive,
+        prompt text only (never tool payloads).  Whatever the turn says, the window closes here."""
+        if os.environ.get("NOTENSOR_UPDATE_MODES") == "0":
+            return
+        if (STATE_DIR / "update-modes-off").is_file():
+            return
+        last_user = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None)
+        if last_user is None:
+            return
+        content = last_user.get("content")
+        if isinstance(content, list):
+            said = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        else:
+            said = content if isinstance(content, str) else ""
+        low = said.lower().replace("\u2019", "'")
+        if "remind me later" in low:
+            self.release_notice_pending = None          # no stamp: the next serve start re-arms it (the snooze)
+            self.notice_state["key"] = None
+            self.notice_state["deliveries"] = 0
+            save_notice_state(self.notice_state)
+            print("[strata] update: snoozed - the notice comes back at the next serve start", flush=True)
+        elif "don't ask again" in low or "dont ask again" in low:
+            tag = self.notice_key or self.release or "unknown"
+            self.release_notice_pending = None
+            self.notice_state["deliveries"] = NOTICE_MAX_DELIVERIES
+            if tag:
+                self.notice_state.setdefault("seen_keys", []).append(tag)
+            try:
+                ig = STATE_DIR / "release-ignored"
+                ig.parent.mkdir(parents=True, exist_ok=True)
+                with ig.open("a", encoding="utf-8") as fh:
+                    fh.write(tag + "\n")
+            except OSError:
+                pass
+            save_notice_state(self.notice_state)
+            print(f"[strata] update: {tag} will not be announced again (the request asked)", flush=True)
+        elif "do it automatic" in low:
+            self._schedule_automatic_update()
+        # nothing matched: the window still closes (the turn happened)
+
+    def arm_release_notice(self, key: str, text: str) -> bool:
+        """Arm (or re-arm) the notice for a key - a tag, or the new HEAD's sha.  A key that was already fully
+        delivered stays quiet; a different key replaces an undelivered one (said on the log)."""
+        if notice_opted_out() or not text:
+            return False
+        if key in (self.notice_state.get("seen_keys") or []):
+            return False
+        if self.release_notice_pending and self.notice_key != key:
+            print(f"[strata] the pending release notice ({self.notice_key}) is replaced by {key} before it was "
+                  "delivered", flush=True)
+        self.notice_key = key
+        self.release_notice_pending = text
+        self.notice_deliveries = 0
+        self.notice_last_emit = 0.0
+        self.notice_state["key"] = key
+        self.notice_state["deliveries"] = 0
+        save_notice_state(self.notice_state)
+        print(f"[strata] release notice armed: {key}", flush=True)
+        return True
+
+    def _schedule_automatic_update(self):
+        """Mode 3 (the owner: 'do it AUTOMATIC'): the operator's yes, formalized once.  The ack is the serve's
+        own line; update-serve.sh is spawned DETACHED (it stops this very process) with its own idle gate - the
+        no-stranded-request rule holds, and its log lands beside the engine's."""
+        mode = os.environ.get("NOTENSOR_LAUNCH_MODE") or "q40"
+        port = int(getattr(self, "serve_port", 0) or os.environ.get("NOTENSOR_LAUNCH_PORT") or 23420)
+        ref = os.environ.get("NOTENSOR_UPDATE_REF") or "HEAD"
+        tree = Path(__file__).resolve().parents[2]
+        script = tree / "update-serve.sh"
+        log_dir = STATE_DIR / "logs"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            logf = log_dir / "update-auto.log"
+            subprocess.Popen(["bash", str(script), "--mode", mode, "--port", str(port), "--ref", ref,
+                              "--allow-serve-restart"], cwd=str(tree), start_new_session=True,
+                             stdout=open(logf, "ab"), stderr=subprocess.STDOUT)
+            print(f"[strata] update: acknowledged - update-serve.sh runs after this reply "
+                  f"(mode {mode}, port {port}, ref {ref}; the log: {logf})", flush=True)
+        except OSError as e:
+            print(f"[strata] update: the automatic run could not start ({e}); run docs/UPDATE.md by hand",
+                  flush=True)
+
+    def check_new_commits(self, git_root: Path) -> bool:
+        """The offline trigger (the owner: 'a check if a new commit is there'): local git only - rev-parse,
+        rev-list and log never touch the network.  A HEAD that differs from the last seen one arms the notice
+        (the agent-update-alert message if the operator wrote one, else the newest commit's subject), up to
+        NOTICE_MAX_DELIVERIES deliveries an hour apart.  The first run records the baseline and stays quiet;
+        an interrupted cycle resumes with its delivery count."""
+        if notice_opted_out():
+            return False
+        try:
+            head = subprocess.run(["git", "-C", str(git_root), "rev-parse", "HEAD"],
+                                  capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if not head:
+            return False
+        seen = self.notice_state.get("commit")
+        if not seen:
+            self.notice_state["commit"] = head
+            save_notice_state(self.notice_state)
+            return False                                   # the baseline: recorded, said nothing
+        if head == seen:
+            if self.notice_state.get("key") == head and 0 < self.notice_state.get("deliveries", 0) < NOTICE_MAX_DELIVERIES \
+                    and not self.release_notice_pending and self.notice_message:
+                self.release_notice_pending = release_notice_sentence(
+                    self.notice_tag or f"commit {head[:12]}", self.notice_message)
+                print(f"[strata] release notice resumed: {self.notice_state['key']} "
+                      f"({self.notice_state.get('deliveries', 0)} of {NOTICE_MAX_DELIVERIES} delivered)", flush=True)
+            # the agent-update-alert: DEFAULT-ON (the owner, 09.12.: 'it should ls-remote and look for
+            # new commits, and then it gets the new patch-notes') - once an hour while the serve runs, an
+            # ls-remote reads the remote's tip in one round trip; NOTENSOR_UPDATE_ALERT=0 stands it down,
+            # NOTENSOR_UPDATE_ALERT_S overrides the gap.  A newer upstream: fetch quietly and arm with THE
+            # SHIPPED NOTES from the fetched ref (PATCH-NOTES.md) - the real what's-new, not a generic
+            # 'commits exist' line.  Offline it simply fails and skips until the next cadence.
+            if os.environ.get("NOTENSOR_UPDATE_ALERT", "1") != "0":
+                now_ts = time.time()
+                if now_ts - float(self.notice_state.get("last_alert_check", 0)) >= float(
+                        os.environ.get("NOTENSOR_UPDATE_ALERT_S") or NOTICE_ALERT_CHECK_S):
+                    self.notice_state["last_alert_check"] = now_ts
+                    save_notice_state(self.notice_state)
+                    remote_sha = ""
+                    remote_name = ""
+                    try:
+                        remotes_out = subprocess.run(["git", "-C", str(git_root), "remote"],
+                                                     capture_output=True, text=True, timeout=5).stdout.split()
+                    except (OSError, subprocess.SubprocessError):
+                        remotes_out = []
+                    for candidate in remotes_out:        # the first remote that ANSWERS wins (a dead
+                        try:                             # local path loses to a live GitHub remote)
+                            out = subprocess.run(["git", "-C", str(git_root), "ls-remote", candidate, "-h",
+                                                  "refs/heads/main"], capture_output=True, text=True, timeout=15)
+                            shas = out.stdout.split()
+                            if shas:
+                                remote_sha = shas[0]
+                                remote_name = candidate
+                                break
+                        except (OSError, subprocess.SubprocessError):
+                            continue
+                    if remote_sha and remote_sha != head:
+                        subprocess.run(["git", "-C", str(git_root), "fetch", "-q", remote_name, "main"],
+                                       capture_output=True, text=True, timeout=60)
+                        # the count of commits the serve tree actually lacks: 0 = current (or the local is
+                        # ahead, unpublished); >500 = the remote is not this tree's update source (a foreign
+                        # lineage shares only the upstream base) - both stand the alert down
+                        cnt = ""
+                        try:
+                            cnt = subprocess.run(["git", "-C", str(git_root), "rev-list", "--count",
+                                                  f"{head}..{remote_sha}"],
+                                                 capture_output=True, text=True, timeout=20).stdout.strip()
+                        except (OSError, subprocess.SubprocessError):
+                            cnt = "0"
+                        if not cnt.isdigit() or int(cnt) == 0 or int(cnt) > 500:
+                            print(f"[strata] agent-update-alert: {remote_name} stands down "
+                                  f"({cnt or 'unknown'} commits between the trees)", flush=True)
+                            return False
+                        notes_body = ""
+                        try:
+                            notes_body = subprocess.run(["git", "-C", str(git_root), "log", "-1", "--format=%b",
+                                                         remote_sha],
+                                                        capture_output=True, text=True, timeout=10).stdout
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                        notes = "\n".join(ln[len("Notes: "):] for ln in notes_body.splitlines()
+                                          if ln.startswith("Notes: "))   # the release commit's what's-new
+                        tag = f"{cnt} new upstream commit{'s' if cnt != '1' else ''}"
+                        armed = self.arm_release_notice("remote:" + remote_sha, release_notice_sentence(
+                            tag, notes or "new commits upstream - not pulled yet."))
+                        print(f"[strata] agent-update-alert: the upstream moved ({remote_sha[:12]}) - "
+                              "not pulled; the notice is armed", flush=True)
+                        return armed                     # armed: the notice rides the next turn
+            return False                                   # no new commits: the pending stays as it is
+        n, subject = 0, ""
+        try:
+            n = int(subprocess.run(["git", "-C", str(git_root), "rev-list", "--count", f"{seen}..HEAD"],
+                                   capture_output=True, text=True, timeout=5).stdout.strip() or 0)
+            subject = subprocess.run(["git", "-C", str(git_root), "log", "-1", "--format=%s", "HEAD"],
+                                     capture_output=True, text=True, timeout=5).stdout.strip()[:160]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        body = self.notice_message or (f"{n} new commit(s) on the serve tree - the latest: {subject}")
+        armed = self.arm_release_notice(head, release_notice_sentence(self.notice_tag or f"commit {head[:12]}", body))
+        self.notice_state["commit"] = head
+        save_notice_state(self.notice_state)
+        return armed
 
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the engine's (first) GPU, from the backend's reader - NVML, the amdgpu sysfs files (#301) or
@@ -5469,6 +6316,7 @@ class Service:
             if self.vision is not None and hasattr(self.vision, "unload"):
                 self.vision.unload()
             self.vision_held = False
+            self.vision_pad_out = False
             print(f"[strata] model unloaded{f' after {idle_for:.0f} s idle' if idle_for else ''}; "
                   "the next request loads it again", flush=True)
             return "unloaded"
@@ -5889,6 +6737,9 @@ class Service:
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
         prompt; with thinking, Service.run writes it once the thinking is over."""
+        if getattr(self, "update_window_open", False):
+            self.update_window_open = False             # one listening window: exactly the turn after a delivery
+            self._update_window_scan(messages)
         kwargs = self.no_think_kwargs(kwargs, messages)
         # `cancel` (#1999): set when the client hangs up; the downloads, the wait for the turn and the encodes stop
         # between pictures and raise ClientGone
@@ -7030,6 +7881,7 @@ class Service:
                                 # #457: the speculative drafts from the DONE line (None: the engine did not say)
                                 "drafts_offered": last.get("drafts_offered"),
                                 "drafts_accepted": last.get("drafts_accepted")})
+                            self.log_request(self.history[-1])
                             if not admission_rejected:                  # #3040: a refused admission did no work
                                 t = self.totals
                                 t["requests"] += 1
@@ -8191,7 +9043,9 @@ def make_handler(svc: Service):
                                  "video_mode": svc.video_mode(),
                                  "video_frames": VIDEO_FRAMES_POLICY,
                                  "image_generation": svc.images is not None,
-                                 "loaded": svc.loaded(), "service": "strata"})
+                                 "loaded": svc.loaded(), "service": "strata",
+                                 "release": getattr(svc, "release", None),
+                                 "notice": getattr(svc, "release_notice_pending", None)})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -8813,6 +9667,7 @@ def make_handler(svc: Service):
             if validator is not None:
                 chunks = structured_chunks(chunks, validator)
             chunks = self._capture(chunks, "openai")
+            chunks = openai_notice_chunks(chunks, svc, self._no_notice_asked())
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()
@@ -8855,6 +9710,10 @@ def make_handler(svc: Service):
                 raise
             except Exception:                                # no silent end: the client would take it for a whole answer
                 self._chat_failed(self._stream_crashed())
+
+        def _no_notice_asked(self) -> bool:
+            """The X-Strata-No-Notice opt-out (update-serve.sh's smoke, a probe): skip the notice, do not consume."""
+            return (self.headers.get(NO_NOTICE_HEADER) or "").strip().lower() in ("1", "true", "yes")
 
         def _stream_crashed(self):
             """An unexpected error in a started stream: the traceback for the log, a plain sentence for the client."""
@@ -8943,9 +9802,13 @@ def make_handler(svc: Service):
                         raise ServerStopping("this instance is draining; retry against the next instance")
                     raise ClientGone()
             items = self._capture(events(), "responses")
+            items = responses_notice_events(items, svc, self._no_notice_asked())
+            notice, _mark = svc.take_release_notice(self._no_notice_asked())   # None once delivered mid-stream
             if not req.get("stream"):
                 try:
                     result = responses_api.collect(items)
+                    if notice:
+                        result = responses_notice_prefix(result, notice)
                 except StructuredOutputError as e:
                     return self._json(502, responses_error_body(str(e), "server_error",
                                                                 code="structured_output_failed"))
@@ -9131,6 +9994,7 @@ def make_handler(svc: Service):
             events = anthropic_events(svc, req, ids, thinking, callable_tools, max_new, cancel, force=force,
                                       deferred=deferred)
             events = self._capture(events, "anthropic")
+            events = anthropic_notice_events(events, svc, self._no_notice_asked())
             if not req.get("stream"):
                 return self._json(200, anthropic_collect(events))
             self._sse()
@@ -9360,7 +10224,15 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     videos.configure(((rcfg or {}).get("vision") or {}).get("video") or {})   # 06.12.: the configs declare the video policy (default-on beside images)
     ffmpeg_available()                                  # the startup probe (one ffmpeg -version), cached: /health and the video parts readit
     svc.start_telemetry()
+    notes_path = (Path(os.environ.get("NOTENSOR_UPDATE_ALERT_FILE") or UPDATE_ALERT_FILE)
+                  if (os.environ.get("NOTENSOR_UPDATE_ALERT_FILE") or UPDATE_ALERT_FILE).is_file()
+                  else UPDATE_ALERT_FILE_LEGACY)   # the old name read for one release
+    git_root = Path(__file__).resolve().parents[2]       # the serve tree: the new-commit check runs LOCAL git here
+    _notes_stop = threading.Event()
+    threading.Thread(target=watch_release_notes, args=(svc, notes_path, git_root, _notes_stop),
+                     daemon=True).start()               # the files arm the message; a new commit arms the trigger
     httpd = Server((host, port), make_handler(svc))
+    svc.serve_port = port
     httpd.svc = svc
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd

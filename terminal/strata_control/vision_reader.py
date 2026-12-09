@@ -153,9 +153,22 @@ def choose(folder: Path | str, asked: str, *, windows: bool, gpu_arch: str = "",
     return Reader("gpu", have["gpu"], have["cpu"])
 
 
+#: The AMD reader on demand (the run config's "elastic", 08.12.): it starts with the first picture or video and stops after
+#: HIP_ELASTIC_IDLE_S without one, into the VRAM that is free, and takes nothing while idle.  HIP_ELASTIC_MIB is what it needs (measured
+#: on the reference box: 913 MiB at 300 image tokens, 958 at 1,024) and what the server's room check asks for: a card with less
+#: free reads on the CPU.  The engine's own lending (--vram-elastic) is NVIDIA-only, so on an AMD card the reader never makes room.
+HIP_ELASTIC_MIB = 1024
+HIP_ELASTIC_IDLE_S = 180
+
+
+def elastic(reader: Reader | None) -> bool:
+    """The reader an AMD card gets on demand (`strata-vision-hip`): it holds no VRAM while idle, so nothing is reserved for it."""
+    return reader is not None and reader.mode == "gpu" and reader.exe is not None and reader.exe.stem == GPU_READER
+
+
 def vision_section(reader: Reader, base: dict) -> dict:
     """The run config's "vision" section for `reader` on top of `base` (mmproj, model, max_tokens ...): exe, gpu, and for the
-    GPU reader the CPU reader to fall back on."""
+    GPU reader the CPU reader to fall back on; the AMD one on demand (elastic, HIP_ELASTIC_MIB, HIP_ELASTIC_IDLE_S)."""
     out = dict(base)
     out["exe"] = str(reader.exe)
     out["gpu"] = reader.mode == "gpu"
@@ -163,6 +176,8 @@ def vision_section(reader: Reader, base: dict) -> dict:
         out["cpu_exe"] = str(reader.cpu_exe)
     else:
         out.pop("cpu_exe", None)
+    if elastic(reader):
+        out.update(elastic=True, elastic_mib=HIP_ELASTIC_MIB, elastic_idle_s=HIP_ELASTIC_IDLE_S)
     return out
 
 

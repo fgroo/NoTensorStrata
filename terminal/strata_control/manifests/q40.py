@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 from typing import Callable
 
@@ -30,7 +31,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
-        local_rel="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
         bytes=17_214_963_808,
         sha256="baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
     ),
@@ -40,7 +41,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
-        local_rel="UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
         bytes=14_020_075_616,
         sha256="b3564a9210e118b22a3062d741ab28a8e1038f6a94ae9b8e0ae3217cb368f8c4",
     ),
@@ -50,7 +51,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
-        local_rel="UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
         bytes=16_161_538_144,
         sha256="f24fad17c2c44302e95b501338790ab60b71da283e91460c4222a420cf01d406",
     ),
@@ -60,7 +61,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
-        local_rel="UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
         bytes=18_288_935_008,
         sha256="f90fbe8b2910dab37fb5302320f68282c760370834011f3b914f07641f02380b",
     ),
@@ -70,7 +71,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
-        local_rel="UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
         bytes=20_516_282_464,
         sha256="9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
     ),
@@ -81,7 +82,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
-        local_rel="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
         bytes=11_520_258_240,
         sha256="419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
     ),
@@ -92,7 +93,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
-        local_rel="engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
+        local_rel="Qwen4-35B-A3B-engram-Q8_0.gguf_file",
         bytes=21_760_487_616,
         sha256="0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec",
     ),
@@ -102,7 +103,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
-        local_rel="engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
+        local_rel="Qwen4-35B-A3B-engram-IQ4_NL.gguf_file",
         bytes=11_520_258_240,
         sha256="da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b",
     ),
@@ -112,7 +113,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="engram/Qwen4-35B-A3B-engram-BF16.gguf_file",
-        local_rel="engram/Qwen4-35B-A3B-engram-BF16.gguf_file",
+        local_rel="Qwen4-35B-A3B-engram-BF16.gguf_file",
         bytes=40_960_917_696,
         sha256="a58ad32bc6398722fb79ea3a67f3cce6ac43888cec3842aefd0e10d52016a68f",
     ),
@@ -123,7 +124,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
-        local_rel="GSQ-RCO-IQ3_XXS/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
         bytes=15_537_914_144,
         sha256="6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
     ),
@@ -133,7 +134,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
-        local_rel="GSQ-RCO-IQ2_S/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
         bytes=13_386_391_840,
         sha256="d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11",
     ),
@@ -143,7 +144,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf",
-        local_rel="GSQ-RCO-Q2_K_XL/Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf",
         bytes=14_462_927_136,
         sha256="a8b4b6a39d44fb17547b1fecf2882d59cd9b49de3c2c67ac666c2cbccfc28de8",
     ),
@@ -153,7 +154,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
-        local_rel="GSQ-RCO-IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+        local_rel="Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
         bytes=16_613_949_728,
         sha256="4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6",
     ),
@@ -163,7 +164,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
-        local_rel="engram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
+        local_rel="Qwen4-35B-A3B-ngram-Q8_0.gguf",
         bytes=21_760_487_616,
         sha256="537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
     ),
@@ -173,7 +174,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
         remote_path="ngram/Qwen4-35B-A3B-ngram-BF16.gguf",
-        local_rel="engram/Qwen4-35B-A3B-ngram-BF16.gguf",
+        local_rel="Qwen4-35B-A3B-ngram-BF16.gguf",
         bytes=40_960_917_696,
         sha256="7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49",
     ),
@@ -184,7 +185,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
-        local_rel="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        local_rel="mtp-Qwen4-35B-A3B-Q8_0.gguf",
         bytes=2_006_805_984,
         sha256="09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
     ),
@@ -214,7 +215,7 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         repo=UNSLOTH_REPO,
         commit=UNSLOTH_COMMIT,
         remote_path="mmproj-F16.gguf",
-        local_rel="mmproj-vision/mmproj-F16.gguf",
+        local_rel="mmproj-F16.gguf",
         bytes=899_283_200,
         sha256="3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
     ),
@@ -239,6 +240,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         expdec_covered=True,
         all_resident_16g=False,
         measured_gate="2026-12-06 stack-r1..r3 (b28a656c5): 2K-32K 1613-2129 tok/s; short 113.3-114.7, 16K 94.7-106.5, 72K 81.4-89.9 tok/s; VRAM peak 15.57 GiB",
+        plain_state="the tested default: the best quality for its size on a 16 GB card",
     ),
     "gsq3xxs": QuantSpec(
         tag="gsq3xxs",
@@ -258,6 +260,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         expdec_covered=True,
         all_resident_16g=False,
         measured_gate="not gated (dev load check 2026-12-06)",
+        plain_state="loads and serves; its quality is not scored here yet",
     ),
     "iq2_s": QuantSpec(
         tag="iq2_s",
@@ -277,6 +280,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         expdec_covered=True,
         all_resident_16g=True,
         measured_gate="not gated",
+        plain_state="experimental: not tested end to end here",
     ),
     "gsq2s": QuantSpec(
         tag="gsq2s",
@@ -296,6 +300,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         expdec_covered=False,
         all_resident_16g=True,
         measured_gate="layer parity 0 failures (2026-12-06); end-to-end not gated",
+        plain_state="experimental: not tested end to end here",
     ),
     "iq4_xs": QuantSpec(
         tag="iq4_xs",
@@ -315,6 +320,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         expdec_covered=True,
         all_resident_16g=False,
         measured_gate="reference calibration only",
+        plain_state="tested setup; on a 16 GB card much of it streams from RAM",
     ),
 }
 
@@ -332,6 +338,151 @@ QWEN4_MANIFEST = ModelManifest(
     files=QWEN4_FILES,
     quants=QWEN4_QUANTS,
 )
+
+
+#: The n-gram table (the "engram"): one table per precision, whoever filed it.  Unsloth's engram/ and ISTA-DASLab's ngram/ carry the
+#: same tensors (Q8_0: 21,760,487,616 bytes from both; BF16: 40,960,917,696), and Unsloth's second shard is the IQ4_NL table itself
+#: (the same 11,520,258,240 bytes as engram/...IQ4_NL).  So a separate table is chosen by precision, and an existing one anywhere
+#: under the models root is used before anything is downloaded (the owner, 08.12.: "it should work because it doesnt matter where
+#: the engram comes from").  A file is recognised by its byte count and opened as a GGUF (strata_control.pieces reads its table
+#: tensors where it is there); the name only guides the search.
+ENGRAM_PRECISION: dict[str, str] = {
+    "ud_shard2_ple": "IQ4_NL",
+    "engram_iq4_nl": "IQ4_NL",
+    "engram_q8": "Q8_0",
+    "gsq_ngram_q8": "Q8_0",
+    "engram_bf16": "BF16",
+    "gsq_ngram_bf16": "BF16",
+}
+TABLE_ROLES = ("engram", "shard2_ple")
+
+
+def table_ok(path: Path) -> bool:
+    """Does this file hold a complete n-gram table: the GGUF's table tensors are all there (pieces.engram_table_ok), and where that
+    module is not in the tree, its magic alone.  The byte count was matched before this is asked."""
+    try:
+        from strata_control import pieces
+    except ImportError:
+        pieces = None
+    if pieces is not None:
+        ok, _why = pieces.engram_table_ok(path)
+        return bool(ok)
+    with open(path, "rb") as f:
+        return f.read(4) == b"GGUF"
+
+
+def find_table(models_root: Path, family_dir: Path, spec: RemoteFileSpec, *, log: Callable[[str], None] = print) -> Path | None:
+    """An existing table of `spec`'s precision, so that nothing is downloaded: the layout's own place first
+    (family_dir / spec.local_rel), then anywhere under the models root - by the pinned file's name, then by any name that carries
+    the precision ("ngram", which "engram" contains too: the reference tree has Qwen4-35B-A3B-engram-Q8_0.pdl.gguf_file).
+    Complete files only: the table's byte count and a GGUF that opens.  None when there is none: the caller fetches the pinned file.
+    The walk does not follow symlinked folders and steps over the build folders (strata/, DFlash2-HF/, mmproj-vision/, MTP/) at
+    any depth; a file it cannot stat is skipped, never fatal."""
+    precision = ENGRAM_PRECISION[spec.id]
+    canonical = (family_dir / spec.local_rel).resolve()
+    candidates: list[Path] = []
+    pinned_name = Path(spec.remote_path).name
+    seen: set[Path] = set()
+    if canonical.is_file():
+        candidates.append(family_dir / spec.local_rel)
+        seen.add(canonical)
+    for root, dirs, files in os.walk(models_root):
+        dirs[:] = sorted(d for d in dirs if d not in ("strata", "DFlash2-HF", "mmproj-vision", "MTP"))
+        for name in sorted(files):
+            if name != pinned_name and not ("ngram" in name.lower() and precision.lower() in name.lower()):
+                continue
+            p = Path(root) / name
+            key = p.resolve()
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(p)
+    where = family_dir / spec.local_rel
+    for p in candidates:
+        try:
+            size = p.stat().st_size
+        except OSError as e:                           # a link the setup recorded whose target is gone
+            log(f"  [skip] {p}: {e}")
+            continue
+        if size == spec.bytes and table_ok(p):
+            if p.resolve().parent != where.resolve().parent:
+                log(f"  [warn] the {precision} n-gram table is at {p}, outside the layout: keep it at {where} (move it, or link it"
+                    " there) so that every install looks the same; the setup state links to where it is")
+            else:
+                log(f"  [ok] {where.name}: the {precision} n-gram table, found and linked")
+            return p
+        log(f"  [skip] {p}: {'not a complete table' if size == spec.bytes else f'{size:,} bytes, the table is {spec.bytes:,}'}")
+    return None
+
+
+#: Where the MTP block written out of shard 1 sits (the runtime builder reads it there)
+MTP_FROM_SHARD = "strata/mtp-from-shard.gguf"
+
+
+def _pieces_of(path: Path) -> tuple[object | None, str]:
+    try:
+        from strata_control import pieces
+    except ImportError:
+        return None, "this tree has no strata_control.pieces"
+    try:
+        return pieces.inspect_shard(path), ""
+    except (ValueError, OSError) as e:
+        return None, f"not a GGUF file that opens: {e}"
+
+
+def plan_from_shard(models_root: Path, *, offline: bool, local_dirs: list[Path] | None = None) -> bool:
+    """What `notstrata setup q40 --plan` shows for the MTP drafter: from the shard's own block when the sidecar cannot be had
+    (offline, neither at its place nor in a source folder); prepare_q40 decides for real, with the download's outcome."""
+    if not offline:
+        return False
+    sidecar = QWEN4_FILES["mtp_q8"]
+    family_dir = Path(models_root) / QWEN4_MANIFEST.family_dir_name
+    if (family_dir / sidecar.local_rel).is_file():
+        return False
+    names = (sidecar.local_rel, sidecar.remote_path, Path(sidecar.remote_path).name)
+    return not any((Path(d) / n).is_file() for d in (local_dirs or []) for n in names)
+
+
+def shard_ok(path: Path) -> tuple[bool, str]:
+    """Is this file the shard the steps need, whatever upload it is: a whole qwen4exp file of the 40 trunk layers - its
+    header says so, where the pin only says which upload (a later Unsloth upload of the same model has the pinned size and
+    another hash: the reference tree's own)."""
+    p, why = _pieces_of(Path(path))
+    if p is None:
+        return False, why
+    if (p.arch == "qwen4exp" and p.trunk_layers == 40 and p.trunk_blocks == 40
+            and p.hidden_size == 2048 and p.expert_count == 256 and p.vocab_size in (None, 248320)):
+        return True, (f"a whole {p.arch} file: 40 trunk layers, hidden {p.hidden_size}, experts {p.expert_count}"
+                      + (", the MTP block in-file" if p.has_infile_mtp else "")
+                      + (", the n-gram table in-file" if p.has_engram_table else ""))
+    return False, (f"not this model's 40-layer trunk: {p.arch}, {p.trunk_layers} trunk layers, {p.trunk_blocks} blocks here, "
+                   f"hidden {p.hidden_size}, vocab {p.vocab_size}, experts {p.expert_count}")
+
+
+def sidecar_ok(path: Path) -> tuple[bool, str]:
+    """The published MTP sidecar, whatever upload: the 41-block qwen4exp file whose last block is the MTP block."""
+    p, why = _pieces_of(Path(path))
+    if p is None:
+        return False, why
+    if p.arch == "qwen4exp" and p.block_count == 41 and p.has_infile_mtp and p.mtp_nextn_tensors >= 1 and p.trunk_blocks == 0:
+        return True, f"the MTP sidecar: blk.40 with its {p.mtp_nextn_tensors} nextn tensors and no trunk"
+    return False, (f"not the MTP sidecar: {p.arch}, block_count {p.block_count}, in-file MTP {p.has_infile_mtp}, "
+                   f"{p.mtp_nextn_tensors} nextn tensors, {p.trunk_blocks} trunk blocks here")
+
+
+def table_accepted(path: Path, spec: RemoteFileSpec) -> tuple[bool, str]:
+    """The content word for a table at the layout's place whose hash is not the pin's: a complete table of this precision
+    (pieces reads it), else no."""
+    try:
+        from strata_control import pieces
+    except ImportError:
+        return False, "this tree has no strata_control.pieces"
+    ok, why = pieces.engram_table_ok(path)
+    return bool(ok), f"the {ENGRAM_PRECISION[spec.id]} n-gram table: {why}"
+
+
+#: What a file of the pinned size and another hash must be, by role, to be taken on its content
+CONTENT_OK = {"shard1": shard_ok, "mtp": sidecar_ok}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -368,8 +519,14 @@ def resolve_q40_selection(
     drafter: str = "dflash2",
     vision: str = "cpu",
     download_mode: str = "online",
+    mtp_from_shard: bool = False,
 ) -> Q40Plan:
-    """Resolve independent shard, n-gram/PLE, drafter, and vision choices into files + artifact steps."""
+    """Resolve independent shard, n-gram/PLE, drafter, and vision choices into files + artifact steps.
+
+    `mtp_from_shard`: the MTP drafter is built from the block inside the model's own shard 1 (every Qwen4 quant here carries
+    it: tools/qwen4_split_gguf.py --mtp-out, then tools/mtp_qwen4_rt.py) instead of the published Q8_0 sidecar - what an
+    offline setup does when the sidecar is not on disk.  The sidecar is the more precise drafter (the block carries the
+    quant's own types; the runtime builder converts them to Q8_0)."""
     key = quant_tag.lower().strip()
     if key.startswith("ud-"):
         key = key[3:]
@@ -383,16 +540,22 @@ def resolve_q40_selection(
     ple_norm = ple.lower().strip()
     ple_map = {
         "auto": qspec.default_ple_id,
-        "bundled": qspec.bundled_ple_id or qspec.default_ple_id,
+        "bundled": qspec.bundled_ple_id or qspec.default_ple_id,      # in-model: Unsloth's second shard; GSQ-RCO's own ngram file
+        # a separate table, by precision - whoever filed it (ENGRAM_PRECISION)
+        "q8": "engram_q8",
+        "bf16": "engram_bf16",
+        "iq4": "engram_iq4_nl",
         "engram-q8": "engram_q8",
-        "engram-iq4": "engram_iq4_nl",
         "engram-bf16": "engram_bf16",
+        "engram-iq4": "engram_iq4_nl",
         "ngram-q8": "gsq_ngram_q8",
         "ngram-bf16": "gsq_ngram_bf16",
+        "gsq-q8": "gsq_ngram_q8",
+        "gsq-bf16": "gsq_ngram_bf16",
     }
     ple_id = ple_map.get(ple_norm)
     if not ple_id or ple_id not in QWEN4_FILES:
-        raise ValueError(f"Invalid PLE choice {ple!r} for {key}")
+        raise ValueError(f"Invalid engram choice {ple!r} for {key}; choices: auto, bundled, q8, bf16, iq4")
 
     file_ids: list[str] = list(qspec.file_ids)
     if ple_id not in file_ids:
@@ -403,7 +566,7 @@ def resolve_q40_selection(
         raise ValueError(f"drafter must be one of dflash2, dflash2-q8, mtp, both, off; got {drafter!r}")
     if drafter_norm in ("dflash2", "dflash2-q8", "both"):
         file_ids.extend(["dflash2_cfg", "dflash2_weights"])
-    if drafter_norm in ("mtp", "both"):
+    if drafter_norm in ("mtp", "both") and not mtp_from_shard:
         file_ids.append("mtp_q8")
 
     vis_norm = vision.lower().strip()
@@ -471,14 +634,29 @@ def resolve_q40_selection(
             )
         )
     if drafter_norm in ("mtp", "both"):
+        if mtp_from_shard:
+            # the block is already inside shard 1: written out beside the trunk, then the runtime is built from it
+            sidecar = f"{{family_dir}}/{MTP_FROM_SHARD}"
+            steps.append(
+                ArtifactStep(
+                    id="mtp_sidecar",
+                    kind="script",
+                    inputs=(qspec.file_ids[0],),
+                    outputs=(MTP_FROM_SHARD,),
+                    runner="tools/qwen4_split_gguf.py",
+                    args=("--gguf", f"{{{qspec.file_ids[0]}}}", "--mtp-out", sidecar),
+                )
+            )
+        else:
+            sidecar = "{mtp_q8}"
         steps.append(
             ArtifactStep(
                 id="mtp_rt",
                 kind="script",
-                inputs=("mtp_q8",),
+                inputs=("mtp_from_shard",) if mtp_from_shard else ("mtp_q8",),
                 outputs=("strata/mtp-q4-rt/dense.txt",),
                 runner="tools/mtp_qwen4_rt.py",
-                args=("--gguf", "{mtp_q8}", "--out", "{family_dir}/strata/mtp-q4-rt"),
+                args=("--gguf", sidecar, "--out", "{family_dir}/strata/mtp-q4-rt"),
                 check_paths=("strata/mtp-q4-rt/experts.bin",),
             )
         )
@@ -536,9 +714,24 @@ def prepare_q40(
     )
     family_dir = Path(models_root) / QWEN4_MANIFEST.family_dir_name
     offline = download_mode == "offline"
+    mtp_from_shard = False
     resolved: dict[str, Path] = {}
-    for spec in plan.file_specs:
-        resolved[spec.id] = hf_fetch.fetch_file(
+
+    def resolve(spec: RemoteFileSpec) -> Path:
+        if spec.role in TABLE_ROLES:
+            # the table: never a second download of what the disk already holds.  At the layout's place the pin's hash is
+            # still matched (a done mark) or the file is taken on its content (an accepted mark); found elsewhere it is
+            # hashed once - said to be the pinned file, or taken on its header alone - and linked where it is
+            found = find_table(models_root, family_dir, spec, log=log)
+            if found is not None and found.resolve() != (family_dir / spec.local_rel).resolve():
+                got = hf_fetch.sha256_file(found)
+                if got == spec.sha256:
+                    log(f"  [ok] {found}: it is the pinned file, linked where it is")
+                else:
+                    log(f"  [warn] {found}: taken on its header alone - its hash {got[:12]}... is not the pinned "
+                        f"{spec.sha256[:12]}...; linked where it is")
+                return found
+        return hf_fetch.fetch_file(
             spec,
             family_dir,
             offline=offline,
@@ -546,39 +739,70 @@ def prepare_q40(
             base_override=base_override,
             dry_run=dry_run,
             log=log,
+            accept_unpinned=(lambda path, spec=spec: table_accepted(path, spec)) if spec.role in TABLE_ROLES
+            else CONTENT_OK.get(spec.role),
         )
 
-    # trunk40 is an intermediate dependency of pack; wire its path into resolved_inputs once created
+    def run(these: list, *, force: bool = False) -> list[str]:
+        return artifact_runner.run_artifact_steps(
+            these, family_dir, terminal_dir, {"quant_tag": plan.quant.tag}, resolved,
+            force=force or force_artifacts, dry_run=dry_run, log=log,
+        )
+
     steps = list(plan.artifact_steps)
+    # the shard first: the MTP decision reads its header.  The published Q8_0 sidecar is the first choice (the more precise
+    # drafter); when it cannot be had - offline and not on disk, nowhere to adopt it from, or a download that failed - the
+    # block inside the model's own shard is the drafter (every Qwen4 quant here carries one)
+    shard_spec = next(s for s in plan.file_specs if s.role == "shard1")
+    resolved[shard_spec.id] = resolve(shard_spec)
+    if plan.drafter in ("mtp", "both"):
+        try:
+            resolve(QWEN4_FILES["mtp_q8"])
+        except hf_fetch.FetchError as e:
+            shard, _why = _pieces_of(resolved[shard_spec.id])
+            if shard is None or not (shard.has_infile_mtp and shard.mtp_nextn_tensors >= 1):
+                raise                              # an upload without the block: the sidecar is what is needed, said by the error
+            mtp_from_shard = True
+            plan = resolve_q40_selection(quant_tag, ple=ple, drafter=drafter, vision=vision, download_mode=download_mode,
+                                         mtp_from_shard=True)
+            steps = list(plan.artifact_steps)
+            log("  [mtp] the MTP drafter is built from the block inside the model's own shard: the Q8_0 sidecar cannot be had"
+                f" ({e}); an online setup takes the sidecar, the more precise drafter")
+    for spec in plan.file_specs:
+        if spec.id not in resolved:
+            resolved[spec.id] = resolve(spec)
+
+    # the MTP runtime names the file it was built from (source.txt): a plan that builds from another file rebuilds it - the
+    # one step forced, so the builder's staging keeps the old runtime until the new one is whole (the vocabulary stays)
+    force_rt = False
+    if plan.drafter in ("mtp", "both") and not dry_run:
+        source_txt = family_dir / "strata" / "mtp-q4-rt" / "source.txt"
+        want = (family_dir / MTP_FROM_SHARD) if mtp_from_shard else (family_dir / QWEN4_FILES["mtp_q8"].local_rel)
+        if source_txt.is_file():
+            built_from = source_txt.read_text(encoding="utf-8").splitlines()[0] if source_txt.stat().st_size else ""
+            if built_from and Path(built_from).resolve() != want.resolve():
+                log(f"  [mtp] the drafter runtime was built from {built_from}; rebuilding it from {want}")
+                force_rt = True
+        elif (family_dir / "strata" / "mtp-q4-rt").is_dir():
+            # a runtime built before provenance was recorded: its source is unknown - rebuild from the plan's
+            # file instead of silently keeping it (08.12.: the outdated unsloth MTP passed the geometry check silently)
+            log(f"  [mtp] the drafter runtime has no source.txt: its source is unknown - rebuilding it from {want}")
+            force_rt = True
+
     executed: list[str] = []
     if steps:
-        trunk_step = steps[0]
-        executed.extend(
-            artifact_runner.run_artifact_steps(
-                [trunk_step],
-                family_dir,
-                terminal_dir,
-                {"quant_tag": plan.quant.tag},
-                resolved,
-                force=force_artifacts,
-                dry_run=dry_run,
-                log=log,
-            )
-        )
+        executed.extend(run([steps[0]]))                                   # the trunk view
         if plan.quant.trunk_rel:
             resolved["trunk40"] = family_dir / plan.quant.trunk_rel
-        executed.extend(
-            artifact_runner.run_artifact_steps(
-                steps[1:],
-                family_dir,
-                terminal_dir,
-                {"quant_tag": plan.quant.tag},
-                resolved,
-                force=force_artifacts,
-                dry_run=dry_run,
-                log=log,
-            )
-        )
+        rest = steps[1:]
+        sidecar_step = next((s for s in rest if s.id == "mtp_sidecar"), None)
+        if sidecar_step is not None:                                       # the block written out of shard 1 ...
+            executed.extend(run([sidecar_step]))
+            resolved["mtp_from_shard"] = family_dir / MTP_FROM_SHARD
+        rt_step = next((s for s in rest if s.id == "mtp_rt"), None)
+        executed.extend(run([s for s in rest if s.id not in ("mtp_sidecar", "mtp_rt")]))
+        if rt_step is not None:                                            # ... then the runtime from it
+            executed.extend(run([rt_step], force=force_rt))
 
     dflash2_path: Path | None = None
     if plan.drafter in ("dflash2", "both"):

@@ -157,8 +157,11 @@ __global__ void kv_gather_q4_kernel(const uint8_t* __restrict__ k_q4, const uint
     const int b = rem % blocks_per_head;
 
     const int cell = ids[id];
+    // a cell the stream could not make resident this call has page -1 (kv_stream.cu, the overflow path): its row reads as zeros,
+    // which the attention weights at zero - the fused readers mask it; here a zero scale gives the same (08.12., the review)
     const long long page = (long long) table[cell / page_size];
-    const long long row = (page * kv_heads + h) * page_size + (cell % page_size);
+    const bool missing = page < 0;
+    const long long row = ((missing ? 0 : page) * kv_heads + h) * page_size + (cell % page_size);
 
     const block_q4_0* k_blk = reinterpret_cast<const block_q4_0*>(k_q4 + row * bytes_per_head) + b;
     const block_q4_0* v_blk = reinterpret_cast<const block_q4_0*>(v_q4 + row * bytes_per_head) + b;
@@ -170,8 +173,8 @@ __global__ void kv_gather_q4_kernel(const uint8_t* __restrict__ k_q4, const uint
     const int kq = (t < 16) ? ((k_byte & 0x0F) - 8) : ((k_byte >> 4) - 8);
     const int vq = (t < 16) ? ((v_byte & 0x0F) - 8) : ((v_byte >> 4) - 8);
     const long long dst_offset = ((id * kv_heads + h) * head_dim) + (b * QK4_0 + t);
-    k_scratch[dst_offset] = f16_from_f32((float) kq * kd);
-    v_scratch[dst_offset] = f16_from_f32((float) vq * vd);
+    k_scratch[dst_offset] = missing ? (uint16_t) 0 : f16_from_f32((float) kq * kd);   // a non-resident cell: +0
+    v_scratch[dst_offset] = missing ? (uint16_t) 0 : f16_from_f32((float) vq * vd);
 }
 
 void need_256(const QsaShapes& s, const char* what) {

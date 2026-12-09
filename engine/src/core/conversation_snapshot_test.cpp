@@ -1,8 +1,10 @@
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/conversation_file.hpp"
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -11,6 +13,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <cstdlib>
 #include <limits>
 #include <new>
@@ -81,10 +84,10 @@ struct Fixture {
     }
     Fixture(int fmt, int mode, bool single_host = false) {
         auto& st = state;
-        st.kv_mode = mode; st.kv_int8 = fmt==kKvInt8; st.kv_q4 = fmt==kKvQ4; st.kv_hybrid = fmt==3;
+        st.kv_mode = mode; st.kv_int8 = fmt==kKvInt8; st.kv_q4 = fmt==kKvQ4; st.kv_nvfp4 = fmt==kKvNvfp4; st.kv_hybrid = fmt==3;
         st.n_pages = 24; st.n_slots = mode ? 4 : st.n_pages;
         st.max_cells = st.n_pages * 4; st.idx_pooled_rows = mode==2 ? 2 : st.max_cells/4+2;
-        const size_t per = fmt==kKvQ4 ? kv_q4_bytes_per_head((int)g.head_dim) : g.head_dim*((st.kv_int8 || st.kv_hybrid) ? 1:2);
+        const size_t per = fmt==kKvNvfp4 ? kv_nvfp4_bytes_per_head((int)g.head_dim) : fmt==kKvQ4 ? kv_q4_bytes_per_head((int)g.head_dim) : g.head_dim*((st.kv_int8 || st.kv_hybrid) ? 1:2);
         const size_t rows = st.max_cells*g.n_head_kv, slot_rows = st.n_slots*4*g.n_head_kv;
         sizes = {rows*per, rows*per, fmt==kKvInt8 ? rows*(g.head_dim/64)*2:0,
                  fmt==kKvInt8 ? rows*(g.head_dim/64)*2:0, (size_t)st.idx_pooled_rows*g.idx_key_dim*4};
@@ -111,6 +114,11 @@ struct Fixture {
         if (fmt==3) {
             alloc(st.k_q,sizes[0]); alloc(st.v_q4,sizes[1]); alloc(st.k_scale,sizes[2]);
             sources[0]=st.k_q; sources[1]=st.v_q4; sources[2]=st.k_scale;
+        } else if (fmt==kKvNvfp4) {
+            alloc(st.k_nvfp4,slot_rows*per); alloc(st.v_nvfp4,slot_rows*per);
+            if (mode && single_host) {st.host.k_nvfp4=static_cast<uint8_t*>(mapped[0]); st.host.v_nvfp4=static_cast<uint8_t*>(mapped[1]);}
+            else if (mode) {alloc(st.host.k_nvfp4,sizes[0],true); alloc(st.host.v_nvfp4,sizes[1],true);}
+            sources[0]=mode?st.host.k_nvfp4:st.k_nvfp4; sources[1]=mode?st.host.v_nvfp4:st.v_nvfp4;
         } else if (fmt==kKvQ4) {
             alloc(st.k_q4,slot_rows*per); alloc(st.v_q4,slot_rows*per);
             if (mode && single_host) {st.host.k_q4=static_cast<uint8_t*>(mapped[0]); st.host.v_q4=static_cast<uint8_t*>(mapped[1]);}
@@ -463,13 +471,28 @@ void full_session(int fmt, int mode, int experts) {
         // granules; 4 MiB of slack for a desktop card's other programs).
         check(conversation_copy_stream_ready(0),"this thread has its copy stream after the first restore");
         cudaDeviceSynchronize();
-        size_t before=0,after=0,total=0;
-        check(cudaMemGetInfo(&before,&total)==cudaSuccess,"free memory before the repeated restores");
+        // The reading is the MOST free memory seen over 2.5 s (a sample every 100 ms). On ROCm 7.2 (gfx1030, 08.12.) an
+        // idle context's reported free VRAM dips by exactly 10,240 KiB for about 1.5 s every 8 s with nothing running in
+        // the process - the runtime's own (the card's use is flat while no HIP process exists) - so two single readings can
+        // land on either side of it and the check failed for every KV format on that box. A real allocation lowers every
+        // sample; the transient lowers some.
+        auto free_most=[&]() -> long long {
+            size_t f=0,t=0,best=0;
+            for(int i=0;i<25;++i) {
+                if(cudaMemGetInfo(&f,&t)!=cudaSuccess) return -1;
+                best=std::max(best,f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            return (long long)best;
+        };
+        const long long before=free_most();
+        check(before>=0,"free memory before the repeated restores");
         for(int i=0;i<6;++i)
             check(conversation_snapshot_restore(i%2?b:a,ss,g,draft.state,err)==ConversationRestore::restored,"repeated restore");
         cudaDeviceSynchronize();
-        check(cudaMemGetInfo(&after,&total)==cudaSuccess,"free memory after the repeated restores");
-        check((long long)after+(4ll<<20)>=(long long)before,"six more restores allocate nothing on the card");
+        const long long after=free_most();
+        check(after>=0,"free memory after the repeated restores");
+        check(after+(4ll<<20)>=before,"six more restores allocate nothing on the card");
         check(conversation_snapshot_restore(a,ss,g,draft.state,err)==ConversationRestore::restored,"A is back");
     }
     {
@@ -584,7 +607,7 @@ void full_session(int fmt, int mode, int experts) {
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
-    for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {
+    for (int fmt : std::array<int,5>{kKvF16,kKvInt8,kKvQ4,kKvNvfp4,3}) for (int mode : {0,1,2}) {
         if (fmt==3 && mode!=0) continue;
         Fixture f(fmt,mode);
         if (fmt==3) {
@@ -653,7 +676,7 @@ int main() {
                 const size_t block=kv_block_bytes(s,fmt)/2;
                 // Codes and scales are separate in INT8; check code bytes here.
                 const size_t code_block=fmt==kKvInt8 ? s.page_size*s.n_head_kv*s.head_dim : block;
-                const void* slots=fmt==kKvQ4?(void*)f.state.k_q4:fmt==kKvInt8?(void*)f.state.k_q:(void*)f.state.k_pool;
+                const void* slots=fmt==kKvNvfp4?(void*)f.state.k_nvfp4:fmt==kKvQ4?(void*)f.state.k_q4:fmt==kKvInt8?(void*)f.state.k_q:(void*)f.state.k_pool;
                 std::vector<uint8_t> got(code_block);
                 for (int64_t page=b0;page<b1;++page) {
                     cuda_check(cudaMemcpy(got.data(),(const uint8_t*)slots+(page%f.state.n_slots)*code_block,code_block,cudaMemcpyDeviceToHost));
@@ -685,11 +708,11 @@ int main() {
     if (!std::getenv("STRATA_PARK_ASYNC") && !std::getenv("STRATA_CKPT_ASYNC") &&
         !std::getenv("STRATA_SNAPSHOT_VERIFY") && !std::getenv("STRATA_SNAPSHOT_FULL_CAPTURE") &&
         !std::getenv("STRATA_CKPT_REREAD"))
-        for (int fmt : {kKvF16,kKvInt8,kKvQ4})
+        for (int fmt : {kKvF16,kKvInt8,kKvQ4,kKvNvfp4})
             for (const auto& lengths : std::array<std::array<size_t,2>,3>{{{65,65},{81,37},{37,81}}})
                 full_swap(fmt,lengths[0],lengths[1]);
 #endif
-    for (int fmt : {kKvF16,kKvInt8,kKvQ4}) for (int mode : {0,1}) for (int experts : {256,512})
+    for (int fmt : {kKvF16,kKvInt8,kKvQ4,kKvNvfp4}) for (int mode : {0,1}) for (int experts : {256,512})
         full_session(fmt,mode,experts);
     for (int experts : {256,512}) full_session(3,0,experts);
     std::printf("conversation_snapshot_test: %d checks passed\n",checks);

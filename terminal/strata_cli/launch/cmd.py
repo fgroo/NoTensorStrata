@@ -948,7 +948,7 @@ def run_launch(a: argparse.Namespace) -> int:
                 _say(f"  context   {S.context_label(s.context)}    pictures {PICTURE_WORDS.get(s.vision or 'off', s.vision)}    parallel {_parallel_word(plan, s)}")
                 _say(f"  download  {(plan.get('download') or {}).get('text', '')}")
                 if plan.get("drafting"):
-                    _say(f"  drafting  {plan['drafting'].replace('Drafting: ', '', 1)}")
+                    _say(f"  drafting  {re.sub(r'^(Drafting|Drafter): ', '', plan['drafting'], count=1)}")
                 tune_word = "built-in" if s.family == "hy4-flash" else s.tune
                 _say(f"  tuning    {tune_word}    access {S.ACCESS_WORDS[s.access]}, port {s.port}"
                      + ("    API key on" if s.api_key else ""))

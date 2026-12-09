@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from strata_control import model_state, rocm_check
+from strata_control.manifests import q40 as q40_manifest
 
 
 def _scan_models_json(terminal_dir: Path, models_root: Path) -> dict[str, Any] | None:
@@ -85,6 +86,106 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     return lines, next_cmds, failures
 
 
+def _q40_pieces(fam: Path, prefs: dict | None) -> tuple[list[str], int]:
+    """What the chosen quant's shard holds (trunk, the MTP block in-file, the n-gram table), whether each drafter that is
+    built fits that model, where the MTP runtime came from and which n-gram table the `notstrata q40` launch reads (the
+    owner, 08.12.: 'there must be automatic checks if a model shard contains multiple pieces. and if yes, then these must
+    be satisfied [by] the doctor and setup process').  Every problem the inspection names counts."""
+    try:
+        from strata_control import pieces
+    except ImportError:
+        return [], 0
+    tag = (prefs or {}).get("quant_tag") or q40_manifest.QWEN4_MANIFEST.default_quant
+    qspec = q40_manifest.QWEN4_QUANTS.get(tag)
+    if qspec is None:
+        return [f"  [warn] the setup state names quant {tag}, which this build does not list"], 0
+    out: list[str] = []
+    failures = 0
+    shard1 = fam / q40_manifest.QWEN4_FILES[qspec.file_ids[0]].local_rel
+    if not shard1.is_file():
+        # not at the layout's place: anywhere else under the family folder, said so (the layout keeps every install the same)
+        elsewhere = sorted(p for p in fam.rglob(shard1.name) if p.is_file()) if fam.is_dir() else []
+        if not elsewhere:
+            return [f"  [MISS] the chosen quant's shard is neither at {shard1} nor anywhere under {fam} (run: notstrata setup q40)"], 1
+        shard1 = elsewhere[0]
+        out.append(f"  [warn] the chosen quant's shard is at {shard1}, not at the layout's place "
+                   f"{fam / q40_manifest.QWEN4_FILES[qspec.file_ids[0]].local_rel}")
+    table, table_line, table_fail = _q40_table(fam, prefs, pieces)
+    failures += table_fail
+    quant = pieces.inspect_quant([shard1] + ([table] if table is not None else []))
+    out.append("  the chosen quant's shard holds:")
+    holds = quant.summary_lines()
+    out += ["    " + line.strip() for line in holds]
+    failures += sum(1 for line in holds if line.strip().startswith("problem:"))     # the table's width among them
+    if table_line is not None:
+        out.append("    " + table_line)
+    trunk = next((s for s in quant.shards if s.trunk_blocks), None)
+    if trunk is not None:
+        strata = fam / "strata"
+        rt = strata / "mtp-q4-rt"
+        cfg = fam / "DFlash2-HF" / "config.json"
+        packs = sorted(strata.glob("dflash2*.pack")) if strata.is_dir() else []
+        if not rt.is_dir() and not packs and not cfg.is_file():
+            out.append("    drafters: none built yet")
+        if rt.is_dir():                                   # a dir without dense.txt: said as unknown, never skipped
+            for kind, fits, why in pieces.drafter_fits(trunk, mtp_rt_dir=rt):
+                out.append(f"    {_mark(fits)} drafter {kind} ({rt.name}): {why}")
+                failures += fits is False
+        for path in ([cfg] if cfg.is_file() else []) + packs:
+            for kind, fits, why in pieces.drafter_fits(trunk, dflash2_cfg=path):
+                out.append(f"    {_mark(fits)} drafter {kind} ({path.name}): {why}")
+                failures += fits is False
+        for path in sorted(fam.glob("mtp-*.gguf")):
+            try:
+                m = pieces.inspect_shard(path)
+            except (ValueError, OSError) as e:
+                out.append(f"    [warn] drafter mtp ({path.name}): not readable ({e})")
+                continue
+            for kind, fits, why in pieces.drafter_fits(trunk, mtp_file=m):
+                out.append(f"    {_mark(fits)} drafter {kind} ({path.name}): {why}")
+                failures += fits is False
+        source = rt / "source.txt"
+        if source.is_file():
+            said = source.read_text(encoding="utf-8").splitlines()
+            out.append(f"    the MTP runtime: built from {Path(said[0]).name} - {said[1] if len(said) > 1 else ''}".rstrip())
+        elif rt.is_dir():                              # a runtime that was never built: no provenance to warn about
+            out.append("    [warn] the MTP runtime: built before provenance was recorded (no source.txt) - "
+                       "rerun setup with --drafter mtp to record the source")
+    return out, int(failures)
+
+
+def _mark(fits: bool | None) -> str:
+    return "[ok]" if fits else ("[MISS]" if fits is False else "[warn]")
+
+
+def _q40_table(fam: Path, prefs: dict | None, pieces) -> tuple[Path | None, str | None, int]:
+    """The n-gram table the `notstrata q40` launch reads, judged by its content: the one the setup linked
+    (q40-setup.json .engram), else what the launch finds by its own search beside the model.  -> (the file, the line, the
+    failures); (None, None, 0) when there is nothing to judge - the inspection then names a shard without a table itself."""
+    link = (prefs or {}).get("engram") or {}
+    seen: set[Path] = set()
+    candidates: list[tuple[Path, str]] = []
+    if link.get("path"):
+        candidates.append((Path(link["path"]), f"linked by the setup ({link.get('choice')})"))
+        seen.add(Path(link["path"]).resolve())
+    # beside the quant in engram/, or flat in the family folder (strata_control/layout.py: every download by its own name)
+    for pattern in ("*-Q8_0.pdl.gguf_file", "*-Q8_0.gguf_file", "*ngram*", "*engram*"):
+        for base in (fam / "engram", fam):
+            for p in sorted(base.glob(pattern)) if base.is_dir() else []:
+                if p.is_file() and p.resolve() not in seen:
+                    seen.add(p.resolve())
+                    candidates.append((p, "found beside the model; not linked yet - notstrata setup q40 links it"))
+    miss: str | None = None
+    for path, how in candidates:
+        if not path.is_file():
+            return None, f"[MISS] the n-gram table the setup linked is gone: {path} (run: notstrata setup q40)", 1
+        ok, why = pieces.engram_table_ok(path)
+        if ok:
+            return path, f"[ok] the n-gram table the launch reads ({how}): {path}", 0
+        miss = f"[MISS] the n-gram table {path} - {why}"
+    return None, miss, 1 if miss else 0
+
+
 def inspect_model(
     model: str,
     models_root: Path,
@@ -141,6 +242,10 @@ def inspect_model(
             lines.append("  [MISS] no Qwen4 drafter pack (dflash2 or mtp-q4-rt)")
             next_cmds.append("notstrata setup q40")
             failures += 1
+
+        piece_lines, piece_failures = _q40_pieces(fam, prefs)
+        lines.extend(piece_lines)
+        failures += piece_failures
 
     elif norm == "q38":
         eng = terminal_dir / "build-x3d" / "strata"

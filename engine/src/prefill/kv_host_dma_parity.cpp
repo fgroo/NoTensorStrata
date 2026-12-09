@@ -10,6 +10,7 @@
 // the host copies as zeros, so a block that was not copied, or a copy that ran before its append, shows up.
 //
 //   kv_host_dma_parity [--device N]     exit 0: every case equal; 1: a difference; 77: no GPU
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -52,6 +53,7 @@ k::KvHostPools as_host(const Pools& p, int fmt) {
     k::KvHostPools h;
     if (fmt == k::kKvF16) { h.k_pool = (uint16_t*) p.a[0]; h.v_pool = (uint16_t*) p.a[1]; }
     else if (fmt == k::kKvInt8) { h.k_q = (int8_t*) p.a[0]; h.v_q = (int8_t*) p.a[1]; h.k_scale = (uint16_t*) p.a[2]; h.v_scale = (uint16_t*) p.a[3]; }
+    else if (fmt == k::kKvNvfp4) { h.k_nvfp4 = p.a[0]; h.v_nvfp4 = p.a[1]; }
     else { h.k_q4 = p.a[0]; h.v_q4 = p.a[1]; }
     return h;
 }
@@ -60,7 +62,7 @@ k::QsaAttnPools as_attn(const Pools& p, int fmt) {
     const k::KvHostPools h = as_host(p, fmt);
     k::QsaAttnPools q;
     q.k_pool = h.k_pool; q.v_pool = h.v_pool; q.k_q = h.k_q; q.v_q = h.v_q; q.k_scale = h.k_scale; q.v_scale = h.v_scale;
-    q.k_q4 = h.k_q4; q.v_q4 = h.v_q4;
+    q.k_q4 = h.k_q4; q.v_q4 = h.v_q4; q.k_nvfp4 = h.k_nvfp4; q.v_nvfp4 = h.v_nvfp4;
     return q;
 }
 
@@ -70,11 +72,15 @@ std::vector<Arr> arrays_of(int fmt, const k::QsaShapes& s) {
         const size_t sc = (size_t) (s.head_dim / k::KV_Q8_GROUP) * 2;
         return {{(size_t) s.head_dim}, {(size_t) s.head_dim}, {sc}, {sc}};
     }
+    if (fmt == k::kKvNvfp4) {
+        const size_t nv = (size_t) k::kv_nvfp4_bytes_per_head((int) s.head_dim);
+        return {{nv}, {nv}};
+    }
     const size_t q4 = (size_t) k::kv_q4_bytes_per_head((int) s.head_dim);
     return {{q4}, {q4}};
 }
 
-const char* fmt_name(int fmt) { return fmt == k::kKvF16 ? "fp16" : fmt == k::kKvInt8 ? "int8" : "q4_0"; }
+const char* fmt_name(int fmt) { return fmt == k::kKvF16 ? "fp16" : fmt == k::kKvInt8 ? "int8" : fmt == k::kKvNvfp4 ? "nvfp4" : "q4_0"; }
 
 int run_format(int fmt) {
     k::QsaShapes s = k::qsa_real_shapes();
@@ -138,6 +144,8 @@ int run_format(int fmt) {
             const k::KvHostPools* host_w = w == 0 ? &hp : nullptr;
             if (fmt == k::kKvQ4)
                 k::kv_append_q4(lp.k_q4, lp.v_q4, d_table, p0, T, dK, dV, s, cs, host_w, &sp);
+            else if (fmt == k::kKvNvfp4)
+                k::kv_append_nvfp4(lp.k_nvfp4, lp.v_nvfp4, d_table, p0, T, dK, dV, s, cs, host_w, &sp);
             else
                 strata::prefill::kv_append(dK, dV, T, p0, d_table, ps, fmt == k::kKvF16 ? lp.k_pool : nullptr,
                                            fmt == k::kKvF16 ? lp.v_pool : nullptr, lp.k_q, lp.v_q, lp.k_scale, lp.v_scale,
@@ -207,7 +215,7 @@ int main(int argc, char** argv) {
     cudaGetDeviceProperties(&p, dev);
     std::printf("kv_host_dma_parity: device %d %s (sm_%d%d)\n", dev, p.name, p.major, p.minor);
     int rc = 0;
-    for (int fmt : {(int) k::kKvF16, (int) k::kKvInt8, (int) k::kKvQ4}) {
+    for (int fmt : {(int) k::kKvF16, (int) k::kKvInt8, (int) k::kKvQ4, (int) k::kKvNvfp4}) {
         const int r = run_format(fmt);
         if (r != 0) rc = r > rc ? r : rc;
     }

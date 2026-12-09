@@ -3308,9 +3308,9 @@ class Runner:
         """The drafting line of --plan: what drafts, or why not what was asked for. Nothing is changed or downloaded."""
         from strata_control import drafting
         if self.is_hy4():
-            return "Drafting: off" if str(self.s.drafting or "").strip().lower() == "off" else "Drafting: DFly2 (built into the model)"
+            return "Drafter off" if str(self.s.drafting or "").strip().lower() == "off" else "Drafter DFly2 (built into the model)"
         if self.is_inkling():
-            return "Drafting: off" if str(self.s.drafting or "").strip().lower() == "off" else "Drafting: DFlash 2 (a file beside the model)"
+            return "Drafter off" if str(self.s.drafting or "").strip().lower() == "off" else "Drafter DFlash 2 (a file beside the model)"
         if self.feed_without_draft_layer():                  # the model list says this model has no draft layer: setup fetches none and the engine starts without a drafter
             return drafting.summary_line(drafting.Decision("off", "off"))
         try:
@@ -3322,7 +3322,7 @@ class Runner:
                 return SE.split_plan_line(MTP_FETCH_GB)
             sig = self.drafting_signals(cfg or {}, want)
             if drafting.needs_pack(**want, **sig) or drafting.needs_tuned(**want, **sig):            # the launch fetches the drafter first (ensure_drafter), so that is what will run
-                return "Drafting: DFlash2 (its drafter is downloaded first)"
+                return "Drafter DFlash2 (its drafter is downloaded first)"
             return drafting.summary_line(drafting.decide(**want, **sig))
         except Exception:                                    # noqa: BLE001
             return ""

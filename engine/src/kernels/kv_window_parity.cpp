@@ -10,8 +10,12 @@
 //   3. the streamed attention of each window equals the resident one, bitwise (n queries);
 //   4. the ring's attention (last cells, through `block % n_slots`) equals the resident one;
 //   5. nothing faulted (a stray store or load of the append / copy / attention kernels ends the run in a CUDA error).
+// 6. a slot pool too small for a window's rows together (three rows' worth of slots against windows of up to six):
+//    the rows resolved and attended three at a time, the engine's order (verify.cpp's kv_rows_in_groups, qsa_kv_resolve_rows
+//    in layer.hpp), equal the resident attention bitwise, and no call overflows.
 // Every window runs twice per format: as plain launches and replayed from a graph captured per window size. Issue #2403
 // (q4_0 KV + KV streaming + MTP) is the case this was written for.
+#include "strata/kernels/kv_nvfp4.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 #include "strata/kernels/kv_stream.hpp"
@@ -79,6 +83,9 @@ struct Pools {   // one pool set of `pages` pages in the layout of format `fmt`
         const size_t codes = (size_t) s.head_dim, scales = (size_t) (s.head_dim / k::KV_Q8_GROUP) * 2;
         if (fmt == k::kKvHybrid) {
             mk(codes, &p.k_q); mk(scales, &p.k_scale); mk(q4, &p.v_q4);
+        } else if (fmt == k::kKvNvfp4) {
+            const size_t nv = k::kv_nvfp4_bytes_per_head((int) s.head_dim);
+            mk(nv, &p.k_nvfp4); mk(nv, &p.v_nvfp4);
         } else if (fmt == k::kKvQ4) {
             mk(q4, &p.k_q4); mk(q4, &p.v_q4);
         } else {   // kKvInt8
@@ -88,7 +95,7 @@ struct Pools {   // one pool set of `pages` pages in the layout of format `fmt`
     k::QsaAttnPools attn(const int32_t* table) const {
         k::QsaAttnPools a;
         a.k_pool = p.k_pool; a.v_pool = p.v_pool; a.k_q = p.k_q; a.v_q = p.v_q; a.k_scale = p.k_scale;
-        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.page_table = table;
+        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.k_nvfp4 = p.k_nvfp4; a.v_nvfp4 = p.v_nvfp4; a.page_table = table;
         return a;
     }
 };
@@ -103,6 +110,8 @@ void append_window(const Pools& pl, const int32_t* table, const int32_t* steps, 
         k::kv_append_q8_steps(pl.p.k_q, pl.p.k_q, pl.p.k_scale, pl.p.k_scale, table, steps, k::kStepCount, kc, kc, cur, n, s, cs,
                               host ? &hk : nullptr);
         k::kv_append_q4_steps(pl.p.v_q4, pl.p.v_q4, table, steps, k::kStepCount, n, vc, vc, s, cs, host ? &hv : nullptr);
+    } else if (fmt == k::kKvNvfp4) {
+        k::kv_append_nvfp4_steps(pl.p.k_nvfp4, pl.p.v_nvfp4, table, steps, k::kStepCount, n, kc, vc, s, cs, host);
     } else if (fmt == k::kKvQ4) {
         k::kv_append_q4_steps(pl.p.k_q4, pl.p.v_q4, table, steps, k::kStepCount, n, kc, vc, s, cs, host);
     } else {
@@ -139,21 +148,25 @@ void fail(const char* fmt_name, const char* what, long long a = 0, long long b =
 }
 
 bool run(int fmt, bool graphs) {
-    const char* name = fmt == k::kKvHybrid ? "k8v4" : fmt == k::kKvQ4 ? "q4_0" : "int8";
+    const char* name = fmt == k::kKvNvfp4 ? "nvfp4" : fmt == k::kKvHybrid ? "k8v4" : fmt == k::kKvQ4 ? "q4_0" : "int8";
     k::QsaShapes s = k::qsa_real_shapes();
     const int64_t N = 40000, n_blocks = (N + 3) / 4;
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
     const int64_t n_slots = kMaxWin * (cap / 4 + 2) + 700;   // holds one window's selections; far fewer than n_blocks
     const int64_t R = 1500;                                  // the drafter-like ring
+    const int64_t per_row = cap / 4 + 2;                     // the most blocks a row names (layer.hpp: qsa_kv_resolve_rows)
+    const int64_t g_per = 3;                                 // the rows the small pool holds together
+    const int64_t g_slots = g_per * per_row + 64;            // ... and never a whole window of six
     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
     std::mt19937 rng(11 + 5 * fmt + graphs);
     std::normal_distribution<float> nd(0.f, 1.f);
 
     cudaStream_t cs;
     ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
-    Pools ref, slots, host, ring, ring_host;
+    Pools ref, slots, host, ring, ring_host, slots_g;
     ref.alloc(n_blocks, s, fmt, false);
     slots.alloc(n_slots, s, fmt, false);
+    slots_g.alloc(g_slots, s, fmt, false);
     host.alloc(n_blocks, s, fmt, true);
     ring.alloc(R, s, fmt, false);
     ring_host.alloc(n_blocks, s, fmt, true);
@@ -172,6 +185,13 @@ bool run(int fmt, bool graphs) {
     m.ctl = dalloc<int32_t>(k::kKvCtlInts);
     m.n_blocks = n_blocks; m.n_slots = n_slots;
     k::kv_stream_reset(m, nullptr);
+    k::KvStreamMap mg = m;   // the small pool's map (its own arrays)
+    mg.page_table = dalloc<int32_t>(n_blocks);
+    mg.slot_block = dalloc<int32_t>(g_slots); mg.slot_stamp = dalloc<int32_t>(g_slots); mg.slot_ref = dalloc<int32_t>(g_slots);
+    mg.miss_block = dalloc<int32_t>(g_slots); mg.miss_slot = dalloc<int32_t>(g_slots);
+    mg.ctl = dalloc<int32_t>(k::kKvCtlInts);
+    mg.n_slots = g_slots;
+    k::kv_stream_reset(mg, nullptr);
     ck(cudaDeviceSynchronize(), "setup");
 
     float* kc = dalloc<float>(kMaxWin * H * D);
@@ -185,6 +205,7 @@ bool run(int fmt, bool graphs) {
     float* scratch = dalloc<float>(kMaxWin * scr);
     float* out_ref = dalloc<float>(kMaxWin * NH * D);
     float* out_str = dalloc<float>(kMaxWin * NH * D);
+    float* out_grp = dalloc<float>(kMaxWin * NH * D);
     float* scratch2 = dalloc<float>(scr);
     float* out_rref = dalloc<float>(NH * D);
     float* out_rng = dalloc<float>(NH * D);
@@ -197,11 +218,21 @@ bool run(int fmt, bool graphs) {
     auto record_app = [&](int n) {
         append_window(ref, ident, steps, kc, vc, n, s, fmt, nullptr, cs);
         append_window(slots, m.page_table, steps, kc, vc, n, s, fmt, hp, cs);
+        append_window(slots_g, mg.page_table, steps, kc, vc, n, s, fmt, hp, cs);
         append_window(ring, rtab, steps, kc, vc, n, s, fmt, rhp, cs);
     };
     auto record_att = [&](int n) {
         k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, fmt, ids, steps, n, cap, s, cs);
         k::qsa_decode_attn_batch(q, slots.attn(m.page_table), ids, steps, cap, s, scratch, out_str, n, cs);
+        // 6. the same window on the small pool: g_per rows made resident and attended before the next group's resolve
+        for (int t = 0; t < n; t += (int) g_per) {
+            const int m = (int) std::min(g_per, (int64_t) n - t);
+            k::kv_stream_resolve(mg, slots_g.attn(mg.page_table), host.p, fmt, ids + (size_t) t * cap,
+                                 steps + t * k::kStepCount, m, cap, s, cs);
+            k::qsa_decode_attn_batch(q + (size_t) t * NH * D, slots_g.attn(mg.page_table), ids + (size_t) t * cap,
+                                     steps + t * k::kStepCount, cap, s, scratch + (size_t) t * scr,
+                                     out_grp + (size_t) t * NH * D, m, cs);
+        }
     };
     if (graphs) {
         for (int n = 1; n <= kMaxWin; ++n) {
@@ -278,6 +309,8 @@ bool run(int fmt, bool graphs) {
         ck(cudaMemcpy(a.data(), out_ref, (size_t) n * NH * D * 4, cudaMemcpyDeviceToHost), "a");
         ck(cudaMemcpy(b2.data(), out_str, (size_t) n * NH * D * 4, cudaMemcpyDeviceToHost), "b");
         if (std::memcmp(a.data(), b2.data(), (size_t) n * NH * D * 4) != 0) fail(name, "streamed attention differs", pos, n);
+        ck(cudaMemcpy(b2.data(), out_grp, (size_t) n * NH * D * 4, cudaMemcpyDeviceToHost), "g");
+        if (std::memcmp(a.data(), b2.data(), (size_t) n * NH * D * 4) != 0) fail(name, "the small pool's grouped attention differs", pos, n);
         // 4. the ring reads the same values as the resident pool
         std::vector<float> r(NH * D), rr(NH * D);
         ck(cudaMemcpy(r.data(), out_rng, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "r");
@@ -307,10 +340,29 @@ bool run(int fmt, bool graphs) {
     }
     if (host_bad) fail(name, "a host copy differs from the resident reference", host_bad);
     if (slot_bad) fail(name, "a resident slot differs from its block", slot_bad);
-    const k::KvStreamCounters c = k::kv_stream_counters(m);
+    // 6. the small pool's slots never go stale either, and its calls never overflowed
+    {
+        long long g_bad_slots = 0;
+        std::vector<int32_t> pt(n_blocks);
+        ck(cudaMemcpy(pt.data(), mg.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt g");
+        for (int ai = 0; ai < (int) ref.arrs.size(); ++ai) {
+            const size_t per = ref.arrs[ai].per_block;
+            std::vector<uint8_t> rb((size_t) n_blocks * per), sb((size_t) g_slots * per);
+            ck(cudaMemcpy(rb.data(), ref.arrs[ai].d, rb.size(), cudaMemcpyDeviceToHost), "ref d2h");
+            ck(cudaMemcpy(sb.data(), slots_g.arrs[ai].d, sb.size(), cudaMemcpyDeviceToHost), "slots g d2h");
+            for (int64_t bk = 0; bk < n_blocks; ++bk)
+                if (pt[bk] >= 0) g_bad_slots += std::memcmp(sb.data() + (size_t) pt[bk] * per, rb.data() + (size_t) bk * per, per) != 0;
+        }
+        if (g_bad_slots) fail(name, "a slot of the small pool differs from its block", g_bad_slots);
+    }
+    const k::KvStreamCounters c = k::kv_stream_counters(m), cg = k::kv_stream_counters(mg);
+    if (cg.overflow || cg.misses == 0 || cg.misses >= cg.lookups || cg.calls == 0) fail(name, "the small pool's stream counters are off", (long long) cg.misses, (long long) cg.lookups);
     std::printf("  %-5s %-6s: %d windows (%d attended), %llu block lookups, %llu misses, %lld resident, overflow %d, host/ring-host bad %lld, stale slots %lld\n",
                 name, graphs ? "graph" : "direct", windows, attended, (unsigned long long) c.lookups, (unsigned long long) c.misses,
                 resident, (int) c.overflow, host_bad, slot_bad);
+    std::printf("  %-5s %-6s: the small pool (%lld slots, %lld rows a group): %llu lookups, %llu misses, overflow %d\n",
+                name, graphs ? "graph" : "direct", (long long) g_slots, (long long) g_per,
+                (unsigned long long) cg.lookups, (unsigned long long) cg.misses, (int) cg.overflow);
     if (c.overflow || c.misses == 0 || c.misses >= c.lookups) fail(name, "the stream counters are off", (long long) c.misses, (long long) c.lookups);
     for (int n = 1; n <= kMaxWin; ++n) {
         if (g_app[n]) (void) cudaGraphExecDestroy(g_app[n]);
@@ -324,7 +376,7 @@ bool run(int fmt, bool graphs) {
 int main() {
     std::printf("kv_window_parity: verify-window KV calls on a streamed layer and on a ring, plain launches and graph replays\n");
     bool ok = true;
-    for (int fmt : {k::kKvQ4, k::kKvInt8, k::kKvHybrid})
+    for (int fmt : {k::kKvQ4, k::kKvNvfp4, k::kKvInt8, k::kKvHybrid})
         for (bool graphs : {false, true}) ok = run(fmt, graphs) && ok;
     std::printf(ok && g_bad == 0 ? "PASS\n" : "FAIL\n");
     return ok && g_bad == 0 ? 0 : 1;

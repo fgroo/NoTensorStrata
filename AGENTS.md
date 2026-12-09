@@ -84,8 +84,9 @@ that:
 ## The convicted list (never re-enable without a scored run)
 
 `STRATA_SPEC_PROB` · `STRATA_FUSE_WAIT` · `STRATA_POOL_L1_QUANT` ·
-`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · int8 KV cache as a *default* (it ships
-only in the opt-in `q40-512k` / `q40-1m` presets, declared lossy) ·
+`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · a lossy KV cache made a *default* without a scored
+run (int8 was reversed from the `q40-512k` / `q40-1m` presets on 08.12.; the KV cache is nvfp4 on every
+preset since — lossy by the same rule, and it ships only with its scored run in the release notes) ·
 frequency_penalty > 0 on coding workloads.
 
 Mechanisms, for the record: stale L2 over non-coherent PCIe (FUSE_WAIT),
@@ -114,3 +115,7 @@ against the spread.
 - 30-turn instrument run on the final stack (2.3B mask on/off) — the 0/30
   belongs to the pre-round-13 stack.
 - Wall-clock throughput measurement alongside the counter-derived figure.
+- The nvfp4 KV cache's quality score: the four-posture gate run (fp16 / int8 /
+  q4_0 / nvfp4 on the shipped config) is in this release's notes; live-by-feel
+  reports of long-context memory on nvfp4 are the owner's, and stand in the
+  notes as such.

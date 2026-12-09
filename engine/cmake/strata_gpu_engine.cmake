@@ -85,6 +85,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/kv_q8.cu
                           src/kernels/cuda/kv_stream.cu
                           src/kernels/cuda/kv_q4.cu
+                          src/kernels/cuda/kv_nvfp4.cu
                           src/kernels/cuda/fused_gr.cu
                           src/kernels/cuda/cvec.cu
                           src/kernels/cuda/loop_adapter.cu
@@ -633,6 +634,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
       target_link_libraries(hip_intrinsics PRIVATE strata_hip_runtime)
       add_test(NAME hip_intrinsics COMMAND hip_intrinsics)
       list(APPEND _strata_hip_tests hip_intrinsics)
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/hip/nvfp4_rdna2.cpp")
+      add_executable(hip_nvfp4_rdna2 tests/hip/nvfp4_rdna2.cpp)
+      target_include_directories(hip_nvfp4_rdna2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_link_libraries(hip_nvfp4_rdna2 PRIVATE strata_kernels strata_core strata_hip_runtime)
+      add_test(NAME hip_nvfp4_rdna2 COMMAND hip_nvfp4_rdna2)
+      list(APPEND _strata_hip_tests hip_nvfp4_rdna2)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/hip/handoff.cpp")
       add_executable(hip_handoff tests/hip/handoff.cpp)
@@ -1264,6 +1272,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(kv_window_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(kv_window_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME kv_window_parity COMMAND kv_window_parity)
+
+  # the decode attention's chunk + merge pass per KV format and selection width, timed (GPU, synthetic, no model):
+  # qsa_decode_attn_bench [n_q] [iters] [cap ...]; not a test (one process a kernel configuration)
+  add_executable(qsa_decode_attn_bench EXCLUDE_FROM_ALL bench/qsa_decode_attn_bench.cpp)
+  target_include_directories(qsa_decode_attn_bench PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(qsa_decode_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
   # PR #120: the hybrid K8V4 KV (INT8 K + rotated Q4_0 V) vs host references (GPU, synthetic, no model).
   add_executable(kv_hybrid_parity src/kernels/kv_hybrid_parity.cpp)

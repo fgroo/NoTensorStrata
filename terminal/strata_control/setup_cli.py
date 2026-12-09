@@ -34,12 +34,19 @@ def _ask_choice(prompt: str, options: list[tuple[str, str]], default_key: str, i
     return default_key
 
 
-def _print_q40_requirements_header(quant_tag: str, gpu: q4_setup.GpuProfile, mem: q4_setup.MemoryProfile) -> None:
+#: What the MTP drafter costs on disk when it is built from the shard's own block instead of the published sidecar
+#: (the block written out, the runtime, and the builder's staging copy while it runs)
+MTP_FROM_SHARD_GB = 5.2
+
+
+def _print_q40_requirements_header(quant_tag: str, gpu: q4_setup.GpuProfile, mem: q4_setup.MemoryProfile,
+                                   mtp_from_shard: bool = False) -> None:
     qspec = q40_manifest.QWEN4_QUANTS.get(quant_tag, q40_manifest.QWEN4_QUANTS["iq3_xxs"])
-    need_disk_gb = round(qspec.experts_gib * 2.2 + 12.0, 1)
+    need_disk_gb = round(qspec.experts_gib * 2.2 + 12.0 + (MTP_FROM_SHARD_GB if mtp_from_shard else 0.0), 1)
     print(f"=== Qwen4-35B-A3B ({qspec.tag}) Setup Summary ===")
     print(f"  Hardware : {gpu.name} ({gpu.backend}:{gpu.arch}, {gpu.vram_total_mib} MiB VRAM) | RAM {mem.ram_total_gib:.1f} GiB ({mem.ram_avail_gib:.1f} GiB free)")
-    print(f"  Estimates: ~{need_disk_gb:.0f} GB NVMe disk (shards + pack), {qspec.experts_gib:.2f} GiB experts")
+    extra = f" - includes {MTP_FROM_SHARD_GB} GB for the MTP drafter built from the shard" if mtp_from_shard else ""
+    print(f"  Estimates: ~{need_disk_gb:.0f} GB NVMe disk (shards + pack){extra}, {qspec.experts_gib:.2f} GiB experts")
 
 
 def install_path_wrapper(repo_root: Path) -> str:
@@ -65,7 +72,17 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
     mem = q4_setup.detect_memory()
     gpu = q4_setup.detect_gpu()
 
-    quant_tag = args.quant or "iq3_xxs"
+    # The saved setup state is the default quant (08.12. trap: a plain `setup q40 --plan` on an existing install
+    # planned the manifest's first tag and read as a quant flip).  --quant wins; the source is said.
+    saved_quant = None
+    try:
+        prefs_path = q4_setup.default_prefs_path()
+        saved_quant = json.loads(prefs_path.read_text(encoding="utf-8-sig")).get("quant_tag") or None
+    except (OSError, ValueError):
+        pass
+    quant_tag = args.quant or saved_quant or "iq3_xxs"
+    if saved_quant and not args.quant:
+        print(f"  Installed quant from the saved setup state: {quant_tag}", file=sys.stderr)
     ple_choice = args.engram
     drafter_choice = args.drafter
     vision_choice = args.vision
@@ -78,7 +95,10 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         print(f"error: unknown Qwen4 quant '{quant_tag}' (valid: {', '.join(q40_manifest.QWEN4_QUANTS)})", file=sys.stderr)
         return 2
 
-    _print_q40_requirements_header(quant_tag, gpu, mem)
+    # the same rule the plan and prepare_q40 use: the shard's own block only when the sidecar cannot be had
+    from_shard = drafter_choice in ("mtp", "both") and q40_manifest.plan_from_shard(
+        models_root, offline=args.offline, local_dirs=[Path(p).expanduser() for p in (args.local_dir or [])])
+    _print_q40_requirements_header(quant_tag, gpu, mem, mtp_from_shard=from_shard)
 
     if args.interactive and not args.plan:
         # Addition 1 (Plan §5b): online pinned download vs offline local verify-only
@@ -93,22 +113,23 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         )
 
         # Addition 2 & 3 (Plan §5b): quant table with STATUS and HOW OPTIMISED
-        print("\nAvailable Qwen4 quantizations (manifest-backed):")
+        print("\nAvailable Qwen4 quantizations (the same model, compressed differently):")
         for line in q4_setup.format_quant_picker_table(gpu, ctx, reserve_mib):
             print(line)
-        quant_opts = [(q.tag, f"{q.status} - {q.display_name}") for q in q40_manifest.QWEN4_QUANTS.values()]
-        quant_tag = _ask_choice("Select quantization:", quant_opts, quant_tag, input_fn)
+        quant_opts = [(q.tag, q4_setup.quant_option(q)) for q in q40_manifest.QWEN4_QUANTS.values()]
+        quant_tag = _ask_choice("Select quantization (a number, or its tag):", quant_opts, quant_tag, input_fn)
         picked_spec = q40_manifest.QWEN4_QUANTS[quant_tag]
         if picked_spec.status in ("parity-only", "unsupported"):
             print(f"  [note] {quant_tag} is marked '{picked_spec.status}': {picked_spec.status_reason}")
 
         ple_choice = _ask_choice(
-            "Select PLE / n-gram table:",
+            "Select the n-gram table (engram) - the same table whichever lab filed it:",
             [
-                ("bundled", "Bundled IQ4_NL table (default for Unsloth quants; no extra download)"),
-                ("q8", "Unsloth Q8_0 engram (rel. RMSE 0.0053, ~21.8 GB)"),
-                ("gsq-q8", "ISTA-DASLab GSQ-RCO Q8_0 ngram table (~21.8 GB)"),
-                ("gsq-bf16", "ISTA-DASLab GSQ-RCO BF16 ngram table (~41.0 GB)"),
+                ("bundled", "The table that comes with the model: Unsloth's second shard (IQ4_NL), or GSQ-RCO's own n-gram file"
+                            " - nothing more to find"),
+                ("q8", "A separate Q8_0 table (21.8 GB), more precise than the bundled IQ4_NL - an existing one anywhere under"
+                       " the models folder is used"),
+                ("bf16", "A separate BF16 table (41.0 GB), the most precise"),
             ],
             "bundled" if ple_choice == "auto" else ple_choice,
             input_fn,
@@ -127,8 +148,9 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         vision_choice = _ask_choice(
             "Select vision encoder:",
             [
-                ("cpu", "CPU offload mmproj-F16 (0 MiB VRAM, recommended on 16 GB cards)"),
-                ("gpu", "GPU vision mmproj-F16"),
+                ("gpu", "On the card while a picture or a video is read, then given back (nothing held when idle; "
+                        "the CPU when the card is full)"),
+                ("cpu", "CPU offload mmproj-F16 (0 MiB VRAM; a video clip takes about 7x longer)"),
                 ("off", "Disable vision download"),
             ],
             vision_choice,
@@ -146,10 +168,24 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             8192,
             input_fn=input_fn,
         )
-        default_kvr = 0 if gpu.is_uma else (kv_res_override if kv_res_override is not None else q4_setup.DEFAULT_KV_RESIDENT)
+        # the plan for the chosen quant, so that the question says what THIS machine is recommended (the plan the end of the setup saves)
+        quants_now, drafters_now = q4_setup.scan_q4_assets(models_root)
+        if not quants_now:
+            quants_now, drafters_now = q4_setup.synthesize_manifest_quants(models_root, drafter_kind=drafter_choice)
+        wplan = q4_setup.plan_q4_setup(
+            cpu, gpu, mem, quants_now, drafters_now,
+            selected_quant_tag=quant_tag, context=ctx, reserve_mib=reserve_mib, rocblas_table_dir=hip_dir,
+            kv_format=args.kv,
+        )
+        rec_kvr = wplan.recommend_kv_resident
+        if rec_kvr > 0:
+            print(f"\n  Recommended on this machine: {wplan.kv_reason}")
+        default_kvr = 0 if gpu.is_uma else (kv_res_override if kv_res_override is not None
+                                           else (rec_kvr or q4_setup.DEFAULT_KV_RESIDENT))
         if default_kvr > 0 and q4_setup._ask_yes_no(
-            f"Enable RAM KV streaming by default (--kv-resident {default_kvr})?",
-            default=True,
+            f"Enable RAM KV streaming by default (--kv-resident {default_kvr})?"
+            + (" (recommended on this machine)" if rec_kvr > 0 else ""),
+            default=rec_kvr > 0,
             input_fn=input_fn,
         ):
             kv_res_override = q4_setup._ask_int(
@@ -170,6 +206,9 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             drafter=drafter_choice,
             vision=vision_choice,
             download_mode=download_mode,
+            # the plan shows what an offline run without the sidecar would do (prepare_q40 decides for real)
+            mtp_from_shard=args.plan and q40_manifest.plan_from_shard(
+                models_root, offline=args.offline, local_dirs=[Path(p).expanduser() for p in (args.local_dir or [])]),
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -182,6 +221,7 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         plan = q4_setup.plan_q4_setup(
             cpu, gpu, mem, quants_on_disk, drafters_on_disk,
             selected_quant_tag=quant_tag, context=ctx, reserve_mib=reserve_mib, rocblas_table_dir=hip_dir,
+            kv_format=args.kv,
         )
         if args.json:
             print(json.dumps({
@@ -196,9 +236,39 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             }, indent=2, default=str))
         else:
             print(q4_setup.format_plan_human(plan))
-            print("\n  Pinned Files:")
+            # the marks use the setup's own resolution: the exact place first, then the content rules
+            # (a table found elsewhere by size and header, an adopt under another name) - not a bare is_file
+            family_dir = models_root / q40_manifest.QWEN4_MANIFEST.family_dir_name
+            have, missing, to_dl = 0, 0, 0
+            lines = []
             for sp in mplan.file_specs:
-                print(f"    - {sp.local_rel} ({sp.bytes / 1e9:.2f} GB) <- {sp.repo}@{sp.commit[:8]}")
+                gb = sp.bytes / 1e9
+                at_place = family_dir / sp.local_rel
+                if at_place.is_file():
+                    have += 1
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present")
+                    continue
+                if sp.role in q40_manifest.TABLE_ROLES and \
+                        q40_manifest.find_table(models_root, family_dir, sp, log=lambda _m: None) is not None:
+                    have += 1
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present "
+                                 "(the table on disk, under its own name)")
+                    continue
+                same_size = [p.name for p in family_dir.glob("*") if p.is_file() and p.stat().st_size == sp.bytes]
+                if same_size:
+                    have += 1
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present as "
+                                 f"{same_size[0]} (same size; verified on download)")
+                    continue
+                missing += 1
+                to_dl += sp.bytes
+                lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — missing "
+                             f"(to download: {gb:.2f} GB)")
+            print("\n  Pinned Files:")
+            for line in lines:
+                print(line)
+            print(f"    summary: {have} present, {missing} missing"
+                  + (f" (to download: {to_dl / 1e9:.2f} GB)" if missing else " (everything is on disk)"))
         return 0
 
     try:
@@ -227,6 +297,7 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
     plan = q4_setup.plan_q4_setup(
         cpu, gpu, mem, quants_on_disk, drafters_on_disk,
         selected_quant_tag=res.quant_tag, context=ctx, reserve_mib=reserve_mib, rocblas_table_dir=hip_dir,
+        kv_format=args.kv,
     )
     use_kvr = (kv_res_override > 0) if kv_res_override is not None else (plan.recommend_kv_resident > 0)
     use_df2 = (drafter_choice in ("dflash2", "both")) and (plan.recommend_drafter == "dflash2")
@@ -239,6 +310,7 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         kv_resident_override=kv_res_override,
         reserve_mib_override=reserve_mib,
         context_override=ctx,
+        engram={"choice": ple_choice, "path": str(res.ple_path)},   # the link: the launch reads this table
     )
 
     if gpu.backend == "hip":
@@ -338,11 +410,16 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     ap = argparse.ArgumentParser(prog="notstrata setup", description="Per-model setup for NoTensorStrata")
     ap.add_argument("--models", default=None, help="Models root directory")
     ap.add_argument("--quant", default=None, help="Quant tag (e.g. iq3_xxs, gsq3xxs)")
-    ap.add_argument("--engram", default="auto", choices=("auto", "bundled", "q8", "bf16", "gsq-q8", "gsq-bf16"),
-                    help="PLE/engram table source (default: bundled IQ4_NL)")
+    ap.add_argument("--engram", default="auto", choices=("auto", "bundled", "q8", "bf16"),
+                    help="The n-gram table: auto (the quant's own), bundled (comes with the model), or a separate q8 / bf16 table "
+                         "- an existing one anywhere under the models folder is used")
     ap.add_argument("--drafter", default="dflash2", choices=("dflash2", "dflash2-q8", "mtp", "both", "none"),
                     help="Speculative drafter choice (default: dflash2)")
-    ap.add_argument("--vision", default="cpu", choices=("cpu", "gpu", "off"), help="Vision encoder placement")
+    ap.add_argument("--vision", default="gpu", choices=("cpu", "gpu", "off"),
+                    help="Vision encoder placement (default: gpu - on the card while a picture or a video is read, the CPU otherwise)")
+    ap.add_argument("--kv", default=None, choices=q4_setup.KV_FORMATS,
+                    help="KV cache format (default: the card's rule - fp16 on RDNA2). int8 halves the KV VRAM of fp16 on the "
+                         "native int8 dot path; q4_0 is the fork's rotated 4-bit (a quarter); k8v4 int8 K with rotated q4_0 V")
     ap.add_argument("--offline", action="store_true", help="Verify local files against pins without network")
     ap.add_argument("--local-dir", action="append", default=[], help="Extra local directory to adopt files from")
     ap.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
