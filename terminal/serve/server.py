@@ -5860,7 +5860,8 @@ class Service:
         self.notice_state["key"] = key
         self.notice_state["deliveries"] = 0
         save_notice_state(self.notice_state)
-        print(f"[strata] release notice armed: {key}", flush=True)
+        print(f"[strata] release notice armed: {key} "
+              f"({self.notice_deliveries} of {NOTICE_MAX_DELIVERIES} delivered)", flush=True)
         return True
 
     def _schedule_automatic_update(self):
