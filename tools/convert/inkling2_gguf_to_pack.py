@@ -2,7 +2,7 @@
 """tools/convert/inkling2_gguf_to_pack.py - Strata M1a: an Inkling-2-Mini UD-GGUF into the experiment pack.
 
     python3 tools/convert/inkling2_gguf_to_pack.py --gguf Inkling-2-Mini-UD-Q2_K_XL.gguf --out pack/ud-q2k-xl
-        [--verify-census docs/qwen38-rdna2/tensor-census-UD-Q2_K_XL.txt] [--limit-layers N] [--no-source-sha]
+        [--verify-census docs/dev-log/tensor-census-UD-Q2_K_XL.txt] [--limit-layers N] [--no-source-sha]
 
 The GGUF (arch `inkling2`, Unsloth UD) carries **24 physical weight blocks**; the metadata's
 `inkling2.block_count = 48` counts the **logical layer visits** (prelude 0-5, core 6-17 three times, coda
@@ -80,7 +80,7 @@ GGML_TYPES = {
 TYPE_IDS = {v: k for k, v in GGML_TYPES.items()}
 # (values per block, bytes per block) for the types whose geometry this tool asserts. The IQ/K
 # values are strata's own reader table (tools/gguf_reader.py BLOCK_GEOMETRY - the fork's packs are
-# built on it); Q1_0/Q2_0 from ggml-common.h via docs/qwen38-rdna2/quant-checks.md §1.
+# built on it); Q1_0/Q2_0 from ggml-common.h via docs/dev-log/quant-checks.md §1.
 GEOMETRY = {
     "F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q8_0": (32, 34),
     "Q2_K": (256, 84), "Q3_K": (256, 110), "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210),

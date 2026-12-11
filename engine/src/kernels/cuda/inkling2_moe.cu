@@ -165,7 +165,7 @@ bool ink2_moe_supported(int gu_type, int d_type) noexcept {
 // over-reads up to 4 block records past each weight row.  For the LAST down row those records begin
 // at the blob tail {s_gu, s_gu, s_down, 0}: its 16 fp32 bytes misread as q8_0 scales carry NaN/inf
 // half patterns (e.g. s_gu = 4.5e-5f = 0x383CFE75 -> the low half 0xFE75 IS a NaN), and one NaN
-// scale poisons the whole column (docs/qwen38-rdna2/prefill-port-notes.md, the Q8-down instance).
+// scale poisons the whole column (docs/dev-log/prefill-port-notes.md, the Q8-down instance).
 // The fix: relocate each slot's tail to the slot end and zero the gap, so the over-read lands on
 // zeros (d = 0 -> the pad blocks contribute exactly 0).  One launch per layer, load time only.
 __global__ void ink2_slot_tail_fixup_kernel(uint8_t* __restrict__ blobs, size_t blob_bytes, size_t down_end,

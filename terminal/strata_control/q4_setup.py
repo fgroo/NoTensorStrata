@@ -29,7 +29,7 @@ import subprocess
 import sys
 from typing import Any, Callable
 
-from . import doctor, drafting, model_state
+from . import doctor, drafting, layout, model_state
 from . import vision_reader
 from .manifests import q40 as q40_manifest
 
@@ -830,7 +830,9 @@ def resolve_models_root(explicit: str | None = None) -> Path:
     for env_k in ("MODELS_ROOT", "NOTENSOR_MODELS"):
         if os.environ.get(env_k):
             return Path(os.environ[env_k]).expanduser()
-    cfg = Path.home() / ".notensor" / "models-dir"
+    # the saved pointer lives in the state dir (model_state.state_dir honors NOTENSOR_STATE_DIR - the dev
+    # box's own config folder, the 10.12. split: testing never touches the live install's state)
+    cfg = model_state.state_dir() / "models-dir"
     if cfg.is_file():
         return Path(cfg.read_text(encoding="utf-8").strip()).expanduser()
     return Path("./models")
@@ -838,6 +840,131 @@ def resolve_models_root(explicit: str | None = None) -> Path:
 
 def default_prefs_path() -> Path:
     return model_state.prefs_path("q40")
+
+
+def describe_q40_disk(models_root: Path) -> tuple[list[str], dict]:
+    """The scan-first look at the folder (the owner, 10.12.: "we start by looking at the directory and then
+    auto detect what is already there ... then we dont have the issue anymore, that engram q8 is hardcoded,
+    although in the folder there is bf16").  Built artifacts first (packs, trunks, drafters), then the raw
+    shards by their own headers (bin/shard_scan.py: the file says what it is, never the name), then the
+    n-gram tables with the precision their tensors carry, then the vision reader.  Returns the human lines
+    and the disk dict the wizard's defaults come from."""
+    models_root = Path(models_root)
+    quants, drafters = scan_q4_assets(models_root)
+    lines: list[str] = []
+    if quants:
+        for q in quants:
+            trunk = " + trunk" if q.trunk_gguf else ", no trunk gguf"
+            native = ", native experts" if q.native_experts else ""
+            lines.append(f"  built:   {q.pack_dir.name}{trunk}{native}")
+    else:
+        lines.append("  built:   nothing yet (no pack-*/trunk40 under the family folder)")
+    for d in drafters:
+        lines.append(f"  drafter: {d.name} ({d.kind}, ~{d.vram_est_mib:.0f} MiB VRAM)")
+
+    scan = layout._scanner().scan(str(models_root))
+    built_tags = {q.tag for q in quants}
+    raw_tags: set[str] = set()
+    for c in scan.get("candidates", []):
+        if not c.get("complete") or not c.get("serves_experts"):
+            continue
+        tag = c.get("quant_tag") or ""
+        if tag in q40_manifest.QWEN4_QUANTS and tag not in built_tags:
+            raw_tags.add(tag)
+            qspec = q40_manifest.QWEN4_QUANTS[tag]
+            lines.append(f"  shard:   {qspec.display_name} complete on disk (not built yet - the setup builds trunk + pack from it)")
+
+    engrams: list[tuple[str, Path, int]] = []
+    seen: set[str] = set()
+    for c in scan.get("candidates", []):
+        for e in c.get("engrams", []):
+            p = Path(e["path"])
+            key = str(p.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            engrams.append((e.get("qtype", "?"), p, e.get("bytes", 0)))
+    for f in scan.get("other", []):
+        if f.get("role") == "engram":
+            p = Path(f["path"])
+            key = str(p.resolve())
+            if key not in seen:
+                seen.add(key)
+                engrams.append((f.get("engram_qtype", "?"), p, f.get("bytes", 0)))
+    for qtype, p, nbytes in engrams:
+        lines.append(f"  table:   n-gram ({qtype}, {nbytes / GiB:.1f} GiB): {p.name}")
+
+    connectors = scan.get("connectors", [])
+    if connectors:
+        lines.append(f"  vision:  mmproj reader on disk ({Path(connectors[0]['path']).name})")
+    mtps = scan.get("mtp", [])
+    if mtps:
+        lines.append(f"  mtp:     {len(mtps)} sidecar block(s) on disk")
+    if not lines:
+        lines.append("  (the folder holds no Qwen4 files)")
+    # complete = the launch reads everything: pack + trunk + native experts.  A pack without its trunk is a
+    # half-built quant (the 10.12. review wound: the picker called it built, an offline setup demanded the
+    # consumed shard); the scan line above already says "no trunk gguf" for it.
+    complete_tags = {}
+    for q in quants:
+        complete_tags[q.tag] = bool(q.trunk_gguf and q.trunk_gguf.is_file() and q.native_experts)
+    disk = {
+        "quants": quants,
+        "drafters": drafters,
+        "built_tags": built_tags,
+        "complete_tags": complete_tags,
+        "raw_tags": raw_tags,
+        "engrams": engrams,
+        "engram_flavors": {qtype for qtype, _p, _b in engrams},
+        "connectors": connectors,
+        "mtp": mtps,
+    }
+    return lines, disk
+
+
+def default_quant_from_disk(disk: dict, wanted: str | None) -> str:
+    """The quant the disk asks for: the saved/flagged choice when the disk actually holds it COMPLETE, else
+    the first complete pack (the serve order), else a complete raw shard's quant, else the manifest default.
+    COMPLETE = the pack AND its trunk gguf (the 10.12. review wound: pack-iq3_xxs sat there without its
+    trunk, the picker called it built, and an offline setup died demanding the consumed input shard - the
+    one thing the outputs-first verify was supposed to never do).  An incomplete pack is said by the scan;
+    a wanted choice that is only half-built keeps its say (the setup builds the missing trunk), it just
+    does not win the default over a fully built quant."""
+    if wanted and wanted in q40_manifest.QWEN4_QUANTS and (wanted in disk["built_tags"] or wanted in disk["raw_tags"]):
+        return wanted
+    for tag in q40_manifest.QWEN4_QUANTS:            # dict order = the serve order
+        if tag in disk["built_tags"] and disk["complete_tags"].get(tag):
+            return tag
+    for tag in q40_manifest.QWEN4_QUANTS:
+        if tag in disk["raw_tags"]:
+            return tag
+    for tag in q40_manifest.QWEN4_QUANTS:            # half-built beats nothing: the setup can finish it
+        if tag in disk["built_tags"]:
+            return tag
+    return wanted or "iq3_xxs"
+
+
+def disk_covers_q40(disk: dict, quant_tag: str, drafter_choice: str, vision_choice: str) -> bool:
+    """Could an offline setup succeed with these choices on this disk: the quant COMPLETELY built (pack +
+    trunk - the trunk is what the offline verify reads and what its absence demanded a consumed shard),
+    a drafter present when one is wanted, a table of the quant's own precision found (whatever name it
+    carries), the vision reader there when vision is on.  The download-mode default and the wizard's ask
+    come from this."""
+    if quant_tag not in disk["built_tags"] or not disk["complete_tags"].get(quant_tag):
+        return False
+    kinds = {d.kind for d in disk["drafters"]}
+    if drafter_choice in ("dflash2", "dflash2-q8", "both") and "dflash2" not in kinds:
+        return False
+    if drafter_choice in ("mtp", "both") and "mtp" not in kinds:
+        return False
+    if vision_choice not in ("off", "no", "none") and not disk["connectors"]:
+        return False
+    qspec = q40_manifest.QWEN4_QUANTS.get(quant_tag)
+    if qspec is None:
+        return False
+    want_id = qspec.bundled_ple_id or qspec.default_ple_id
+    want_prec = q40_manifest.ENGRAM_PRECISION.get(want_id, "")
+    return any(prec.upper() == want_prec.upper() for prec in disk["engram_flavors"])
 
 
 def synthesize_manifest_quants(

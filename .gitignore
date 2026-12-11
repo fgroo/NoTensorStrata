@@ -10,6 +10,8 @@ engine/bench/micro/*.dll
 engine/bench/micro/*.txt
 *.log
 build*/
+/terminal/qwen38-flash-next/
+/terminal/qwen4_lite/
 pack/
 logs/
 __pycache__/
@@ -28,6 +30,8 @@ td.log
 # created by terminal/setup.py on the user's machine
 /terminal/.venv/
 /.venv/
+# the bundled runtime (docs/QUALIFICATION-KIT.md): staged per machine, ships in the release archive, never in git
+/terminal/python/
 /terminal/build/
 /build/
 /engine/third_party/llama.cpp
@@ -124,14 +128,3 @@ node_modules/
 /build-vision-spark/
 /terminal/.venv-build/
 /.venv-build/
-
-# release (NoTensorStrata): the release's own .gitignore rules the archive's does not have (source-only release)
-build-*/
-build/
-.venv/
-venv/
-*.gguf
-traces/
-.cache/
-models/
-hardware/staging/

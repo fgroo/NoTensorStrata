@@ -1,5 +1,5 @@
 // include/strata/kernels/inkling2_attn.hpp - M2a: paged Q8 KV (KvPageQ8SoA) + split-K two-zone decode
-// attention for the Inkling-2 loop layers on RDNA2 (docs/qwen38-rdna2/m2-paged-kv-soa.md).
+// attention for the Inkling-2 loop layers on RDNA2 (docs/dev-log/m2-paged-kv-soa.md).
 //
 // One KvPageQ8SoA page holds 64 tokens of one layer for all 8 KV heads, head-major SoA:
 //   k_qs[8][64][32] int32 (one 128 B cacheline per token), v_qs likewise,

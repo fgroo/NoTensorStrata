@@ -238,7 +238,7 @@ bool forward_moe_chunk(const ResidentExperts& ex, const float* mlp_rows, const i
     // default - its chunk path still NaNs end-to-end (the kernels and the scatter pass the standalone
     // the fast path defaults on only for the shape family verified end-to-end on UD-IQ3_XXS
     // (fused gate/up IQ2_XXS..IQ3_S with the NVFP4 down).  The Q8_0-down layers of the mixed-quant
-    // UD-Q2_K_XL pack NaN'd through the grouped form - ROOT-CAUSED (docs/qwen38-rdna2/
+    // UD-Q2_K_XL pack NaN'd through the grouped form - ROOT-CAUSED (docs/dev-log/
     // prefill-port-notes.md, "The Q8-down NaN SOLVED": the MMQ K-tile over-read past the last down
     // row hit the blob tail's fp32 scales misread as q8_0 scales; ink2_expert_layer now relocates
     // the tail and zeros the gap at load) - per-token stays their default,

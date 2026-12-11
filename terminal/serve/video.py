@@ -5,7 +5,7 @@ TEMPORAL PAIRS through `strata-vision --native-video` (ENCV), so the model's tem
 shipped path and stays untouched; this module is read by server.py (the native media encode, the config schema) and
 frontend.py (the part shapes).
 
-The reader protocol this codes against (docs/qwen38-rdna2/NATIVE-VIDEO-PLAN-20261207.md §2A-2): the reader
+The reader protocol this codes against (docs/dev-log/NATIVE-VIDEO-PLAN-20261207.md §2A-2): the reader
 advertises `READY <out_dim> own VIDEO_PAIR1` when --native-video is active, takes
 `ENCV <frame0> <frame1> <output>` (std::quoted parsing, so space-free names are sent plain like ENC's), and writes a
 standard SVE1 file {magic 0x31455653, n, nx, ny, out_dim} + n*out_dim float32 rows, printing `OK <n> <nx> <ny> <ms>`.

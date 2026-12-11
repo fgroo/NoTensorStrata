@@ -20,27 +20,27 @@
 #                                configs under ~/.notensor/runs/; what is yours is listed with its size
 #   notstrata models sort        does the plan's moves (nothing is deleted; `tidy --apply` is the same)
 #   notstrata use <N|NAME|DIR>   select the model to serve (persists across launchers)
-#   ... no-vision                start WITHOUT the vision block (vision is on by default) - a modifier on any mode
-#   ... vision                   force the vision block (refuses when it cannot be had) - a modifier on any mode
-#   ... video                    video input on: native video (v2) when the serve can, else v1's frames - a modifier
-#   ... video=native             force the native temporal-pair path (refuses, naming what is missing, when the
+#   ... no-vision|--no-vision    start WITHOUT the vision block (vision is on by default) - a modifier on any mode
+#   ... vision|--vision          force the vision block (refuses when it cannot be had) - a modifier on any mode
+#   ... video|--video            video input on: native video (v2) when the serve can, else v1's frames - a modifier
+#   ... video=native|--video=native   force the native temporal-pair path (refuses, naming what is missing, when the
 #                                vision block, an mmproj, ffmpeg or ffprobe is not there)
-#   ... video=frames             force v1's frames path
-#   ... no-video                 video input off (both paths)
+#   ... video=frames|--video=frames   force v1's frames path
+#   ... no-video|--no-video      video input off (both paths)
 #   NOTENSOR_VIDEO=native|frames|auto|off    the same choice as an environment variable (a video= modifier wins)
 #   notstrata parallel           2 slots x 64K ctx (the measured 16 GiB ceiling)
 #   notstrata ink                serve Inkling-2-Mini on upstream's engine (quality: the fp32-faithful path); ink-fast = the fork's engine
 #                                 - its own pick ($NOTENSOR_INKLING_MODEL as a path
 #                                substring, else the mainline UD-Q2_K_XL), text only - build-vision has no
 #                                inkling2v reader yet.  Refuses, naming what is missing, until the engine
-#                                build runs the family (docs/qwen38-rdna2/serve-integration-spec.md).
+#                                build runs the family (docs/dev-log/serve-integration-spec.md).
 #   notstrata q38 | q38fn        serve Qwen3.8 Flash-Next: the measured posture of the default serve, the model picked by
 #                                 its own name (whatever `use` selected); NOTENSOR_Q38_MODEL = a path substring
 #   notstrata q40mid             the same serve (a synonym, like q38fn for q38)
-#   notstrata q40                serve Qwen4-35B-A3B (q4_lite): its own engine build (terminal/build-x3d-q4, or
-#                                 NOTENSOR_Q4_ENGINE=<strata>), the config terminal/serve/strata-qwen4.json; the pack,
+#   notstrata q40                serve Qwen4-35B-A3B (q4_lite): its own engine build (terminal/qwen4_lite, or
+#                                 NOTENSOR_QWEN4_ENGINE=<strata> (was NOTENSOR_Q4_ENGINE - still honored)), the config terminal/serve/strata-qwen4.json; the pack,
 #                                 drafter and profile are looked up beside the quant; the n-gram table is NOTENSOR_Q4_PLE,
-#                                 else engram/*Q8_0* beside the model (the more precise separate table), else the quant's
+#                                 else the manifest's own pick beside the model (the BF16 ngram for gsq3xxs), else engram/*Q8_0* (the more precise separate table), else the quant's
 #                                 second shard.  The quant: the one q40-setup.json saved; else --quant <name>
 #                                 (NOTENSOR_Q4_QUANT; a substring of its tag or its shards' name, either case); else,
 #                                 with several complete, a numbered pick - on a terminal a timed question
@@ -52,12 +52,15 @@
 #                                 else the one the setup saved ('both' serves dflash2), else the config's own (dflash2)
 #                                 NOTENSOR_Q4_TREE=<tree with the q4 branch> runs that tree's serve package and engine
 #                                 until the branch is in this one
-#   notstrata build-q4           the q4_lite engine into terminal/build-x3d-q4 (notstrata build's options + the geometry)
+#   notstrata build-qwen4 (alias build-q4)           the q4_lite engine into terminal/qwen4_lite (notstrata build's options + the geometry)
 #   notstrata build              the verified HIP build (internet at configure time)
 #   notstrata pack               build pack/qwen38fn-ud31 from the selected shards
 #   notstrata setup [--plan|--yes|--quant TAG|--ctx N|--json]
 #                                inspect CPU ISA (AVX-512 vs AVX2), RAM, GPU arch (RDNA2/3/4/APU), 2 GiB reserve,
 #                                and local quants/drafters; prompts to enable default --kv-resident N & DFlash2
+#   notstrata uninstall [--dry-run|--purge-state|--purge-models]  remove the install footprint - the wrappers,
+#                                the --add-path PATH line, the venv + bundled runtime, the setup state; keeps the
+#                                models + data.  --purge-models deletes the fork's model subdir (never the root)
 #   notstrata doctor             verify every path/tool the launch needs; print what's missing
 #   notstrata select <DIR>       remember the models root
 #   notstrata stop               stop this repo's engine/server/vision processes
@@ -68,8 +71,17 @@
 #   notstrata heal               full remediation: stop, kill orphans, free the port,
 #                                wait for VRAM+RAM drain, print state.  NEVER starts
 #                                a session - start explicitly afterwards.
-#   notstrata -p PORT            listen port (default 23420)
+#   notstrata -p|--port PORT     listen port (default 23420)
 #   NOTENSOR_DRY_RUN=1           print the derived launch config (exe, model, args) and exit: no engine is started
+#   notstrata -h | --help        this usage
+#
+# FLAG CONVENTION (the standard, the owner's ask): every user-facing flag has a long --word form; a short -x
+# alias is kept ONLY where a natural single letter exists (-p port, -q question, -k api-key, -h help; setup's
+# -i interactive, setup.sh's -y yes).  Every older form KEEPS working - aliases are additive, nothing is
+# renamed or removed (update-serve.sh and scripts depend on them; "organize, never delete").
+# strata_control/setup_cli.py and doctor_cli.py are the argparse model: long-form there, plus the one
+# -i/--interactive alias.  The same rule holds in setup.sh and update-serve.sh (all their flags are already
+# long --word forms).
 #
 # The models root is resolved in this order: --models DIR · $MODELS_ROOT ·
 # $NOTENSOR_MODELS · ~/.notensor/models-dir (set by `select`) · ./models.
@@ -78,11 +90,19 @@
 # set with `use` is shared with NoTensorLlama's launcher; with no
 # selection, a single complete candidate is picked automatically.
 set -euo pipefail
-# The tree root is the launcher's working directory: every path below is root-relative (build-x3d, pack, data,
+# The tree root is the launcher's working directory: every path below is root-relative (qwen38-flash-next, pack, data,
 # tokenizer-*, tools, logs). Since upstream's 0.2.16 layout move the launcher lives in terminal/bin/ and the serve
 # package in terminal/serve/, so the root is two levels up and the serve module runs from terminal/; in the old
 # layout (bin/ + serve/ at the root) it is one level up.
 _here="$(dirname "$(readlink -f "$0")")"
+# THIS TREE IS THE DEV TREE (the 10.12. split; the review's finding: setup.sh exported NOTENSOR_STATE_DIR
+# but a direct ./terminal/bin/notstrata bypassed it, so a dev run could write the live install's
+# ~/.notensor).  A dev tree's state defaults to ~/.notensor-dev; the caller's own value wins.  The marker
+# is docs/dev-log/ - the fork's dev-side knowledge folder (LAYOUT.md's records-class rule); the release
+# tree does not carry it and keeps ~/.notensor.
+if [ -z "${NOTENSOR_STATE_DIR:-}" ] && [ -d "$_here/../../docs/dev-log" ]; then
+  export NOTENSOR_STATE_DIR="$HOME/.notensor-dev"
+fi
 if [ -d "$_here/../../engine" ] && [ -d "$_here/../serve" ]; then cd "$_here/../.."; SERVE_RUN_DIR=terminal; TERMINAL=terminal
 else cd "$_here/.."; SERVE_RUN_DIR=.; TERMINAL=.; fi
 REPO_ROOT=$PWD
@@ -116,6 +136,10 @@ die() { echo "notstrata: $*" >&2; exit 1; }
 ok()  { printf "  ✓ %s\n" "$*"; }
 bad() { printf "  ✗ %s\n" "$*"; }
 warn(){ printf "  ! %s\n" "$*"; }
+
+show_usage() {  # the header's own usage block, verbatim (the documented surface, convention included)
+  sed -n '/^# usage:/,/^set -euo pipefail/p' "$0" | sed -e 's/^#[[:space:]]\{0,1\}//' -e '/^set -euo pipefail/d'
+}
 
 resolve_root() {
   if [ -n "${MODELS_ROOT:-}" ]; then echo "$MODELS_ROOT"; return; fi
@@ -366,7 +390,7 @@ cmd_select() {
 }
 
 # ---- stop / heal (the process lifecycle; heal never starts anything) --------
-ENGINE_PATTERNS=("serve.server --engine strata" "build-x3d/strata --serve" "build-x3d-q4/strata --serve" "strata-inkling --serve" "strata-vision")
+ENGINE_PATTERNS=("serve.server --engine strata" "qwen38-flash-next/strata --serve" "qwen4_lite/strata --serve" "strata-inkling --serve" "strata-vision")
 
 repo_pids() {  # $@: patterns -> pids matching any pattern, excluding ourselves
   local pat pid
@@ -423,7 +447,7 @@ cmd_ram() {
   free_pages=$(awk '/^HugePages_Free/ {print $2}' /proc/meminfo 2>/dev/null || echo "$total")
   pool=$(( total * 2 / 1024 )); in_use=$(( (total - free_pages) * 2 / 1024 ))
   avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
-  left=$(pgrep -fc "build-x3d/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  left=$(pgrep -fc "qwen38-flash-next/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
   case "$sub" in
   status)
     if [ "$total" -ge 15951 ]; then ok "vm.nr_hugepages=$total: ${pool} GiB reserved for the expert arena (${in_use} GiB in use by engines)"
@@ -488,22 +512,42 @@ cmd_heal() {
   echo "[heal] orphan sweep (stop already covers it; re-checking)..."
   sleep 1
   echo "[heal] freeing port $PORT (stale serve wrappers hold it after engine crashes)..."
-  local hp still="" i
+  local hp still="" i foreign=""
+  # only OUR processes are killed: a serve.server or the serve's own wrapper.  A foreign holder
+  # (tailscaled's serve proxy, anything else) is NAMED, never touched - the 10.12. wound: heal reported
+  # "port closed" while tailscale's proxy still held 23420 on the tailscale IPs, and the next launch's
+  # busy check (which matches listeners on any address) then refused to start.
   for i in 1 2 3; do
     hp=$(fuser "$PORT"/tcp 2>/dev/null | tr -s ' ' | cut -d' ' -f2- || true)
     if [ -z "$hp" ]; then break; fi
     for p in $hp; do
-      echo "[heal]   port holder pid $p: $(ps -o args= -p "$p" 2>/dev/null | cut -c1-90)"
-      kill -TERM "$p" 2>/dev/null || true
-      if kill -0 "$p" 2>/dev/null; then
-        sleep 3
-        if kill -0 "$p" 2>/dev/null; then echo "[heal]   pid $p survived SIGTERM - SIGKILL"; kill -KILL "$p" 2>/dev/null || true; fi
-      fi
+      local args_ p_
+      args_=$(ps -o args= -p "$p" 2>/dev/null)
+      case "$args_" in
+        *serve.server*|*notstrata*|*strata-host*)
+          echo "[heal]   port holder pid $p: $(echo "$args_" | cut -c1-90)"
+          kill -TERM "$p" 2>/dev/null || true
+          if kill -0 "$p" 2>/dev/null; then
+            sleep 3
+            if kill -0 "$p" 2>/dev/null; then echo "[heal]   pid $p survived SIGTERM - SIGKILL"; kill -KILL "$p" 2>/dev/null || true; fi
+          fi ;;
+        *)
+          foreign="$foreign $p"
+          echo "[heal]   port holder pid $p is NOT ours - left alone: $(echo "$args_" | cut -c1-80)" ;;
+      esac
     done
     sleep 2
   done
   hp=$(fuser "$PORT"/tcp 2>/dev/null | tr -s ' ' | cut -d' ' -f2- || true)
-  if [ -n "$hp" ]; then
+  still=$(echo "$hp" | tr -s ' ')
+  local foreign_still=""
+  for p in $still; do
+    local a2; a2=$(ps -o args= -p "$p" 2>/dev/null)
+    case "$a2" in *serve.server*|*notstrata*|*strata-host*) ;; *) foreign_still="$foreign_still $p";; esac
+  done
+  if [ -n "$foreign_still" ]; then
+    echo "[heal] port $PORT: held by a non-strata process ($foreign_still) - our launches bind the loopback and can still start; a network listener on this port would need that process's own stop"
+  elif [ -n "$still" ]; then
     bad "[heal] port $PORT is STILL held - fuser -k $PORT/tcp manually"
   else
     echo "[heal] port $PORT: closed"
@@ -528,115 +572,20 @@ cmd_heal() {
     sleep 3
   done
   echo "[heal] RAM available: ${avail} GiB + the ${pool} GiB pool reserved for the arena (free(1) shows the pool as used: notstrata ram status; notstrata ram free releases it)"
-  local left; left=$(pgrep -fc "build-x3d/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  local left; left=$(pgrep -fc "qwen38-flash-next/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
   echo "[heal] engine processes left: ${left}"
   echo "[heal] done — start explicitly when ready (e.g. notstrata)."
 }
 
+# one doctor: the launcher's hand-rolled body is retired - its unique checks (swappiness, video, the ledger,
+# the connector line, the rocBLAS table) live in strata_control/doctor_cli.py now.  Plain `notstrata doctor`
+# is the all-model summary; `notstrata doctor <model>` the one model's.
 cmd_doctor() {
   local target=${1:-}
-  if [ -n "$target" ]; then
-    local root; root=$(resolve_root)
-    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.doctor_cli --models "$root" --model "$target" --repo-root "$REPO_ROOT"
-    return $?
-  fi
   local root; root=$(resolve_root)
-  local fail=0 t=""
-  echo "models root: $root"
-  echo "engine:"
-  [ -x "$TERMINAL/build-x3d/strata" ] && ok "$TERMINAL/build-x3d/strata" || { bad "$TERMINAL/build-x3d/strata missing — run: notstrata build"; fail=1; }
-  [ -x "$TERMINAL/build-x3d-q4/strata" ] && ok "$TERMINAL/build-x3d-q4/strata (q40)" || warn "$TERMINAL/build-x3d-q4/strata missing — run: notstrata build-q4"
-  [ -x "$TERMINAL/build-vision/bin/strata-vision" ] && ok "$TERMINAL/build-vision/bin/strata-vision (vision)" || warn "$TERMINAL/build-vision/bin/strata-vision missing — run: notstrata build-vision"
-  for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
-    if [ -f "$t" ]; then ok "rocBLAS table $t"; break; fi
-  done
-  command -v jq >/dev/null && ok "jq" || { bad "jq missing (the hw tools and this launcher need it)"; fail=1; }
-  command -v openssl >/dev/null && ok "openssl" || { bad "openssl missing"; fail=1; }
-  echo "rocm / hip:"
-  if ! PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.rocm_check --mode all --repo-root "$REPO_ROOT"; then
-    fail=1
-  fi
-  echo "host memory:"
-  # 01.12.: with the 31 GiB expert arena on THP pages every engine start/end scrambles the Normal zone's 2 MiB blocks,
-  # and the KFD then evicts the engine's GPU work under the desktop's page faults (26-35 tok/s instead of 42-46 in the
-  # owner's sessions). The engine takes hugetlb pages when vm.nr_hugepages holds its 15,951 (all-or-nothing): reserve
-  # them at boot (systemd-sysctl runs before the desktop), e.g. /etc/sysctl.d/90-strata-hugepages.conf
-  local hp sw
-  hp=$(cat /proc/sys/vm/nr_hugepages 2>/dev/null || echo 0)
-  if [ "$hp" -ge 15951 ]; then ok "vm.nr_hugepages=$hp - the expert arena takes hugetlb 2 MiB pages"
-    echo "    (free(1) counts the reserved pool as used while no engine runs: notstrata ram status; ram free releases it)"
-  else warn "vm.nr_hugepages=$hp < 15951 - the arena falls back to THP pages; engine starts/ends fragment the zone and the KFD evicts the GPU under desktop load (01.12.: 26-35 instead of 42-46 tok/s). Fix: run notstrata ram reserve (or vm.nr_hugepages=16000 in /etc/sysctl.d/, reboot)"; fi
-  sw=$(sysctl -n vm.swappiness 2>/dev/null || echo "?")
-  if [ "$sw" != "?" ] && [ "$sw" -le 60 ]; then ok "vm.swappiness=$sw"; else warn "vm.swappiness=$sw - with zram it churns the engine's pageable memory (60 measured better on this box)"; fi
-  echo "pack:"
-  [ -e pack/qwen38fn-ud31/native_experts.txt ] && ok "pack/qwen38fn-ud31 built" || { bad "pack not built — run: notstrata pack"; fail=1; }
-  [ -e "pack/mtp-rt-final/dense.txt" ] && ok "MTP drafter pack" || { bad "pack/mtp-rt-final missing — drafting disabled unless built (README step 2c)"; }
-  echo "model:"
-  local json cands n sel
-  json=$(scan_json "$root")
-  cands=$(jq -c '[.candidates[] | select(.complete and .serves_experts)]' <<<"$json")
-  n=$(jq 'length' <<<"$cands")
-  if [ "$n" -eq 0 ]; then
-    bad "no complete model in the root — see: notstrata models"; fail=1
-  else
-    if sel=$(pick_model "$root"); then
-      ok "selected: $sel"
-      local entry count mm
-      entry=$(jq -r --arg d "$sel" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$json")
-      [ -f "$entry" ] && ok "entry shard: $entry" || { bad "entry shard missing: $entry"; fail=1; }
-      local s2; s2=$(printf '%s' "$entry" | sed -E 's/-00001-of/-00002-of/')
-      if [ -f "$s2" ]; then
-        local sz; sz=$(stat -c %s "$s2")
-        if [ "$sz" = "37620524512" ]; then
-          ok "shard 2 is the homogenized re-quant (37,620,524,512 B)"
-        else
-          bad "shard 2 is $sz B — the documented UD rung wants the homogenized 37,620,524,512 B re-quant (README, UD section)"
-        fi
-      fi
-      local eng; eng=$(jq -r --arg d "$sel" '[.candidates[] | select(.dir == $d)][0].engrams | length' <<<"$json")
-      [ "$eng" -gt 0 ] && ok "engram: $eng variant(s) in the split set" || ok "no engram in the split set (standalone --ple-gguf would apply)"
-      mm=$(jq -r '.connectors[0].path // empty' <<<"$json")
-      [ -n "$mm" ] && ok "connector: $mm" || ok "no connector (vision disabled)"
-    else
-      bad "several complete candidates — pick one: notstrata models; notstrata use <N|NAME>"
-      jq -r '.[] | "  - \(.model_name): \(.dir)"' <<<"$cands"
-      fail=1
-    fi
-  fi
-  echo "video:"
-  # native video v2 (the plan §2D-1): the decode tools, the reader's temporal-pair mark (VIDEO_PAIR1 on its READY
-  # line) and the engine's INFO native_video marker, for both builds.  A binary that is not built is "unknown",
-  # never a failure of the doctor's own: frames (v1) run without any of the three.
-  if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
-    ok "ffmpeg + ffprobe ($(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f3))"
-  else
-    bad "ffmpeg/ffprobe missing - video input needs them (Arch: pacman -S ffmpeg)"; fail=1
-  fi
-  local rd eng
-  rd="$TERMINAL/build-vision/bin/strata-vision"
-  if [ -x "$rd" ]; then
-    if grep -aq "VIDEO_PAIR1" "$rd"; then ok "native video reader: VIDEO_PAIR1 ($rd)"
-    else warn "native video reader: not in this build ($rd)"; fi
-  else
-    warn "native video reader: unknown ($rd not built - run: notstrata build-vision)"
-  fi
-  for eng in "$TERMINAL/build-x3d/strata" "$TERMINAL/build-x3d-q4/strata"; do
-    if [ -x "$eng" ]; then
-      if grep -aq "native_video" "$eng"; then ok "native video engine: INFO native_video ($eng)"
-      else warn "native video engine: not in this build ($eng)"; fi
-    else
-      warn "native video engine: unknown ($eng missing)"
-    fi
-  done
-  echo "ledger:"
-  if [ ! -d hardware ]; then
-    ok "no hardware ledger in this tree (release-authored; nothing to check)"
-  elif [ -f hardware/wordlist.txt ]; then
-    ok "hardware/wordlist.txt"
-  else
-    bad "hardware/wordlist.txt missing"; fail=1
-  fi
-  return $fail
+  local args=(--models "$root" --repo-root "$REPO_ROOT")
+  if [ -n "$target" ]; then args+=(--model "$target"); fi
+  PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.doctor_cli "${args[@]}"
 }
 
 ask_probe() {  # $1 = port -> "strata" | "llama" | ""
@@ -677,6 +626,8 @@ HOST=127.0.0.1
 APIKEY=""
 MODELS_ROOT=""
 CTX=""
+Q4_RESERVE_ARG=""
+Q4_ENGRAM_ARG=""
 FORCE_VISION=""
 NO_VISION=""
 VIDEO_FLAG=""
@@ -721,9 +672,11 @@ while [ $# -gt 0 ]; do
   case "$1" in
     models) MODE=models; MODELS_SUB=${2:-scan}; case "$MODELS_SUB" in tidy|sort) shift 2;; *) MODELS_SUB=scan; shift;; esac;;
     --apply) MODELS_APPLY=1; shift;;   # notstrata models tidy --apply: do the moves (the same as `models sort`)
-    parallel|ink|ink-fast|build|build-q4|build-vision|build-all|pack|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    -h|--help) show_usage; exit 0;;    # the long form and its short alias (the convention: -h is help)
+    parallel|ink|ink-fast|build|build-qwen4|build-q4|build-vision|build-all|pack|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
     doctor) MODE=doctor; shift; if [ $# -gt 0 ] && [[ "$1" != -* ]]; then DOCTOR_MODEL=$1; shift; fi;;
     setup) MODE=setup; shift; break;;
+    uninstall) MODE=uninstall; shift; break;;   # remove the install footprint: delegates to ./uninstall.sh
     ud) MODE=serve; shift;;      # the old spelling of the default serve (kept: it is in the owner's history)
     q40mid) MODE=q40; shift;;   # a synonym of q40 (the owner, 05.12.)
     q40[-_]*)
@@ -738,14 +691,15 @@ while [ $# -gt 0 ]; do
         *) die "no q40 preset for '$1' - the context is 256K (q40), 512K (q40-512k) or 1M (q40-1m; k or K, m or M)";;
       esac
       shift;;
-    no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
-    vision) FORCE_VISION=1; shift;;   # a modifier on any mode: force the vision block
-    video) VIDEO_FLAG=auto; shift;;          # video input on: native when the serve can, else frames
-    video=native) VIDEO_FLAG=native; shift;; # force the native temporal-pair path
-    video=frames) VIDEO_FLAG=frames; shift;; # force the v1 frames path
-    no-video) VIDEO_FLAG=off; shift;;        # video input off (both paths)
+    no-vision|--no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
+    vision|--vision) FORCE_VISION=1; shift;;      # a modifier on any mode: force the vision block
+    video|--video) VIDEO_FLAG=auto; shift;;             # video input on: native when the serve can, else frames
+    video=*|--video=*) VIDEO_FLAG=${1#*=}; shift;;     # video=native | --video=native: force the path (or frames)
+    no-video|--no-video) VIDEO_FLAG=off; shift;;        # video input off (both paths)
     use) MODE=use; USE_ARG=$2; shift 2;;
     select) MODE=select; SELECT_DIR=$2; shift 2;;
+    config) MODE=config; shift; break;;   # the control screen: paths, reserve, engram, drafter - one ASCII view; --set edits the saved state
+    panel) MODE=panel; shift; break;;     # the graphical control panel (alternate screen, keyboard-driven; degrades to `config` without a TTY)
     ram) MODE=ram; RAM_SUB=${2:-status}; shift 2
          while [ $# -gt 0 ]; do
            case "$1" in
@@ -778,12 +732,18 @@ while [ $# -gt 0 ]; do
     --drafter) Q4_DRAFTER_ARG=$2; shift 2;;   # the q40 speculative drafter for this serve: dflash2 | mtp | none (else the setup's saved one)
     --drafter=*) Q4_DRAFTER_ARG=${1#*=}; shift;;
     --models) MODELS_ROOT=$2; shift 2;;
-    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-q4|build-vision|build-all|pack|setup|doctor|models|use ARG|select DIR|stop|heal|ram] [no-vision|vision] [-p PORT] [--host HOST] [-k APIKEY] [--ctx N] [--quant NAME] [--drafter dflash2|mtp|none] [--models DIR] | -q PROMPT";;
+    --vram-reserve-mib) Q4_RESERVE_ARG=$2; shift 2;;   # this serve's VRAM reserve: wins over the setup's saved one (the owner, 10.12.: change the reserve without going into setup again)
+    --vram-reserve-mib=*) Q4_RESERVE_ARG=${1#*=}; shift;;
+    --engram) Q4_ENGRAM_ARG=$2; shift 2;;   # this serve's n-gram table: a path, a precision word (q8|bf16|iq4), or a folder to search - wins over the setup's saved one
+    --engram=*) Q4_ENGRAM_ARG=${1#*=}; shift;;
+    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-qwen4|build-q4|build-vision|build-all|pack|setup|uninstall|doctor|models|use ARG|select DIR|stop|heal|ram] [vision|--vision|no-vision|--no-vision|video[=native|frames|auto]|--video[=native|frames|auto]|no-video|--no-video] [-p|--port PORT] [--host HOST] [-k|--api-key APIKEY] [--ctx N] [--quant NAME] [--engram PATH|q8|bf16|iq4] [--vram-reserve-mib N] [--models DIR] [-h|--help] | -q|--ask PROMPT";;
   esac
 done
 case "${Q4_DRAFTER_ARG,,}" in ""|dflash2|mtp|none|both) Q4_DRAFTER_ARG=${Q4_DRAFTER_ARG,,};; *) die "--drafter is dflash2, mtp or none (got '$Q4_DRAFTER_ARG')";; esac
+case "${Q4_RESERVE_ARG:-}" in ""|*[!0-9]*) [ -z "${Q4_RESERVE_ARG:-}" ] || die "--vram-reserve-mib is a number of MiB (got '$Q4_RESERVE_ARG')";; *) [ "$Q4_RESERVE_ARG" -ge 0 ] 2>/dev/null || die "--vram-reserve-mib must be >= 0 (got '$Q4_RESERVE_ARG')";; esac
 
 case $MODE in
+  uninstall) exec "$REPO_ROOT/uninstall.sh" "$@";;   # the CLI alias for ./uninstall.sh (short-circuits before any serve machinery)
   setup)
     ROOT=$(resolve_root)
     [ "$ROOT" = "./models" ] && ROOT="$REPO_ROOT/models"
@@ -793,29 +753,31 @@ case $MODE in
   select) cmd_select "$SELECT_DIR"; exit 0;;
   models) cmd_models "$MODELS_SUB"; exit $?;;
   use)    cmd_use "${USE_ARG:-}"; exit 0;;
+  config) cd "$TERMINAL" || exit 1; PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.config_view "$@"; exit $?;;
+  panel)  cd "$TERMINAL" || exit 1; PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.control_panel "$@"; exit $?;;
   ask)    cmd_ask "$ASK_PROMPT"; exit $?;;
   doctor) cmd_doctor "$DOCTOR_MODEL"; exit $?;;
   stop)   cmd_stop; exit $?;;
   heal)   cmd_heal; exit $?;;
   ram)    MODE=ram; cmd_ram; exit $?;;
-  build-q4)
+  build-qwen4|build-q4)  # the primary form is build-qwen4; build-q4 keeps working (the flagstd convention)
     # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape, into its own directory
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
           -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
-    cmake --build build-x3d-q4 --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
+    cmake --build qwen4_lite --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
     exit 0;;
   build)
     # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
     # those commands reproduce the gated binary
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
           -DSTRATA_BUILD_INKLING=ON || exit 1
-    cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
+    cmake --build qwen38-flash-next --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
     exit 0;;
   build-vision)
     cd "$TERMINAL" || exit 1
@@ -826,14 +788,14 @@ case $MODE in
   build-all)
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B build-x3d -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
           -DSTRATA_BUILD_INKLING=ON || exit 1
-    cmake --build build-x3d --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
-    cmake -S ../engine -B build-x3d-q4 -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    cmake --build qwen38-flash-next --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
+    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
           -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
-    cmake --build build-x3d-q4 --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
+    cmake --build qwen4_lite --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
     cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release || exit 1
     cmake --build build-vision --config Release --target strata-vision -j"$(nproc)" || exit 1
     build_vision_hip || exit 1
@@ -843,7 +805,7 @@ case $MODE in
     SEL=$(pick_model "$ROOT") || die "no/ambiguous model — run: notstrata models; notstrata use <N|NAME>"
     ENTRY=$(MODELS_ROOT=$ROOT "$PY_BIN" "$SCAN" --json | jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry')
     [ -n "$ENTRY" ] && [ -f "$ENTRY" ] || die "entry shard not found for $SEL"
-    export STRATA_GGUF_PY="${STRATA_GGUF_PY:-$TERMINAL/build-x3d/_deps/strata_llamacpp-src/gguf-py}"
+    export STRATA_GGUF_PY="${STRATA_GGUF_PY:-$TERMINAL/qwen38-flash-next/_deps/strata_llamacpp-src/gguf-py}"
     "$PY_BIN" "$TERMINAL"/tools/iq_pack.py --gguf "$ENTRY" --out pack/qwen38fn-ud31 --compat-bf16
     exit 0;;
 esac
@@ -852,24 +814,24 @@ esac
 ROOT=$(resolve_root)
 # notstrata q40 needs two things the q4 branch brings: the qwen4 tokenizer rule (the serve package) and the q4_lite
 # geometry (the engine).  In a tree that has both they are this tree's; until then NOTENSOR_Q4_TREE=<that tree> runs
-# its serve package and its terminal/build-x3d-q4 (the engine alone is not enough: a server without the rule refuses
+# its serve package and its terminal/qwen4_lite (the engine alone is not enough: a server without the rule refuses
 # the Qwen4 tokenizer).  Without NOTENSOR_Q4_TREE a tree that has no such build falls back to the sibling worktree
 # carrying the q4 branch (../strata-q4-wt), so plain `notstrata q40` serves until the promotion lands here.
 Q4RUN=$SERVE_RUN_DIR
 if [ -n "${NOTENSOR_Q4_TREE:-}" ]; then
   [ -d "$NOTENSOR_Q4_TREE/terminal/serve" ] || die "NOTENSOR_Q4_TREE=$NOTENSOR_Q4_TREE: no terminal/serve there"
   Q4RUN=$NOTENSOR_Q4_TREE/terminal
-elif [ ! -x "$Q4RUN/build-x3d-q4/strata" ] && [ -x "$REPO_ROOT/../strata-q4-wt/terminal/build-x3d-q4/strata" ] && [ -d "$REPO_ROOT/../strata-q4-wt/terminal/serve" ]; then
+elif [ ! -x "$Q4RUN/qwen4_lite/strata" ] && [ -x "$REPO_ROOT/../strata-q4-wt/terminal/qwen4_lite/strata" ] && [ -d "$REPO_ROOT/../strata-q4-wt/terminal/serve" ]; then
   Q4RUN=$REPO_ROOT/../strata-q4-wt/terminal
-  echo "[q4] no build-x3d-q4 in this tree: the q4 worktree serves ($Q4RUN; NOTENSOR_Q4_TREE overrides)"
+  echo "[q4] no qwen4_lite in this tree: the q4 worktree serves ($Q4RUN; NOTENSOR_Q4_TREE overrides)"
 fi
 Q4RUN=$(cd "$Q4RUN" && pwd) || exit 1   # absolute: the derived config's relative exe resolves against $TERMINAL (below), so an in-tree "terminal/..." would double
-Q4BIN=${NOTENSOR_Q4_ENGINE:-$Q4RUN/build-x3d-q4/strata}
+Q4BIN=${NOTENSOR_QWEN4_ENGINE:-${NOTENSOR_Q4_ENGINE:-$Q4RUN/qwen4_lite/strata}}
 if [ "$MODE" = q40 ]; then
   # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape
-  [ -x "$Q4BIN" ] || die "notstrata q40: no Qwen4 engine at $Q4BIN - it is a build of its own (notstrata build-q4: notstrata build's options plus -DSTRATA_GEOMETRY=q4_lite), or point NOTENSOR_Q4_ENGINE at one"
+  [ -x "$Q4BIN" ] || die "notstrata q40: no Qwen4 engine at $Q4BIN - it is a build of its own (notstrata build-qwen4, alias build-q4: notstrata build's options plus -DSTRATA_GEOMETRY=q4_lite), or point NOTENSOR_Q4_ENGINE at one"
 else
-  [ -x "$TERMINAL/build-x3d/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
+  [ -x "$TERMINAL/qwen38-flash-next/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
 fi
 JSON=$(scan_json "$ROOT")
 if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
@@ -877,7 +839,7 @@ if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
     || die "no Inkling-2-Mini under $ROOT${NOTENSOR_INKLING_MODEL:+ for NOTENSOR_INKLING_MODEL=$NOTENSOR_INKLING_MODEL} (architecture inkling2 / inkling2_loop) — see: notstrata models"
   SEL=$(dirname "$ENTRY")
   # `ink` = upstream's Inkling-2 engine (strata-inkling: the fp32-faithful path - 98.3 % reference top-1 agreement
-  # against our engine's 86.2 % on the same 2062-token sequence, docs/qwen38-rdna2/inkling-kld/RESULT-20261129.md;
+  # against our engine's 86.2 % on the same 2062-token sequence, docs/dev-log/inkling-kld/RESULT-20261129.md;
   # ~34 t/s decode against our ~57: quality over quantity, the owner's call 29.11.). `ink-fast` = the fork's own engine.
   if [ "$MODE" = ink ]; then CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini-upstream.json
   else CFGSRC=$SERVE_RUN_DIR/serve/strata-inkling-2-mini.json; fi
@@ -951,6 +913,68 @@ if [ "$MODE" = q40 ]; then
   # the quant's IQ4_NL second shard at rel. RMSE 0.0053 instead of 0.0758 - measured 04.12. at no cost: a lookup is one
   # 4 KiB page either way), else the quant's second shard.  Read with --ple-io direct, never ram (the owner's rule)
   Q4PLE=${NOTENSOR_Q4_PLE:-}
+  # --engram on the serve command wins over everything (the owner, 10.12.): a path to a table file, a
+  # precision word (q8 | bf16 | iq4 - the found tables are told apart by their own header, never the name),
+  # or a folder to search for tables.  python picks: the file's header says engram + the precision word
+  # matches the file.
+  if [ -n "$Q4_ENGRAM_ARG" ]; then
+    # --engram on the serve command wins over everything (the owner, 10.12.): a table file's path, a
+    # precision word (q8 | bf16 | iq4 - the tables are told apart by their own header, never the name;
+    # the word may be the type's prefix: q8 -> Q8_0, iq4 -> IQ4_NL), or a folder to search.  The word
+    # search scopes to the q40 family folder, so another model's table cannot sneak in.
+    Q4PLE=$(Q4_ENGRAM_ARG="$Q4_ENGRAM_ARG" MODELS_ROOT="$MODELS_ROOT" Q4ROOT="$Q4ROOT" TERMINAL="$TERMINAL" "$PY_BIN" - <<'PYENG'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ.get("TERMINAL", "."))
+from strata_control import layout
+
+arg_s = os.environ["Q4_ENGRAM_ARG"]
+arg = Path(arg_s).expanduser()
+if arg.is_file():
+    ok = layout.gguf_role(arg) == "engram"
+    print(arg)
+    sys.exit(0 if ok else 1)
+if arg.is_dir():
+    search, word = arg, None
+else:
+    root = Path(os.environ.get("MODELS_ROOT") or os.environ.get("Q4ROOT") or ".")
+    fam = root / "qwen4-35b-a3b"
+    search, word = (fam if fam.is_dir() else root), arg_s.lower()
+try:
+    scan = layout._scanner().scan(str(search))
+except Exception:
+    scan = {}
+entries = []
+for c in scan.get("candidates", []):
+    entries.extend(c.get("engrams", []))
+entries.extend(scan.get("other", []))
+best = None
+for f in entries:
+    p = Path(f["path"])
+    if not p.is_file() or layout.gguf_role(p) != "engram":
+        continue
+    try:
+        _k, tensors = layout._scanner().read_header(p)
+        q = (layout._scanner()._QTYPE.get(tensors[0][1], "?") if tensors else "?").lower()
+    except Exception:
+        continue
+    if word and q != word and not q.replace("_0", "").replace("_nl", "").startswith(word):
+        continue
+    size = p.stat().st_size
+    if best is None or size > best[1]:
+        best = (p, size)
+if best is None:
+    sys.exit(2)
+print(best[0])
+PYENG
+    ) || Q4PLE=""
+    if [ -z "$Q4PLE" ] || [ ! -f "$Q4PLE" ]; then
+      case "${Q4_ENGRAM_ARG,,}" in
+        q8|bf16|iq4) die "no n-gram table of that precision found in the q40 family (--engram accepts a table path, a folder, or q8|bf16|iq4)";;
+        *) die "--engram: '$Q4_ENGRAM_ARG' is not a table file (a GGUF whose header says engram); give a table path, a folder, or a precision (q8|bf16|iq4)";;
+      esac
+    fi
+  fi
   if [ -z "$Q4PLE" ] && [ "$Q4PREFS" != "-" ]; then
     Q4PLE=$(jq -r '.engram.path // empty' "$Q4SETUP")
     if [ -n "$Q4PLE" ] && [ ! -f "$Q4PLE" ]; then
@@ -959,6 +983,7 @@ if [ "$MODE" = q40 ]; then
   fi
   # (beside the quant in engram/, or flat in the family folder: the simple layout)
   # (ls exits 2 when one of its two patterns has no file: under set -e that would end the launch silently - `|| true`)
+  if [ -z "$Q4PLE" ]; then Q4PLE=$({ ls "$Q4ROOT"/ngram/*-ngram-BF16.gguf "$Q4ROOT"/*-ngram-BF16.gguf "$Q4ROOT"/engram/*-ngram-BF16.gguf 2>/dev/null || true; } | head -1); fi
   if [ -z "$Q4PLE" ]; then Q4PLE=$({ ls "$Q4ROOT"/engram/*-Q8_0.pdl.gguf_file "$Q4ROOT"/*-Q8_0.pdl.gguf_file 2>/dev/null || true; } | head -1); fi
   if [ -z "$Q4PLE" ]; then Q4PLE=$({ ls "$Q4ROOT"/engram/*-Q8_0.gguf_file "$Q4ROOT"/*ngram*Q8_0*.gguf_file 2>/dev/null || true; } | head -1); fi
   if [ -z "$Q4PLE" ]; then Q4PLE=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].engrams[0].path // empty' <<<"$JSON"); fi
@@ -1054,8 +1079,8 @@ json.dump(cfg, open(sys.argv[1], "w"), indent=1)
 PY
   fi
 else
-jq --arg root "$SEL" \
-   '.args |= map(if type == "string" and startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) else . end)' \
+jq --arg root "$SEL" --arg ink "${STRATA_INKLING_PACKS:-$REPO_ROOT/models/inkling2-packs}" \
+   '.args |= map(if type == "string" then (if startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) elif startswith("__MODELS_ROOT__") then sub("__MODELS_ROOT__"; $root) elif startswith("__INK_PACKS__") then sub("__INK_PACKS__"; $ink) else . end) else . end)' \
    "$CFGSRC" > "$DERIVED"
 if [ ! -e "pack/mtp-rt-final/dense.txt" ] && jq -e '.args | index("--mtp")' "$DERIVED" >/dev/null; then
   jq '.args |= (del(.[index("--mtp")], .[index("--mtp") + 1], .[index("--spec")], .[index("--spec") + 1], .[index("--spec-min-p")], .[index("--spec-min-p") + 1]))' \
@@ -1088,9 +1113,15 @@ if [ -n "$CTX" ]; then
   jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
-# NOTENSOR_Q4_CC_MIB=<n>: the q40 conversation cache's size (the posture's 6144 MiB).  05.12.: with the box's
+# --vram-reserve-mib N on the serve command wins over the setup's saved reserve (the owner, 10.12.: change
+# the reserve without going into setup again).  Applied after the setup layer, so it always wins.
+if [ -n "${Q4_RESERVE_ARG:-}" ] && [ "$MODE" = q40 ]; then
+  jq --arg c "$Q4_RESERVE_ARG" '.args |= (del(.[index("--vram-reserve-mib")], .[index("--vram-reserve-mib") + 1]) + ["--vram-reserve-mib", $c])' \
+     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
+fi
+# NOTENSOR_Q4_CC_MIB=<n>: the q40 conversation cache's size (the auto-sizer sizes it from RAM when unset; a set value wins).  05.12.: with the box's
 # Normal zone short of order-9 blocks the 6 GiB cache's page migration evicts the GPU (KFD pauses ~1.3 s per gate
-# window, prefill 16K/32K 6 % under the cache-free run: docs/qwen38-rdna2/climb-gate-q4/posture-r2.RECORD.md).
+# window, prefill 16K/32K 6 % under the cache-free run: docs/dev-log/climb-gate-q4/posture-r2.RECORD.md).
 if [ -n "${NOTENSOR_Q4_CC_MIB:-}" ] && [ "$MODE" = q40 ]; then
   jq --arg c "$NOTENSOR_Q4_CC_MIB" '.args |= (del(.[index("--conversation-cache-mib")], .[index("--conversation-cache-mib") + 1]) + ["--conversation-cache-mib", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
@@ -1118,16 +1149,16 @@ fi
 
 if [ "$MODE" = ink ]; then
   # upstream's engine reads the GGUF itself (no pack); the serve routes a config that names it (arch inkling2_loop) to it
-  INKBIN=$TERMINAL/build-x3d/src/inkling2/strata-inkling   # the config's exe is made absolute against the same base
-  [ -x "$INKBIN" ] || die "$INKBIN is not built - from terminal/: cmake -S ../engine -B build-x3d <the options in docs/qwen38-rdna2/build-options-x3d.txt, now incl. STRATA_BUILD_INKLING=ON> && cmake --build build-x3d --target strata-inkling"
+  INKBIN=$TERMINAL/qwen38-flash-next/src/inkling2/strata-inkling   # the config's exe is made absolute against the same base
+  [ -x "$INKBIN" ] || die "$INKBIN is not built - from terminal/: cmake -S ../engine -B qwen38-flash-next this launcher's own build flags && cmake --build qwen38-flash-next --target strata-inkling"
   jq --arg n "$ENTRY" '.args |= (del(.[index("--native")], .[index("--native") + 1]) + ["--native", $n])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
 if [ "$MODE" = ink-fast ]; then
   # the engine must know the family: without the switch (ModelFamily::Inkling2) --serve reads the file as
   # Flash-Next, so the build is asked first, by the arch literal the switch keys on
-  grep -q -a -- 'inkling2_loop' "$TERMINAL/build-x3d/strata" \
-    || die "build-x3d/strata does not run Inkling-2 yet: its family switch (docs/qwen38-rdna2/serve-integration-spec.md) is not in this build - rebuild once it lands"
+  grep -q -a -- 'inkling2_loop' "$TERMINAL/qwen38-flash-next/strata" \
+    || die "qwen38-flash-next/strata does not run Inkling-2 yet: its family switch (docs/dev-log/serve-integration-spec.md) is not in this build - rebuild once it lands"
   # the Strata-Pack of the selected quant (tools/convert/inkling2_gguf_to_pack.py; one dir per quant).
   # The raw (GGUF-layout, --no-soa) pack is the serve source - the engine's loader reads the weights
   # in their raw layout; the soa pack stays the fallback for older builds.
@@ -1178,7 +1209,7 @@ if [ "$want_vision" = 1 ]; then
     fi
   elif [ -n "$FORCE_VISION" ]; then
     if [ ! -x "$TERMINAL/build-vision/bin/strata-vision" ]; then
-      die "vision needs build-vision/bin/strata-vision (cmake -S "$TERMINAL"/tools/vision -B "$TERMINAL/build-vision" -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=build-x3d/_deps/strata_llamacpp-src && cmake --build build-vision --target strata-vision)"
+      die "vision needs build-vision/bin/strata-vision (cmake -S "$TERMINAL"/tools/vision -B "$TERMINAL/build-vision" -DCMAKE_BUILD_TYPE=Release -DLLAMA_DIR=qwen38-flash-next/_deps/strata_llamacpp-src && cmake --build build-vision --target strata-vision)"
     fi
     die "vision needs a picture reader for the selected model ($ARCH reads through $(projector_for_arch "$ARCH")): none under $ROOT sits beside it or is of that type — see: notstrata models"
   fi
@@ -1221,7 +1252,7 @@ if rocm_fallback_needed; then
   export LD_LIBRARY_PATH="$ROCM_FALLBACK_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 export GPU_PINNED_MIN_XFER_SIZE=1048576
-# glibc allocation posture (climb R6, 29.11.2026, docs/qwen38-rdna2/climb-gate/R6-hunt-report.md 5.2): every prompt
+# glibc allocation posture (climb R6, 29.11.2026, docs/dev-log/climb-gate/R6-hunt-report.md 5.2): every prompt
 # allocates and frees a 112 MiB host buffer; glibc's 32 MiB mmap cap makes that an mmap/munmap per prompt, and with THP=always
 # each of its ~56 two-megabyte faults needs a free order-9 block - when the Normal zone has none the faults fall back to 4K,
 # kcompactd migrates pages, and the AMD KFD evicts the GPU for the duration (0.1-0.6 ms per page: 0.5-10 s per prompt, logged
@@ -1248,7 +1279,7 @@ done
 # q40: the table tuned for Qwen4-35B-A3B on this runtime (04.12.: +4-8 % prefill; the first one rocBLAS 5.8.0 accepts - the
 # tables above name 5.2.0 / 5.6.0 / 7.2.4 and are inert on it), when the q4 tree has it
 if [ "$MODE" = q40 ] && [ -f "$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt" ]; then export STRATA_ROCBLAS_TUNING="$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt"; fi
-# q40, the 2026-12-05 decode stack (owner-adopted; records docs/qwen38-rdna2/climb-gate-q4/dv100-r2..r4 in the q4 tree): the chain
+# q40, the 2026-12-05 decode stack (owner-adopted; records docs/dev-log/climb-gate-q4/dv100-r2..r4 in the q4 tree): the chain
 # rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
 # short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
 # mtp-q4-rt/draft_vocab.bin beside the pack.  Flash-Next keeps its own thresholds (they were tuned for its IQ1_S drafter).
@@ -1264,9 +1295,9 @@ esac
 # terminal/ in the new layout, not the root the fork's configs were written for: make them absolute (REPO_ROOT).
 # The engine's own relative args (./pack/..., data/...) resolve against the config's "cwd", set to the root.
 for f in "$CFG"; do
-  # the engine lives under terminal/ in the 0.2.16 layout (terminal/build-x3d, terminal/build-inkling): a relative exe
-  # resolves against $TERMINAL, not the tree root - the root's build-x3d is the pre-reorg binary there (29.11.: the
-  # promoted ud engine sat in terminal/build-x3d while the derived config named the root's old one)
+  # the engine lives under terminal/ in the 0.2.16 layout (terminal/qwen38-flash-next, terminal/build-inkling): a relative exe
+  # resolves against $TERMINAL, not the tree root - the root's qwen38-flash-next is the pre-reorg binary there (29.11.: the
+  # promoted ud engine sat in terminal/qwen38-flash-next while the derived config named the root's old one)
   jq --arg root "$REPO_ROOT" --arg term "$TERMINAL" '.cwd = $root
       | .exe = (if (.exe | type == "string" and (startswith("/"))) then .exe else ($root + "/" + $term + "/" + .exe) end)
       | .tokenizer = (if (.tokenizer | type == "string" and (startswith("/"))) then .tokenizer else ($root + "/" + .tokenizer) end)
@@ -1288,7 +1319,13 @@ if [ -n "${NOTENSOR_DRY_RUN:-}" ]; then
 fi
 # busy: a listener, or a serve still loading towards this port (it binds only after the weights are in, a minute or
 # more - two launchers inside that window each passed the listener check and loaded the model twice, 09.12.)
-if ss -ltnH "sport = :$PORT" 2>/dev/null | grep -q . || pgrep -f "serve\.server .*--port $PORT( |$)" >/dev/null 2>&1; then
+# a listener conflicts when it would collide with OUR bind: the same address (or a wildcard).  A proxy
+# holding the port on another interface (tailscale's serve on the tailscale IP) is not a conflict for a
+# loopback bind - the 10.12. wound: heal freed our processes, tailscale kept 23420 on its IP, and the
+# launch refused for a "busy" port the engine could have bound.
+if ss -ltnH "sport = :$PORT" 2>/dev/null | awk -v h="${HOST}" '$4 !~ /\*/ && $4 !~ /^\[::\]/ && $4 !~ /0\.0\.0\.0/ { sub(/:.*/, "", $4); if ($4 == h || h == "0.0.0.0") found = 1 } END { exit !found }' \
+   || ss -ltnH "sport = :$PORT" 2>/dev/null | awk '$4 ~ /\*:|0\.0\.0\.0:|\[::\]:/ { found = 1 } END { exit !found }' \
+   || pgrep -f "serve\.server .*--port $PORT( |$)" >/dev/null 2>&1; then
   die "notstrata $MODE: port $PORT is busy - free it: 'notstrata stop' (or 'notstrata heal'), or pick another port: notstrata $MODE -p <port>.  Updating instead?  docs/UPDATE.md - the step-by-step reload (build first, then stop, start, verify)"
 fi
 # the release notice (the owner, 07.12.: ONE deterministic what's-new line to the first request after an update):

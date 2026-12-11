@@ -57,7 +57,8 @@ const Pair kModelPairs[] = { {16, 20}, {17, 20}, {18, 20}, {21, 20}, {22, 20}, {
 const char* type_name(int t) {
     switch (t) {
         case 16: return "IQ2_XXS"; case 17: return "IQ2_XS"; case 18: return "IQ3_XXS"; case 21: return "IQ3_S";
-        case 22: return "IQ2_S"; case 23: return "IQ4_XS"; case 20: return "IQ4_NL"; case 42: return "Q2_0"; default: return "?";
+        case 22: return "IQ2_S"; case 23: return "IQ4_XS"; case 20: return "IQ4_NL"; case 42: return "Q2_0";
+        case 12: return "Q4_K"; default: return "?";
     }
 }
 int qk_of(int t) { return t == 20 ? 32 : t == 42 ? 64 : 256; }
@@ -148,6 +149,22 @@ void fill_blob(uint8_t* b, const K::NativeExpertLayout& L, std::mt19937& rng) {
     for (size_t k = 0; k < d_blocks; ++k) {
         const uint16_t h = sane_half(rng);
         std::memcpy(b + L.down_off + k * d_block, &h, 2);
+    }
+    // Q4_K / Q5_K rows: the block's dmin (the second half, offset 2) as random bytes is often an inf/nan half,
+    // and the min term multiplies it straight into the output - the reference itself would be non-finite and the
+    // bitwise check would compare garbage against garbage.  Sane halves there too.
+    for (const int kt : {L.gu_type, L.up_type >= 0 ? L.up_type : L.gu_type, L.d_type}) {
+        if (kt != 12 && kt != 13) continue;
+        const size_t kq_block = K::iq_row_bytes(kt, qk_of(kt));
+        const size_t row_bytes = K::iq_row_bytes(kt, kt == L.d_type ? (size_t) L.n_ff : (size_t) L.n_embd);
+        const size_t nb = row_bytes / kq_block;
+        const size_t rows = kt == L.d_type ? (size_t) L.n_embd : 2 * (size_t) L.n_ff;
+        const size_t off = kt == L.d_type ? L.down_off : 0;
+        for (size_t r0 = 0; r0 < rows; ++r0)
+            for (size_t k = 0; k < nb; ++k) {
+                const uint16_t h = sane_half(rng);
+                std::memcpy(b + off + (size_t) r0 * row_bytes + k * kq_block + 2, &h, 2);
+            }
     }
 }
 
@@ -323,6 +340,16 @@ bool run_device(int dev, const K::NativeExpertExpdecParams& dev_params, int reps
                     if (nonfinite) std::printf("# T=%d: %s output has %lld non-finite values\n", T, c.name.c_str(), nonfinite);
                 } else {
                     same = std::memcmp(ref.data(), res.data(), ref.size() * sizeof(float)) == 0;
+                    if (!same && std::getenv("STRATA_BENCH_DUMP")) {
+                        long long diffs = 0;
+                        for (size_t j = 0; j < ref.size() && diffs < 8; ++j)
+                            if (std::memcmp(ref.data() + j, res.data() + j, sizeof(float)) != 0) {
+                                const int entry = (int) (j / kEmbd), row = (int) (j % kEmbd);
+                                std::printf("#   [%zu] entry %d row %d: def %.6g dec %.6g\n", j, entry, row,
+                                            ref[j], res[j]);
+                                ++diffs;
+                            }
+                    }
                 }
                 double us[3] = {0.0, 0.0, 0.0};
                 timed(0, 5, us[0]);

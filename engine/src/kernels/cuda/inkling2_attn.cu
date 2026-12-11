@@ -1,6 +1,6 @@
 // src/kernels/cuda/inkling2_attn.cu - see include/strata/kernels/inkling2_attn.hpp.
 //
-// M2a decode path per docs/qwen38-rdna2/m2-paged-kv-soa.md: split-K two-zone scorer over paged Q8 KV,
+// M2a decode path per docs/dev-log/m2-paged-kv-soa.md: split-K two-zone scorer over paged Q8 KV,
 // final reduce applies sink once and the fused output gate. Built for gfx1030 (Wave32, dp4a via
 // STRATA_DP4A -> v_dot4c_i32_i8); no FP8/FP4 hardware assumed anywhere.
 #include "strata/kernels/inkling2_attn.hpp"

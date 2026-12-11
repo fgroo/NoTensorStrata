@@ -36,7 +36,14 @@ BUILD_FILES = ("trunk40-", "mtp-from-shard.gguf", "expert-profile-", "dflash2-")
 BUILD_DIR_NAMES = ("mtp-q4-rt",)
 BUILD_DIR_PREFIXES = ("pack-",)
 REPO_DIRS = ("DFlash2-HF",)
-DEFAULT_RUNS = Path("~/.notensor/runs")
+def default_runs() -> Path:
+    """Where the pipelines' output goes: under the state dir (model_state.state_dir honors NOTENSOR_STATE_DIR -
+    the dev box's own config folder, the 10.12. split), so a dev run's configs never land in the live install."""
+    try:
+        from strata_control import model_state
+        return model_state.state_dir() / "runs"
+    except ImportError:                       # layout.py used as a plain script: the classic place
+        return Path("~/.notensor/runs")
 
 _scan = None
 
@@ -241,7 +248,7 @@ def plan_family(family: Path, runs_dir: Path, pinned: frozenset[str]) -> FamilyP
 
 
 def plan(root: Path, runs_dir: Path | None = None) -> Plan:
-    runs_dir = (runs_dir or DEFAULT_RUNS).expanduser()
+    runs_dir = (runs_dir or default_runs()).expanduser()
     root = root.resolve()
     pl = Plan(root=root, runs_dir=runs_dir)
     pinned = pinned_names()
@@ -325,7 +332,7 @@ def apply(pl: Plan, out=sys.stdout) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="notstrata models tidy", description="the simple layout of a family folder: a dry run by default")
     ap.add_argument("--root", default=os.environ.get("MODELS_ROOT") or os.environ.get("NOTENSOR_MODELS") or "./models")
-    ap.add_argument("--runs", default=None, help="where the pipelines' output goes (default ~/.notensor/runs)")
+    ap.add_argument("--runs", default=None, help="where the pipelines' output goes (default: the state dir's runs/, ~/.notensor by NOTENSOR_STATE_DIR)")
     ap.add_argument("--apply", action="store_true", help="do the moves (nothing is deleted; 'notstrata models sort')")
     a = ap.parse_args(argv)
     pl = plan(Path(a.root), Path(a.runs) if a.runs else None)

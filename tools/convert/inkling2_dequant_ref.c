@@ -16,7 +16,7 @@
 
 /* ggml-common.h needs its include guards for a standalone TU, so the ABI-compatible prototypes are
  * declared by hand; the block sizes are static_asserted in ggml (QK1_0 = 128, QK2_0 = 64, QK8_0 =
- * 32; blocks 18/18/34 bytes - see docs/qwen38-rdna2/quant-checks.md). */
+ * 32; blocks 18/18/34 bytes - see docs/dev-log/quant-checks.md). */
 void dequantize_row_q1_0(const void *x, float *y, int64_t k);
 void dequantize_row_q2_0(const void *x, float *y, int64_t k);
 void quantize_row_q8_0_ref(const float *x, void *y, int64_t k);

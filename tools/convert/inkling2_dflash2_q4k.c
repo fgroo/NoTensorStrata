@@ -1,8 +1,8 @@
 /* tools/convert/inkling2_dflash2_q4k.c - one tensor's bf16 bytes -> RTN Q4_K blocks.
  *
  * Build:  cc -O2 -o /tmp/dflash2_q4k tools/convert/inkling2_dflash2_q4k.c \
- *             -L<llama.cpp>/build-cpu/bin -lggml-base \
- *             -Wl,-rpath,<llama.cpp>/build-cpu/bin
+ *             -L<llama.cpp-upstream-checkout>/build-cpu/bin -lggml-base \
+ *             -Wl,-rpath,<llama.cpp-upstream-checkout>/build-cpu/bin
  * Use:    dflash2_q4k <in-bf16> <out-q4k> <n_values_total>
  * stdin/stdout are not used: the files hold the raw bytes (bf16 pairs in, 144-B-per-256
  * Q4_K blocks out; the row-major [out][in] layout is preserved because n_in % 256 == 0

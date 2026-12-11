@@ -5,7 +5,7 @@
 #
 # WHY THIS EXISTS. Upstream removed llama.cpp's MMQ build path in 0.2.16 ("own-stack step 10", 3e26b4e15: the vendored
 # ggml-cuda kernels, moe_mmq.cu, the STRATA_MMQ option and the strata_hip_mmq macro). The fork's ud posture runs that path,
-# and the R5 A/B (29.11.2026, docs/qwen38-rdna2/climb-gate/R5-ab-mmq.txt) measured it ahead of upstream's fused int8 prompt
+# and the R5 A/B (29.11.2026, docs/dev-log/climb-gate/R5-ab-mmq.txt) measured it ahead of upstream's fused int8 prompt
 # kernels on the reference box: 16K/32K prefill +3-4% (663/665 vs 643/640), decode after a 16K prompt +17% (49.8 vs 41.4),
 # 8K -3%. So the fork carries the path: the vendored ggml-cuda MMQ sources (engine/third_party/strata-ggml/ggml/src/ggml-cuda,
 # restored from v0.2.15), moe_mmq.cu / ggml_cuda_host.cu / the NVFP4 kernels (engine/src/prefill) and this macro. The

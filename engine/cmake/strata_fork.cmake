@@ -20,7 +20,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_sources(strata_kernels PRIVATE src/kernels/cuda/inkling2_attn.cu src/kernels/cuda/inkling2_moe.cu)
 
   # ---- M2a: paged Q8 KV (KvPageQ8SoA) + split-K two-zone decode attention parity (gfx1030 HIP, synthetic data,
-  # double-gold reference - docs/qwen38-rdna2/m2a-verify.md); M4b: the elastic pool + KV bridge smoke
+  # double-gold reference - docs/dev-log/m2a-verify.md); M4b: the elastic pool + KV bridge smoke
   if(STRATA_ENABLE_HIP AND (STRATA_BUILD_TESTS OR STRATA_PARITY_INK2_ATTN))
     set_source_files_properties(src/kernels/inkling2_attn_parity.cpp
                                 src/kernels/inkling2_prefill_parity.cpp

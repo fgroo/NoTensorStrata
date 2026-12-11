@@ -1,11 +1,37 @@
 #!/bin/sh
 # NoTensorStrata setup and launch wrapper for Linux (our fork: Qwen4-35B-A3B, Qwen3.8-Flash-Next, Inkling-2-Mini).
 # Sets up terminal/.venv (Python 3.10+ runtime deps), checks ROCm / HIP runtime & build packages,
-# builds missing fork engines via terminal/bin/notstrata (build-x3d, build-x3d-q4, build-vision),
+# builds missing fork engines via terminal/bin/notstrata (qwen38-flash-next, qwen4_lite, build-vision),
 # and configures Qwen4 defaults via `notstrata setup`. Pass `--upstream` (or STRATA_UPSTREAM_SETUP=1)
 # to invoke the legacy upstream terminal/setup.py installer.
 cd "$(dirname "$0")" || exit 1
 REPO_ROOT=$PWD
+# the launcher on PATH - one definition, two callers (the bundled-runtime shortcut execs away, so its
+# shim install happens here, before it; the venv flow calls it again below - idempotent)
+install_shim() {
+  NOTSTRATA="$TERMINAL_DIR/bin/notstrata"
+  [ -x "$NOTSTRATA" ] || return 0
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\nNOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"\nexport NOTENSOR_STATE_DIR\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/notstratadev"
+  chmod +x "$HOME/.local/bin/notstratadev"
+  echo "  installed: $HOME/.local/bin/notstratadev -> this repo's launcher"
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) return 0 ;;
+  esac
+  case "$*" in *"--add-path"*)
+    rc_file="$HOME/.bashrc"; [ -z "${SHELL##*zsh*}" ] && rc_file="$HOME/.zshrc"
+    if { [ -f "$rc_file" ] && grep -q ".local/bin" "$rc_file"; }; then return 0; fi
+    printf '\n# NoTensorStrata: the notstratadev wrapper on PATH (added by setup)\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc_file" && echo "  added ~/.local/bin to PATH in $rc_file - open a new shell, or: source $rc_file"
+    return 0 ;;
+  esac
+  echo "  note: $HOME/.local/bin is not on your PATH - --add-path writes the export line into your shell rc (or by hand:  export PATH=\"\$HOME/.local/bin:\$PATH\")"
+}
+
+# The dev box's own config folder (the 10.12. split): everything this tree's setup writes - the per-model
+# setup state, the models-dir pointer, the runs configs - lands in ~/.notensor-dev, never in the live
+# release install's ~/.notensor.  Override it once to test somewhere else; the release tree is untouched by
+# any of this tree's commands.
+export NOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"
 # the Terminal's sources and everything setup writes live in terminal/ (0.2.16 layout); an older clone's .venv moves there once
 if [ -f terminal/setup.py ]; then
   [ -e terminal/.venv ] || { [ -x .venv/bin/python ] && mv .venv terminal/.venv; }
@@ -27,13 +53,26 @@ if [ -x python/bin/python3 ]; then
     --check|check) shift; exec "$STRATA_PYTHON" -m strata_control.rocm_check --mode all --repo-root "$REPO_ROOT" "$@" ;;
   esac
   if [ -x "$TERMINAL_DIR/bin/notstrata" ]; then
-    exec "$TERMINAL_DIR/bin/notstrata" "${@:-setup}"
+    # The bundled-runtime shortcut.  A flag-style invocation is a setup word (the owner's 10.12. example:
+    # "./setup.sh --interactive --offline --path DIR") - the setup CLI owns those, so they route as
+    # `notstrata setup <flags>`; the launcher's serve flags after a mode word (./setup.sh q40 ...) stay
+    # untouched, and a bare ./setup.sh is still `notstrata setup`.
+    install_shim "$@"
+    case "${1:-}" in
+      "") exec "$TERMINAL_DIR/bin/notstrata" setup ;;
+      -*) exec "$TERMINAL_DIR/bin/notstrata" setup "$@" ;;
+    esac
+    exec "$TERMINAL_DIR/bin/notstrata" "$@"
   fi
   exec python/bin/python3 setup.py "$@"
 fi
 # Python 3.10+ that can make a venv WITH pip: Debian/Ubuntu ship `venv` without `ensurepip` (that is the separate
 # python3-venv package), and a venv made without it has no pip
 ok_py() { "$1" -c 'import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; }
+# The venv is built ONLY by the paths that run strata code: a check or a help must not leave a
+# hollow .venv behind (09.12. wound: ./setup.sh --check created terminal/.venv and exited before
+# the packages went in, so every later command warned "cannot import the serve's packages").
+ensure_runtime() {
 # a .venv from an earlier run that failed half-way has a python but no pip: start it again
 if [ -x .venv/bin/python ] && ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
   rm -rf .venv
@@ -99,8 +138,20 @@ STRATA_PYTHON="$VENV_PY"
 export STRATA_PYTHON
 PATH="$TERMINAL_DIR/.venv/bin:$TERMINAL_DIR/bin:$PATH"
 export PATH
+}
+
+# A python for the stdlib-only checks (rocm_check): an existing venv or a system Python 3.10+ -
+# nothing is built for a check, so --check never leaves a hollow .venv behind.
+check_py() {
+  if [ -x "$TERMINAL_DIR/.venv/bin/python" ]; then echo "$TERMINAL_DIR/.venv/bin/python"; return 0; fi
+  for c in python3 python; do
+    if command -v "$c" >/dev/null 2>&1 && ok_py "$c"; then echo "$c"; return 0; fi
+  done
+  return 1
+}
 
 ensure_runtime_pkgs() {
+  ensure_runtime
   if "$VENV_PY" -c "import jinja2, yaml, regex, psutil, requests, numpy, PIL" >/dev/null 2>&1; then
     return 0
   fi
@@ -116,6 +167,8 @@ NoTensorStrata fork setup & launcher wrapper (terminal/bin/notstrata)
 
 Usage:
   ./setup.sh                         Check ROCm/HIP + Python env, build missing engines (if confirmed), run Qwen4 setup
+  ./setup.sh --path DIR              Setup with the models folder said up front (--path == --models; wins over everything)
+  ./setup.sh -i --offline            Interactive wizard, verify-only (the folder dialog opens when no --path is given)
   ./setup.sh --check                 Check ROCm / HIP runtime, compiler, headers, CMake packages & tools (no build)
   ./setup.sh doctor                  Full diagnostic check (engines, ROCm/HIP packages, hugepages, pack, model)
   ./setup.sh build | build-q4 | build-vision | build-all
@@ -124,29 +177,25 @@ Usage:
   ./setup.sh select <MODELS_DIR>     Remember the models directory (`notstrata select`)
   ./setup.sh q40|q38|ink|ink-fast... Forward serve/control command directly to `notstrata`
   ./setup.sh --yes [--build]         Unattended check/setup (add --build to compile missing binaries)
+  ./setup.sh --update                Get the newest code, then run the setup flow (a running serve updates via update-serve.sh)
   ./setup.sh --upstream [ARGS]       Run upstream terminal/setup.py instead of the fork workflow
 EOF
 }
 
 if [ "${STRATA_UPSTREAM_SETUP:-0}" = "1" ] || [ "${1:-}" = "--upstream" ]; then
   [ "${1:-}" = "--upstream" ] && shift
+  ensure_runtime
   exec "$VENV_PY" setup.py "$@"
 fi
 
 NOTSTRATA="$TERMINAL_DIR/bin/notstrata"
 
-# the launcher on PATH (the owner, 06.12. 21:15): a wrapper with this repo's absolute path baked in, so
-# `notstrata` works from anywhere; idempotent - re-running setup.sh reinstalls it
-if [ -x "$NOTSTRATA" ]; then
-  mkdir -p "$HOME/.local/bin"
-  printf '#!/bin/sh\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/notstrata"
-  chmod +x "$HOME/.local/bin/notstrata"
-  case ":$PATH:" in
-    *":$HOME/.local/bin:"*) ;;
-    *) echo "  note: $HOME/.local/bin is not on your PATH - add it once:  export PATH=\"\$HOME/.local/bin:\$PATH\"";;
-  esac
-  echo "  installed: $HOME/.local/bin/notstrata -> this repo's launcher"
-fi
+# the launcher on PATH (the owner, 06.12. 21:15; the dev/release split 10.12.): a wrapper with this repo's
+# absolute path baked in.  setup.sh installs `notstratadev` - THIS tree's command, pointed at THIS tree's
+# state folder (~/.notensor-dev, overridable).  It never touches `notstrata`: that name belongs to the
+# release tree (~/notensor-release/notensorstrata-release/NoTensorStrata) with its own ~/.notensor.
+# Idempotent - re-running setup.sh reinstalls it.
+install_shim "$@"
 [ -x "$NOTSTRATA" ] || { echo "setup.sh: missing $NOTSTRATA" >&2; exit 1; }
 
 case "${1:-}" in
@@ -156,8 +205,29 @@ case "${1:-}" in
     ;;
   --check|check)
     shift
-    PYTHONPATH="$TERMINAL_DIR" "$VENV_PY" -m strata_control.rocm_check --mode all --repo-root "$REPO_ROOT" "$@"
+    CPY=$(check_py) || { echo "setup.sh: Python 3.10+ with venv is needed - run ./setup.sh (it installs it)" >&2; exit 1; }
+    PYTHONPATH="$TERMINAL_DIR" "$CPY" -m strata_control.rocm_check --mode all --repo-root "$REPO_ROOT" "$@"
     exit $?
+    ;;
+  --update)
+    shift
+    # The fork's update path (docs/UPDATE.md): a RUNNING serve updates live through update-serve.sh
+    # (the port never goes dark) - never pull code under it here.  A stopped tree updates by code,
+    # then the setup flow below finishes (engines + config).
+    if pgrep -f "serve.server --engine strata" >/dev/null 2>&1; then
+      echo "setup.sh: the serve is running - update it live instead:"
+      echo "  ./update-serve.sh --mode q40 --port 23420 --ref origin/main   (docs/UPDATE.md)"
+      exit 0
+    fi
+    echo "== getting the newest code =="
+    UP=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || UP=""
+    if [ -n "$UP" ]; then
+      git -C "$REPO_ROOT" fetch origin 2>/dev/null || true
+      git -C "$REPO_ROOT" log --oneline "HEAD..$UP" | head -10
+      git -C "$REPO_ROOT" pull --ff-only || { echo "setup.sh: the pull did not fast-forward - resolve by hand (docs/UPDATE.md)" >&2; exit 1; }
+    else
+      echo "setup.sh: this branch tracks no remote - update by hand (docs/UPDATE.md)"
+    fi
     ;;
   --setup)
     shift
@@ -171,18 +241,30 @@ case "${1:-}" in
     ;;
 esac
 
-# Default fork setup flow: ./setup.sh [--yes] [--build] [--no-build] [--models DIR]
+# Default fork setup flow: ./setup.sh [--yes] [--build] [--no-build] [--models DIR | --path DIR] [-i] [--offline]
+# (the owner, 10.12.: "./setup.sh --interactive --offline --path <the models folder>" must work; --path is the
+# spoken spelling of --models and overrides everything - a flag never dialogues).  Unknown options still die
+# loudly here; the setup flags below are forwarded to `notstrata setup` (setup_cli.py owns their parsing).
 YES=0
 DO_BUILD=auto
 MODELS_ARG=""
+SETUP_ARGS=""
+setup_arg_value() {  # a flag that carries a value: both words go to SETUP_ARGS
+  [ $# -ge 2 ] || { echo "setup.sh: $1 requires a value" >&2; exit 2; }
+  SETUP_ARGS="$SETUP_ARGS $1 $2"
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1; shift ;;
     --build) DO_BUILD=1; shift ;;
     --no-build) DO_BUILD=0; shift ;;
-    --models)
-      [ $# -ge 2 ] || { echo "setup.sh: --models requires a path" >&2; exit 2; }
+    --models|--path)
+      [ $# -ge 2 ] || { echo "setup.sh: $1 requires a path" >&2; exit 2; }
       MODELS_ARG=$2; shift 2 ;;
+    -i|--interactive|--offline|--plan|--json|--force-artifacts|--add-path)
+      SETUP_ARGS="$SETUP_ARGS $1"; shift ;;
+    --quant|--engram|--drafter|--vision|--kv|--ctx|--reserve-mib|--kv-resident|--save|--local-dir|--base-url)
+      setup_arg_value "$@" ;;
     *)
       echo "setup.sh: unknown option '$1' (see ./setup.sh --help, or use --upstream for upstream setup.py)" >&2
       exit 2 ;;
@@ -200,8 +282,8 @@ fi
 echo ""
 echo "== 2/3 Checking fork engine binaries =="
 MISSING_BINS=""
-[ -x "$TERMINAL_DIR/build-x3d/strata" ] && echo "  ✓ terminal/build-x3d/strata (Flash-Next / Inkling)" || { echo "  ✗ terminal/build-x3d/strata missing"; MISSING_BINS="$MISSING_BINS build"; }
-[ -x "$TERMINAL_DIR/build-x3d-q4/strata" ] && echo "  ✓ terminal/build-x3d-q4/strata (Qwen4-35B-A3B)" || { echo "  ✗ terminal/build-x3d-q4/strata missing"; MISSING_BINS="$MISSING_BINS build-q4"; }
+[ -x "$TERMINAL_DIR/qwen38-flash-next/strata" ] && echo "  ✓ terminal/qwen38-flash-next/strata (Flash-Next / Inkling)" || { echo "  ✗ terminal/qwen38-flash-next/strata missing"; MISSING_BINS="$MISSING_BINS build"; }
+[ -x "$TERMINAL_DIR/qwen4_lite/strata" ] && echo "  ✓ terminal/qwen4_lite/strata (Qwen4-35B-A3B)" || { echo "  ✗ terminal/qwen4_lite/strata missing"; MISSING_BINS="$MISSING_BINS build-q4"; }
 [ -x "$TERMINAL_DIR/build-vision/bin/strata-vision" ] && echo "  ✓ terminal/build-vision/bin/strata-vision (CPU vision offload)" || { echo "  ✗ terminal/build-vision/bin/strata-vision missing"; MISSING_BINS="$MISSING_BINS build-vision"; }
 
 if [ -n "$MISSING_BINS" ]; then
@@ -234,18 +316,20 @@ if [ -z "$ROOT_HINT" ] && [ -f "$HOME/.notensor/models-dir" ]; then
   ROOT_HINT=$(cat "$HOME/.notensor/models-dir")
 fi
 if [ -n "$ROOT_HINT" ] && [ -d "$ROOT_HINT" ]; then
-  SETUP_ARGS="--models $ROOT_HINT"
   if [ "$YES" = "1" ]; then
-    "$NOTSTRATA" setup --models "$ROOT_HINT" --yes || true
+    # shellcheck disable=SC2086
+    "$NOTSTRATA" setup --models "$ROOT_HINT" --yes $SETUP_ARGS || true
   else
-    "$NOTSTRATA" setup --models "$ROOT_HINT" || true
+    # shellcheck disable=SC2086
+    "$NOTSTRATA" setup --models "$ROOT_HINT" $SETUP_ARGS || true
   fi
   "$NOTSTRATA" doctor || true
 else
-  echo "  Models directory is not configured yet."
-  echo "  Next:"
-  echo "    ./terminal/bin/notstrata select /path/to/models"
-  echo "    ./setup.sh            # configures Qwen4 defaults + verifies doctor"
-  echo "    ./terminal/bin/notstrata q40   # serve Qwen4-35B-A3B"
-  echo "    ./terminal/bin/notstrata q38   # serve Qwen3.8-Flash-Next"
+  # no configured folder: hand the question to the setup itself - the interactive wizard opens the folder
+  # dialog (folder_dialog.py), a plain run falls back to its defaults.  The old advice block told the person
+  # to run two more commands; the scan-first setup asks by itself (the owner, 10.12.).
+  echo "  Models directory is not configured yet - the setup will ask (a folder with shards is adopted from)."
+  # shellcheck disable=SC2086
+  "$NOTSTRATA" setup $SETUP_ARGS || true
+  "$NOTSTRATA" doctor || true
 fi

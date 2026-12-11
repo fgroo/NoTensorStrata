@@ -61,14 +61,23 @@ class ToolImage(unittest.TestCase):
         svc.prepare(tool_turn(), None, {})
         self.assertEqual(vision.starts, 1)
 
-    def test_encode_without_a_running_reader_is_a_clear_value_error(self):
+    def test_encode_without_a_running_reader_starts_one_or_raises_clearly(self):
+        """encode() no longer refuses when the elastic reader is not running (the 10.12. 400 wound): it
+        starts one itself (the real instance), and a start failure surfaces as the start's own clear
+        error - never the bare "not running" sentence."""
+        # start failure path: a stub whose restart says the reader could not start
         v = Vision.__new__(Vision)
         v.dir, v.cache, v.proc = Path(tempfile.mkdtemp()), {}, None
         import threading
         v.lock = threading.Lock()
-        with mock.patch.object(Vision, "normalize", return_value=b"png"), self.assertRaises(ValueError) as cm:
+        v.stopped = False
+        mock.restart = mock.Mock(side_effect=RuntimeError("the image encoder failed to start: hipError"))
+        with mock.patch.object(Vision, "normalize", return_value=b"png"), \
+                mock.patch.object(Vision, "restart", mock.restart), \
+                self.assertRaises(RuntimeError) as cm:
             v.encode(b"bytes")
-        self.assertIn("picture reader is not running", str(cm.exception))
+        self.assertIn("failed to start", str(cm.exception))
+        mock.restart.assert_called()
 
 
 if __name__ == "__main__":

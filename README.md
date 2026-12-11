@@ -42,10 +42,13 @@ New in this fork:
 
 ## Set up
 
-`notstrata setup` is the CLI setup: `notstrata setup q40 -i` asks — online/offline, the quant
-picker with a how-optimised column (the kernel-coverage labels of docs/OPTIMIZED-QUANTS.md), the drafter,
-vision, the context — then downloads from pinned Hugging Face commits (SHA-256 verified), builds and
-writes the config. Leave `-i` off and the same command runs zero-question on the manifest defaults.
+`notstrata setup` is the CLI setup: `notstrata setup q40 -i` asks — where the model files live (a folder
+dialog on a desktop, a typed path on a TTY), online/offline, the quant picker in plain words (what each quant
+costs on disk, how much of it lives in VRAM on your card, its state here), the drafter, the vision, and ONE
+confirmation of this machine's recommended memory settings — then downloads from pinned Hugging Face commits
+(SHA-256 verified; a file already on disk is taken on its CONTENT when it is this model's, whatever upload it
+is), builds and writes the config. The n-gram table is answered silently (the model's own). Leave `-i` off and
+the same command runs zero-question on the manifest defaults.
 `notstrata setup q38` / `notstrata setup ink` write those models' setup state (zero questions either
 way); `notstrata doctor q38` reports exactly what is on disk and what is missing.
 
@@ -53,7 +56,7 @@ way); `notstrata doctor q38` reports exactly what is on disk and what is missing
 ./setup.sh --check        # ROCm/HIP packages - names what is missing, with install hints
 notstrata setup q40 -i    # the interactive setup: ask, download, build, write the config
 notstrata q40             # serve on http://127.0.0.1:23420/v1 (OpenAI-compatible) - video and images on
-notstrata doctor          # any time, per model: notstrata doctor q40
+notstrata doctor          # any time: the all-model summary; per model: notstrata doctor q40
 ```
 
 Each model's page has the full instructions:

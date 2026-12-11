@@ -1,0 +1,2 @@
+release: release-20261210
++13.7% decode on the IQ4_XS pack, the conversation cache sized for many sessions and surviving restarts, the pinned shared prefix for subagents, the Engram gather rides the page cache (--ple-io mmap), the scan-first setup with --pull and the config screen, per-start serve overrides, gsq3xxs' own BF16 table, the self-starting picture reader, and a heal that leaves foreign port holders alone.

@@ -2,7 +2,7 @@
 """tools/convert/inkling2_pack_to_oldlayout_gguf.py - write the OLD-layout GGUF (arch `inkling2`) back out of a
 raw-layout pack, for readers that predate the `inkling2_loop` re-upload (the PolyStrata fork's engine).
 
-    python3 tools/convert/inkling2_pack_to_oldlayout_gguf.py --pack ./models/inkling2-packs/UD-IQ3_XXS-raw \\
+    python3 tools/convert/inkling2_pack_to_oldlayout_gguf.py --pack models/inkling2-packs/UD-IQ3_XXS-raw \\
         --types-from <the re-uploaded inkling2_loop GGUF> --out /path/Inkling-2-Mini-UD-IQ3_XXS-oldlayout.gguf
 
 The pack keeps every tensor's bytes (dense.bin passthrough, experts.bin blobs in the GGUF byte order with the

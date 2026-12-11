@@ -1121,8 +1121,15 @@ template<> struct Split<12> {   // Q4_K
         const uint8_t* m = sc + 2;
         return vec_dot_q4_K_q8_1_impl_vmmq(r.v, u, sc, m, r.dm, d8);
     }
+    // The staged form of apply (the expdec down16 kernel, type 12): the call's four q8 blocks are the entry's
+    // staged blocks kbx*8 + bq8_offset + i, each contributing words (iqs/2)%4 and +4 (uu[i][0] / uu[i][1]) with
+    // its fp16 scale d8[i].  The arithmetic is apply's verbatim, reading the same W the load produced.
+    __device__ static float apply_u(const W& r, const int (&uu)[QR4_K][2], const float (&d8)[QR4_K]) {
+        const uint8_t* sc = (const uint8_t*) r.aux;
+        const uint8_t* m = sc + 2;
+        return vec_dot_q4_K_q8_1_impl_vmmq(r.v, (const int*) uu, sc, m, r.dm, d8);
+    }
 };
-
 template<> inline constexpr bool kSplit<13> = true;
 template<> struct Split<13> {   // Q5_K (output.weight head: 437 MB)
     struct W { int vl[2]; int vh[2]; uint16_t aux[2]; half2 dm; };
@@ -2497,6 +2504,9 @@ template<> struct EdGrid<21> { static constexpr int words = 1024;
     } };
 template<> struct EdGrid<23> { static constexpr int words = 1;
     __device__ static void copy(uint32_t*, int) {} };
+// Q4_K (12): no codebook LUT either (the nibbles are the weights); the scales/mins ride in W.aux from k_scale_min
+template<> struct EdGrid<12> { static constexpr int words = 1;
+    __device__ static void copy(uint32_t*, int) {} };
 
 // One entry's q8_1 row (XB blocks of 36 bytes, 4-byte aligned) into shared memory as entry c: the 8 words of block k
 // in planes (HALVES: s_u[(2 c + h) XB + k] = words 4h..4h+3, two 16-byte loads per call, conflict-free over 16
@@ -2834,21 +2844,64 @@ __device__ __forceinline__ void ed_down16_rows(const uint8_t* const* wr, const i
                                                int t, float (&s)[R][NC]) {
     using F = Fmt<TD>;
     using S = Split<TD>;
-    const int kbx = t / F::ipb, iqs = F::step * (t % F::ipb);
-    typename S::W w[R];
-#pragma unroll
-    for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
-#pragma unroll
-    for (int c = 0; c < NC; ++c) {
-        int u[8];
-        ed_load_u<16>(s_u, c, t, u);
-        const uint16_t d8 = s_ds[c * 16 + t];
+    if constexpr (TD == 12) {
+        // Q4_K: row_dot<12> at n_ff 512 takes nb * ipb = 2 * 16 = 32 calls, one per 32-lane lane — the
+        // 16-lane sub-warp takes TWO calls per lane, k = t and k = t + 16 (super-block 0, then 1): exactly
+        // the native's xor-16 butterfly step, kept as the __fadd_rn of the two call sums; tplain<8> finishes
+        // the tree (pairs (i, i+8) first, as the native does after its zero-lane xor-16).
+        // One call spans QR4_K = 2 staged q8 blocks — bq8_offset + i (bq8_offset = 2 * (sub / 4)) — read at
+        // words (iqs/2)%4 and +4 each, with the block scales d8[i] from s_ds, the scales/mins already in
+        // W.aux (k_scale_min at the load) and the super-block dm in W.dm.
+        const int sub = t % 16;
+        const int bq8_offset = 2 * (sub / 4), wi = sub % 4;
+        typename S::W w[R][2];
 #pragma unroll
         for (int r = 0; r < R; ++r) {
-            float sum = 0.0f;
-            sum += S::apply_u(w[r], u, d8);
-            sum = __fadd_rn(sum, 0.0f);
-            s[r][c] = s26ts::tplain<8>(sum);
+            w[r][0] = S::template load<true>(wr[r], 0, 2 * sub, s_grid);
+            w[r][1] = S::template load<true>(wr[r], 1, 2 * sub, s_grid);
+        }
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            int uu[QR4_K][2];
+            float d8[QR4_K];
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float s0 = 0.0f, s1 = 0.0f;
+#pragma unroll
+                for (int hb = 0; hb < 2; ++hb) {
+#pragma unroll
+                    for (int i = 0; i < QR4_K; ++i) {
+                        const int b = hb * 8 + bq8_offset + i;
+                        int u[8];
+                        ed_load_u<16>(s_u, c, b, u);
+                        uu[i][0] = u[wi];
+                        uu[i][1] = u[wi + 4];
+                        d8[i] = __half2float(__ushort_as_half(s_ds[c * 16 + b]));
+                    }
+                    const float call = S::apply_u(w[r][hb], uu, d8);
+                    if (hb == 0) s0 = __fadd_rn(call, 0.0f);
+                    else s1 = call;
+                }
+                s[r][c] = s26ts::tplain<8>(__fadd_rn(s0, s1));
+            }
+        }
+    } else {
+        const int kbx = t / F::ipb, iqs = F::step * (t % F::ipb);
+        typename S::W w[R];
+#pragma unroll
+        for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            int u[8];
+            ed_load_u<16>(s_u, c, t, u);
+            const uint16_t d8 = s_ds[c * 16 + t];
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float sum = 0.0f;
+                sum += S::apply_u(w[r], u, d8);
+                sum = __fadd_rn(sum, 0.0f);
+                s[r][c] = s26ts::tplain<8>(sum);
+            }
         }
     }
 }
@@ -4318,8 +4371,8 @@ bool expdec_down_ok(const NativeExpertLayout& L) {
     if (!expdec_down_on() || L.had_block != 0 || L.tail_off != 0 || L.n_embd % 128 != 0 || L.n_embd <= 0) return false;
     if (L.n_ff == 32 * ED_HB) return (L.d_type == 20 && g_expdec_d20) || L.d_type == 42;
     if (L.n_ff == 32 * 16)
-        return L.d_type == 16 || L.d_type == 17 || L.d_type == 18 || L.d_type == 21 || L.d_type == 22 ||
-               L.d_type == 23;
+        return L.d_type == 12 || L.d_type == 16 || L.d_type == 17 || L.d_type == 18 || L.d_type == 21 ||
+               L.d_type == 22 || L.d_type == 23;
     return false;
 }
 // rows per block: `knob` rounded up to the rows per pass, or (0) doubled from one pass while ceil(nrow / rb) x
@@ -4453,6 +4506,7 @@ bool expdec_down(const NativeExpertLayout& L, int64_t gy, int64_t cap_groups, cu
     expdec_note(L, false, true, s, gy, cap_groups);
     if (L.n_ff == 32 * 16) {
         switch (L.d_type) {
+            case 12: expdec_down16_t<12>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
             case 16: expdec_down16_t<16>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
             case 17: expdec_down16_t<17>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
             case 18: expdec_down16_t<18>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;

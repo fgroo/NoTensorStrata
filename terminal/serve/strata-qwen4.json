@@ -1,5 +1,5 @@
 {
-  "exe": "build-x3d-q4/strata",
+  "exe": "qwen4_lite/strata",
   "args": [
     "--pack",
     "__Q4PACK__",
@@ -10,7 +10,7 @@
     "--ple-gguf",
     "__Q4PLE__",
     "--ple-io",
-    "direct",
+    "mmap",
     "--spec",
     "6",
     "--spec-min-p",
@@ -30,8 +30,6 @@
     "--prompt-cache-every",
     "1024",
     "--prompt-cache-tail",
-    "--conversation-cache-mib",
-    "6144",
     "--conversation-cache-min-tokens",
     "1024",
     "--max-context",
@@ -50,7 +48,10 @@
     "--draft-conf",
     "0.35",
     "--kv-resident",
-    "32768"
+    "32768",
+    "--conversation-cache-slots",
+    "16",
+    "--conversation-spill-persist"
   ],
   "cwd": ".",
   "tokenizer": "tokenizer",

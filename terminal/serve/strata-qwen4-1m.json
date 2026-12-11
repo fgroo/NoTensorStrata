@@ -1,5 +1,5 @@
 {
-  "exe": "build-x3d-q4/strata",
+  "exe": "qwen4_lite/strata",
   "args": [
     "--pack",
     "__Q4PACK__",
@@ -10,7 +10,7 @@
     "--ple-gguf",
     "__Q4PLE__",
     "--ple-io",
-    "direct",
+    "mmap",
     "--spec",
     "6",
     "--spec-min-p",
@@ -30,8 +30,6 @@
     "--prompt-cache-every",
     "1024",
     "--prompt-cache-tail",
-    "--conversation-cache-mib",
-    "2048",
     "--conversation-cache-min-tokens",
     "1024",
     "--max-context",
@@ -50,7 +48,10 @@
     "--draft-conf",
     "0.35",
     "--kv-resident",
-    "32768"
+    "32768",
+    "--conversation-cache-slots",
+    "16",
+    "--conversation-spill-persist"
   ],
   "cwd": ".",
   "tokenizer": "tokenizer",
@@ -118,6 +119,6 @@
   "fit_max_tokens": true,
   "content_loop_recovery": "stop",
   "answer_room": true,
-  "_comment_max_context": "1048576 (1M) preset: native RoPE (no YaRN) + --kv nvfp4 + --kv-resident 32768 (~5.62 GiB host K/V at the full window instead of 20.00 GiB fp16: 5,760 B a token), conversation-cache-mib 2048 for 64 GiB RAM margin.",
+  "_comment_max_context": "1048576 (1M) preset: native RoPE (no YaRN) + --kv nvfp4 + --kv-resident 32768 (~5.62 GiB host K/V at the full window instead of 20.00 GiB fp16: 5,760 B a token), conversation cache auto-sized from RAM (#7044)",
   "effort_position": "end"
 }

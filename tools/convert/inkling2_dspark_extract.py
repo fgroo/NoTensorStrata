@@ -2,8 +2,8 @@
 """inkling2_dspark_extract.py - Strata M3a: the DSpark drafter's GGUF into a mini-pack.
 
     python3 tools/convert/inkling2_dspark_extract.py --gguf dspark-Inkling-2-Mini-Q8_0.gguf \
-        --out ./models/inkling2-packs/dspark \
-        [--verify-census docs/qwen38-rdna2/tensor-census-dspark.txt]
+        --out models/inkling2-packs/dspark \
+        [--verify-census docs/dev-log/tensor-census-dspark.txt]
 
 The drafter checkpoint (arch ``dflash``, 318M) holds 54 tensors: 9 globals and 3 dense
 Q8_0 layers (15 tensors each). The target's own head and embedding are NOT in this file -

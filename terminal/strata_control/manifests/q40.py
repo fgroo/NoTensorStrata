@@ -248,7 +248,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         vendor="ista-daslab",
         file_ids=("gsq_iq3_xxs_s1",),
         bundled_ple_id=None,
-        default_ple_id="gsq_ngram_q8",
+        default_ple_id="gsq_ngram_bf16",
         pack_subdir="strata/pack-gsq3xxs",
         trunk_rel="strata/trunk40-gsq3xxs.gguf",
         pack_args=("--compat-bf16",),
@@ -331,7 +331,7 @@ QWEN4_MANIFEST = ModelManifest(
     family_dir_name="qwen4-35b-a3b",
     mode_names=("q40", "q40-512k", "q40-1m", "q40mid"),
     state_file="~/.notensor/q4-setup.json",
-    engine_bin="terminal/build-x3d-q4/strata",
+    engine_bin="terminal/qwen4_lite/strata",
     vision_bin="terminal/build-vision/bin/strata-vision",
     config_template="terminal/serve/strata-qwen4.json",
     default_quant="iq3_xxs",
@@ -562,8 +562,11 @@ def resolve_q40_selection(
         file_ids.append(ple_id)
 
     drafter_norm = drafter.lower().strip()
+    # "none" is the wizard's word (setup_cli's menu); "off" is the manifest's - the same: no drafter files, no drafter steps
+    if drafter_norm == "none":
+        drafter_norm = "off"
     if drafter_norm not in ("dflash2", "dflash2-q8", "mtp", "both", "off"):
-        raise ValueError(f"drafter must be one of dflash2, dflash2-q8, mtp, both, off; got {drafter!r}")
+        raise ValueError(f"drafter must be one of dflash2, dflash2-q8, mtp, both, none; got {drafter!r}")
     if drafter_norm in ("dflash2", "dflash2-q8", "both"):
         file_ids.extend(["dflash2_cfg", "dflash2_weights"])
     if drafter_norm in ("mtp", "both") and not mtp_from_shard:
@@ -724,6 +727,13 @@ def prepare_q40(
             # hashed once - said to be the pinned file, or taken on its header alone - and linked where it is
             found = find_table(models_root, family_dir, spec, log=log)
             if found is not None and found.resolve() != (family_dir / spec.local_rel).resolve():
+                try:
+                    gb = found.stat().st_size / 1e9
+                except OSError:
+                    gb = 0.0
+                # a found-elsewhere table is hashed once: 20-41 GiB takes a minute or two on NVMe - said,
+                # or the wizard looks dead (the 10.12. review: a silent 2-minute D-state read)
+                log(f"  [check] hashing {found.name} ({gb:.1f} GB, once) ...")
                 got = hf_fetch.sha256_file(found)
                 if got == spec.sha256:
                     log(f"  [ok] {found}: it is the pinned file, linked where it is")
@@ -750,27 +760,20 @@ def prepare_q40(
         )
 
     steps = list(plan.artifact_steps)
-    # the shard first: the MTP decision reads its header.  The published Q8_0 sidecar is the first choice (the more precise
-    # drafter); when it cannot be had - offline and not on disk, nowhere to adopt it from, or a download that failed - the
-    # block inside the model's own shard is the drafter (every Qwen4 quant here carries one)
-    shard_spec = next(s for s in plan.file_specs if s.role == "shard1")
-    resolved[shard_spec.id] = resolve(shard_spec)
-    if plan.drafter in ("mtp", "both"):
-        try:
-            resolve(QWEN4_FILES["mtp_q8"])
-        except hf_fetch.FetchError as e:
-            shard, _why = _pieces_of(resolved[shard_spec.id])
-            if shard is None or not (shard.has_infile_mtp and shard.mtp_nextn_tensors >= 1):
-                raise                              # an upload without the block: the sidecar is what is needed, said by the error
-            mtp_from_shard = True
-            plan = resolve_q40_selection(quant_tag, ple=ple, drafter=drafter, vision=vision, download_mode=download_mode,
-                                         mtp_from_shard=True)
-            steps = list(plan.artifact_steps)
-            log("  [mtp] the MTP drafter is built from the block inside the model's own shard: the Q8_0 sidecar cannot be had"
-                f" ({e}); an online setup takes the sidecar, the more precise drafter")
-    for spec in plan.file_specs:
-        if spec.id not in resolved:
-            resolved[spec.id] = resolve(spec)
+
+    # 11.12. outputs-first (the owner's order-flip: the disk is asked before anything is demanded).  A pinned
+    # input is only fetched when a step that consumes it still has work to do: the pack, the trunk and the
+    # drafters already on disk are the proof the work happened - the setup verifies the files the launch reads
+    # (the n-gram table, the vision reader) and never asks for the shard the pack came from (the 10.12. wound:
+    # an offline verify on a finished install died on a consumed input).
+    def outputs_present(step: ArtifactStep) -> bool:
+        outs = [family_dir / p for p in (*step.outputs, *step.check_paths)]
+        return bool(outs) and all(p.exists() and (p.is_dir() or p.stat().st_size > 0) for p in outs)
+
+    needed: set[str] = set()
+    for step in steps:
+        if force_artifacts or not outputs_present(step):
+            needed.update(step.inputs)
 
     # the MTP runtime names the file it was built from (source.txt): a plan that builds from another file rebuilds it - the
     # one step forced, so the builder's staging keeps the old runtime until the new one is whole (the vocabulary stays)
@@ -788,6 +791,47 @@ def prepare_q40(
             # file instead of silently keeping it (08.12.: the outdated unsloth MTP passed the geometry check silently)
             log(f"  [mtp] the drafter runtime has no source.txt: its source is unknown - rebuilding it from {want}")
             force_rt = True
+    if force_rt:
+        # the rebuild really runs: its source file is an input the disk must provide
+        rt_step = next((s for s in steps if s.id == "mtp_rt"), None)
+        if rt_step is not None:
+            needed.update(rt_step.inputs)
+
+    # the shard first: when a step still eats it, it is fetched/verified; the MTP decision reads its header.
+    shard_spec = next(s for s in plan.file_specs if s.role == "shard1")
+    if shard_spec.id in needed:
+        resolved[shard_spec.id] = resolve(shard_spec)
+
+    if plan.drafter in ("mtp", "both") and needed & {"mtp_q8"}:
+        # The published Q8_0 sidecar is the first choice (the more precise drafter); when it cannot be had -
+        # offline and not on disk, nowhere to adopt it from, or a download that failed - the block inside the
+        # model's own shard is the drafter (every Qwen4 quant here carries one).  The shard is resolved on
+        # demand here even when no step eats it: its header decides the fallback.
+        try:
+            resolved["mtp_q8"] = resolve(QWEN4_FILES["mtp_q8"])
+        except hf_fetch.FetchError as e:
+            if shard_spec.id not in resolved:
+                resolved[shard_spec.id] = resolve(shard_spec)
+            shard, _why = _pieces_of(resolved[shard_spec.id])
+            if shard is None or not (shard.has_infile_mtp and shard.mtp_nextn_tensors >= 1):
+                raise                              # an upload without the block: the sidecar is what is needed, said by the error
+            mtp_from_shard = True
+            plan = resolve_q40_selection(quant_tag, ple=ple, drafter=drafter, vision=vision, download_mode=download_mode,
+                                         mtp_from_shard=True)
+            steps = list(plan.artifact_steps)
+            needed.update(i for s in steps for i in s.inputs)
+            log("  [mtp] the MTP drafter is built from the block inside the model's own shard: the Q8_0 sidecar cannot be had"
+                f" ({e}); an online setup takes the sidecar, the more precise drafter")
+    for spec in plan.file_specs:
+        if spec.id in resolved:
+            continue
+        if spec.role in TABLE_ROLES or spec.role == "vision" or spec.id in needed:
+            # runtime files the launch reads itself, and inputs a pending step still eats
+            resolved[spec.id] = resolve(spec)
+        elif spec.id == shard_spec.id:
+            log("  [ok] the model shard: not fetched - the pack and the trunk on disk already carry the work")
+        else:
+            log(f"  [ok] {Path(spec.local_rel).name}: not fetched - everything built from it is already on disk")
 
     executed: list[str] = []
     if steps:

@@ -1,11 +1,11 @@
 // src/kernels/iq3xxs_endfactor_test.cpp - M2a: pin the IQ3_XXS dot-path end factor.
 //
-// The kernel-spec (docs/qwen38-rdna2/kernel-spec-iq3xxs-rdna2.md) flags a contradiction:
+// The kernel-spec (docs/dev-log/kernel-spec-iq3xxs-rdna2.md) flags a contradiction:
 //   - dequant (CPU quants.c + CUDA dequantize.cuh): w = d * (0.5 + (aux>>28)) * 0.5 * grid * sign
 //   - dot path (ggml_vec_dot_iq3_xxs_q8_K):           ls = 2*(aux>>28) + 1, sumf += d*y.d*sum(ls*grid*sign*q8)
 // This test measures the ratio  ggml_vec_dot / sum(dequant(w) * x)  on real quantized data and
 // prints the pinned ENDFAKTOR formula for the RDNA2 kernel epilog. Out-of-tree build against the
-// ggml CPU libs from the llama.cpp-upstream clone (see docs/qwen38-rdna2/m2a-verify.md).
+// ggml CPU libs from the llama.cpp-upstream clone (see docs/dev-log/m2a-verify.md).
 #include "ggml.h"
 #include "ggml-cpu/quants.h"
 #include "ggml-quants.h"

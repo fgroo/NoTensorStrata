@@ -34,8 +34,9 @@ from collections import defaultdict
 
 # GGUF metadata value types (GGUF v2/v3 spec)
 _SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
-# partial GGML quant-type map, for the engram flavor note only
-_QTYPE = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 20: "IQ4_NL", 24: "IQ1_S"}
+# partial GGML quant-type map, for the engram flavor note only (30 = BF16: the table the folder holds
+# when the pin says Q8_0 - the 10.12. wound; it must be named, not "type30")
+_QTYPE = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 20: "IQ4_NL", 24: "IQ1_S", 30: "BF16"}
 
 _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 

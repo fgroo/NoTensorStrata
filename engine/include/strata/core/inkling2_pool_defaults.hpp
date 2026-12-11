@@ -1,7 +1,7 @@
 // inkling2_pool_defaults.hpp — M4b: rule-0-compliant ElasticVramPool defaults for
 // Inkling-2-Mini on the 16 GiB RX 6800 under the project's 13 GiB ceiling.
 //
-// Derived from the verified measurements of 2026-11-21/22 (docs/qwen38-rdna2/):
+// Derived from the verified measurements of 2026-11-21/22 (docs/dev-log/):
 //   - Per-layer expert bank sizes from the UD-IQ3_XXS census (gate_up + down over 128
 //     experts): 2.73 MiB (layer 0), 2.89 (layer 4), 3.05 (layers 1-3, 5-8, 12, 18) and
 //     3.36 MiB per expert (layers 9-11, 13-17, 19-23). Rounded to census MiB; the pack

@@ -1,11 +1,11 @@
 {
- "exe": "./build-x3d/src/inkling2/strata-inkling",
+ "exe": "./qwen38-flash-next/src/inkling2/strata-inkling",
  "arch": "inkling2_loop",
  "cwd": ".",
  "backend": "hip",
  "args": [
   "--native",
-  "./models/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
+  "__MODELS_ROOT__/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
   "--max-context",
   "65536",
   "--vram-reserve-mib",

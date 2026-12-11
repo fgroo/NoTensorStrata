@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -40,6 +41,23 @@ def _read_nr_hugepages() -> int:
         return int(Path("/proc/sys/vm/nr_hugepages").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return 0
+
+
+def _binary_has(path: Path, needle: bytes, chunk: int = 1 << 20) -> bool:
+    """Whether a built binary carries a marker string (VIDEO_PAIR1, native_video) - the doctor's grep -aq in
+    Python.  The tail keeps a needle straddling the chunk boundary from being missed."""
+    tail = b""
+    try:
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(chunk)
+                if not b:
+                    return False
+                if needle in tail + b:
+                    return True
+                tail = b[-(len(needle) - 1):] if len(needle) > 1 else b""
+    except OSError:
+        return False
 
 
 def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str], list[str], int]:
@@ -77,12 +95,63 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
         lines.append(f"  [warn] vm.nr_hugepages={hp} (covers Qwen4 13.2 GiB arena; Flash-Next needs 15951)")
     else:
         lines.append(f"  [warn] vm.nr_hugepages={hp} (no hugepage pool — run: notstrata ram reserve)")
+    try:
+        sw = int(Path("/proc/sys/vm/swappiness").read_text(encoding="utf-8").strip())
+        if sw <= 60:
+            lines.append(f"  [ok] vm.swappiness={sw}")
+        else:
+            lines.append(f"  [warn] vm.swappiness={sw} - with zram it churns the engine's pageable memory "
+                         f"(60 measured better on this box)")
+    except (OSError, ValueError):
+        pass
+
+    # the rocBLAS table the launch reads when it is there (a gfx1030 file; absent elsewhere, said nothing - as before)
+    for t in (terminal_dir / "tools" / "hip" / n for n in (
+            "gfx1030-rocblas-7.2.4.txt", "gfx1030-rocblas-5.6.0.8d1ae90e.txt", "gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt")):
+        if t.is_file():
+            lines.append(f"  [ok] rocBLAS table {t}")
+            break
 
     vis = terminal_dir / "build-vision" / "bin" / "strata-vision"
     if vis.is_file() and os.access(vis, os.X_OK):
         lines.append(f"  [ok] vision helper: {vis}")
     else:
         lines.append(f"  [warn] vision helper not built ({vis}) — run: notstrata build-vision")
+
+    # video (the retired doctor's section, ported with it): the decode tools, the reader's temporal-pair mark and
+    # the engine's native_video marker.  A binary that is not built is "unknown", never a failure of the doctor's
+    # own: frames (v1) run without any of the three.
+    lines.append("video:")
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        lines.append("  [ok] ffmpeg + ffprobe present")
+    else:
+        lines.append("  [MISS] ffmpeg/ffprobe missing - video input needs them (Arch: pacman -S ffmpeg)")
+        failures += 1
+    if vis.is_file() and os.access(vis, os.X_OK):
+        if _binary_has(vis, b"VIDEO_PAIR1"):
+            lines.append(f"  [ok] native video reader: VIDEO_PAIR1 ({vis})")
+        else:
+            lines.append(f"  [warn] native video reader: not in this build ({vis})")
+    else:
+        lines.append(f"  [warn] native video reader: unknown ({vis} not built - run: notstrata build-vision)")
+    for eng in (terminal_dir / "qwen38-flash-next" / "strata", terminal_dir / "qwen4_lite" / "strata"):
+        if eng.is_file() and os.access(eng, os.X_OK):
+            if _binary_has(eng, b"native_video"):
+                lines.append(f"  [ok] native video engine: INFO native_video ({eng})")
+            else:
+                lines.append(f"  [warn] native video engine: not in this build ({eng})")
+        else:
+            lines.append(f"  [warn] native video engine: unknown ({eng} missing)")
+
+    lines.append("ledger:")
+    hw = repo_root / "hardware"
+    if not hw.is_dir():
+        lines.append("  [ok] no hardware ledger in this tree (release-authored; nothing to check)")
+    elif (hw / "wordlist.txt").is_file():
+        lines.append("  [ok] hardware/wordlist.txt")
+    else:
+        lines.append("  [MISS] hardware/wordlist.txt missing")
+        failures += 1
     return lines, next_cmds, failures
 
 
@@ -204,7 +273,7 @@ def inspect_model(
         scan_data = _scan_models_json(terminal_dir, models_root)
 
     if norm == "q40":
-        eng = terminal_dir / "build-x3d-q4" / "strata"
+        eng = terminal_dir / "qwen4_lite" / "strata"
         if eng.is_file() and os.access(eng, os.X_OK):
             lines.append(f"  [ok] engine: {eng}")
         else:
@@ -243,12 +312,18 @@ def inspect_model(
             next_cmds.append("notstrata setup q40")
             failures += 1
 
+        conn = ((scan_data or {}).get("connectors") or [{}])[0].get("path")
+        if conn:
+            lines.append(f"  [ok] connector: {conn}")
+        else:
+            lines.append("  [warn] no connector (vision disabled)")
+
         piece_lines, piece_failures = _q40_pieces(fam, prefs)
         lines.extend(piece_lines)
         failures += piece_failures
 
     elif norm == "q38":
-        eng = terminal_dir / "build-x3d" / "strata"
+        eng = terminal_dir / "qwen38-flash-next" / "strata"
         if eng.is_file() and os.access(eng, os.X_OK):
             lines.append(f"  [ok] engine: {eng}")
         else:
@@ -294,8 +369,8 @@ def inspect_model(
             failures += 1
 
     elif norm == "ink":
-        ink_up = terminal_dir / "build-x3d" / "src" / "inkling2" / "strata-inkling"
-        eng = terminal_dir / "build-x3d" / "strata"
+        ink_up = terminal_dir / "qwen38-flash-next" / "src" / "inkling2" / "strata-inkling"
+        eng = terminal_dir / "qwen38-flash-next" / "strata"
         if (ink_up.is_file() and os.access(ink_up, os.X_OK)) or (eng.is_file() and os.access(eng, os.X_OK)):
             lines.append(f"  [ok] ink engine: {ink_up if ink_up.is_file() else eng}")
         else:

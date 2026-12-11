@@ -1,10 +1,10 @@
 {
-  "exe": "./build-x3d/strata",
+  "exe": "./qwen38-flash-next/strata",
   "args": [
     "--pack",
     "./pack/qwen38fn-ud31",
     "--native",
-    "./models/unsloth-ud31/UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
+    "__MODELS_ROOT__/unsloth-ud31/UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
     "--prefill",
     "auto",
     "--mtp",

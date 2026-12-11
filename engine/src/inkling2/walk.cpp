@@ -2252,7 +2252,7 @@ int decode_bench(const strata::inkling2::Pack& pack, const char* ref_path, int c
 
 int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "--ref-info"))
-        return ref_info(argc > 2 ? argv[2] : "docs/qwen38-rdna2/reference-q2kxl-singlestep.json");
+        return ref_info(argc > 2 ? argv[2] : "docs/dev-log/reference-q2kxl-singlestep.json");
     if (argc < 2 || (argc == 2 && !strcmp(argv[1], "--help"))) {
         std::fprintf(stderr, "usage: %s <pack-dir> [--inventory-only|--dense-test|--attn-test|--visit-test|--ctrl-test|--router-test] | --ref-info <json>\n", argv[0]);
         return argc < 2 ? 2 : 0;
@@ -2271,7 +2271,7 @@ int main(int argc, char** argv) {
     if (argc > 2 && !strcmp(argv[2], "--embd-test")) { const int d = embd_test(pack, argc > 3 ? argv[3] : nullptr); std::printf("RESULT: embd %s\n", d ? "FAIL" : "OK"); return d; }
     if (argc > 2 && !strcmp(argv[2], "--chain-gold-prompt")) {
         // the float64 gold chain over the reference's prompt: --chain-gold-prompt <ref.json> [positions]
-        return strata::inkling2::chain_gold_prompt_test(pack, argc > 3 ? argv[3] : "docs/qwen38-rdna2/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 3);
+        return strata::inkling2::chain_gold_prompt_test(pack, argc > 3 ? argv[3] : "docs/dev-log/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 3);
     }
     if (argc > 2 && !strcmp(argv[2], "--chain-gold-test")) {
         // the host double gold chain against the GPU rows of STRATA_INKLING_DUMP (first token): --chain-gold-test <dump> <token>
@@ -2293,12 +2293,12 @@ int main(int argc, char** argv) {
         std::printf("RESULT: moe2 %s\n", d ? "FAIL" : "OK"); return d;
     }
     if (argc > 2 && !strcmp(argv[2], "--decode-bench")) {
-        return decode_bench(pack, argc > 3 ? argv[3] : "docs/qwen38-rdna2/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 16384, argc > 5 ? atoi(argv[5]) : 128);
+        return decode_bench(pack, argc > 3 ? argv[3] : "docs/dev-log/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 16384, argc > 5 ? atoi(argv[5]) : 128);
     }
     if (argc > 2 && !strcmp(argv[2], "--verify-small-test")) {
-        return verify_small_test(pack, argc > 3 ? argv[3] : "docs/qwen38-rdna2/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 0);
+        return verify_small_test(pack, argc > 3 ? argv[3] : "docs/dev-log/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 0);
     }
-    if (argc > 2 && !strcmp(argv[2], "--chain-test")) { const int d = chain_test(pack, argc > 3 ? argv[3] : "docs/qwen38-rdna2/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 0); return d; }
+    if (argc > 2 && !strcmp(argv[2], "--chain-test")) { const int d = chain_test(pack, argc > 3 ? argv[3] : "docs/dev-log/reference-q2kxl-singlestep.json", argc > 4 ? atoi(argv[4]) : 0); return d; }
     if (argc > 2 && !strcmp(argv[2], "--prefill-bench")) {
         // <pack> --prefill-bench <T>: T synthetic ids through the prompt path (the chunked path
         // under STRATA_INKLING_PREFILL + STRATA_INKLING_CHUNK_SIZE, the per-token path otherwise);

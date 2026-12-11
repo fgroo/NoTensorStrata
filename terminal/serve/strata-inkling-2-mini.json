@@ -1,10 +1,10 @@
 {
-  "exe": "./build-x3d/strata",
+  "exe": "./qwen38-flash-next/strata",
   "args": [
     "--pack",
-    "./models/inkling2-packs/UD-Q2_K_XL-raw",
+    "__INK_PACKS__/UD-Q2_K_XL-raw",
     "--native",
-    "./models/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
+    "__MODELS_ROOT__/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
     "--max-context",
     "65536"
   ],
@@ -27,7 +27,7 @@
   "vram_elastic": true,
   "dflash2": {
     "enable": false,
-    "dir": "./models/inkling2-packs/dflash2-q4",
+    "dir": "__INK_PACKS__/dflash2-q4",
     "temp": 1.0,
     "survival_thresh": 0.15,
     "auto_solo": true

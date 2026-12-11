@@ -54,6 +54,18 @@ def _part_path(dst: Path) -> Path:
     return dst.with_name(dst.name + ".part")
 
 
+def _kept_path(dst: Path) -> Path:
+    """The next free preserve-aside name: m.gguf.kept, then m.gguf.kept-2, ...  The 10.12. wound's rule:
+    a download may take the layout's place, but whatever sits there is preserved aside first - never deleted,
+    never overwritten."""
+    kept = dst.with_name(dst.name + ".kept")
+    n = 1
+    while kept.exists():
+        n += 1
+        kept = dst.with_name(f"{dst.name}.kept-{n}")
+    return kept
+
+
 def is_verified(dst: Path, spec: RemoteFileSpec) -> bool:
     """True when `dst` exists with exact pinned size and a `.done` stamp: the pinned one (its SHA-256 was matched once), or
     the one that recorded an accepted upload of another revision - which is trusted only while the file's fingerprint
@@ -114,29 +126,39 @@ def verify_file(dst: Path, spec: RemoteFileSpec) -> bool:
     return True
 
 
-def _find_local_candidate(spec: RemoteFileSpec, dst: Path, local_dirs: list[Path]) -> Path | None:
-    """Where the pinned file may already be: the layout's place, a local source folder (by its relative path, its repository path,
-    its name), and - since the downloads lie flat in the family folder (strata_control/layout.py, 08.12.) - one folder under the
-    family folder by its own name (a quant folder, engram/, MTP/, mmproj-vision/ of an earlier layout), by size."""
+def _local_candidates(spec: RemoteFileSpec, dst: Path, local_dirs: list[Path]) -> list[Path]:
+    """Everywhere the pinned file may already be, in priority order: the layout's place, a local source folder (by its
+    relative path, its repository path, its name), and - since the downloads lie flat in the family folder
+    (strata_control/layout.py, 08.12.) - one folder under the family folder by its own name (a quant folder, engram/,
+    MTP/, mmproj-vision/ of an earlier layout), by size.  ALL candidates are returned, not the first: the identity model
+    (09.12.) makes the CONTENT the contract and the pin only the upload - a candidate whose content says it is not this
+    step's file is skipped and the search goes on, so a wrong-class file beside the right one no longer hides it."""
     candidates = [dst]
     for base in local_dirs:
         candidates.append(base / spec.local_rel)
         candidates.append(base / spec.remote_path)
         candidates.append(base / Path(spec.remote_path).name)
-    # (only while the layout's place is free: a file of the wrong size or hash THERE is the caller's error to raise, not
-    # something to quietly replace from a sibling folder)
+    # (sibling folders are adoptions, and only while the layout's place is free: a file of the wrong size or hash THERE
+    # is the caller's error to raise, not something to quietly replace from a sibling folder - fetch_file decides that)
     name = Path(spec.remote_path).name
     if not dst.exists() and dst.parent.is_dir():
         for sub in sorted(dst.parent.iterdir()):
             if sub.is_dir() and sub.name not in ("strata", ".cache"):
                 candidates.append(sub / name)
+    out: list[Path] = []
+    seen: set[Path] = set()
     for cand in candidates:
         try:
-            if cand.is_file() and cand.stat().st_size == spec.bytes:
-                return cand
+            if not cand.is_file() or cand.stat().st_size != spec.bytes:
+                continue
         except OSError:
             continue
-    return None
+        key = cand.resolve()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cand)
+    return out
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -266,9 +288,11 @@ def fetch_file(
         log(f"  [ok] {spec.local_rel} (verified{note})")
         return dst
 
-    # Adopt already-present file on disk or in local source folders before any network I/O
-    cand = _find_local_candidate(spec, dst, local_dirs or [])
-    if cand is not None:
+    # Adopt already-present files before any network I/O - every candidate, in priority order: the SHA-256 match wins;
+    # else the step's own content check says whether the file IS what the step needs whatever upload it is (the identity
+    # model, 09.12.: the class is the contract, the pin only says which upload), and a candidate that is not this step's
+    # file is skipped and the search goes on.  A wrong file at the layout's place is still the caller's error to raise.
+    for cand in _local_candidates(spec, dst, local_dirs or []):
         log(f"  [check] verifying existing {cand} ...")
         got = sha256_file(cand)
         if got == spec.sha256:
@@ -284,19 +308,29 @@ def fetch_file(
                     write_done_mark(dst, spec)
             log(f"  [ok] {spec.local_rel} (SHA-256 matched local file)")
             return dst
-        if cand.resolve() == dst.resolve():
-            if accept_unpinned is not None:
-                ok, why = accept_unpinned(cand)
-                if ok:
+        at_place = cand.resolve() == dst.resolve()
+        if accept_unpinned is not None:
+            ok, why = accept_unpinned(cand)
+            if ok:
+                if not at_place:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
                     if not dry_run:
-                        write_accepted_mark(cand, spec, got, why)
-                    log(f"  [ok] {spec.local_rel}: {why}; it is another upload than the pinned one "
-                        f"(hash {got[:12]}..., pinned {spec.sha256[:12]}...)")
-                    return dst
+                        part = _part_path(dst)
+                        _link_or_copy(cand, part)
+                        atomic.replace(part, dst)
+                if not dry_run:
+                    write_accepted_mark(dst, spec, got, why)
+                log(f"  [ok] {spec.local_rel}: {why}; it is another upload than the pinned one "
+                    f"(hash {got[:12]}..., pinned {spec.sha256[:12]}...)"
+                    + ("" if at_place else f" - taken from {cand}"))
+                return dst
+        if at_place:
             raise FetchError(
-                f"existing file {dst} has wrong SHA-256 (expected {spec.sha256[:12]}...)",
+                f"existing file {dst} has wrong SHA-256 (got {got[:12]}..., expected {spec.sha256[:12]}...) and its "
+                f"content says it is not this step's file either",
                 f"remove or replace {dst} and re-run setup",
             )
+        log(f"  [skip] {cand}: not this step's file on its content; looking on")
 
     if offline:
         raise FetchError(
@@ -315,6 +349,13 @@ def fetch_file(
 
     tls.install()
     dst.parent.mkdir(parents=True, exist_ok=True)
+    # never-clobber (the owner, 10.12.: an online setup overwrote their model files): a file of the pinned
+    # size with other content already raised above; this catches a different-size file the candidates'
+    # size filter skipped - it is preserved aside, the download takes the place, nothing is overwritten.
+    if dst.exists():
+        kept = _kept_path(dst)
+        atomic.replace(dst, kept)
+        log(f"  [keep] {kept.name}: preserved aside - the download takes {dst.name}'s place")
     part = _part_path(dst)
     log(f"  [fetch] {spec.local_rel} ({spec.bytes / 1e9:.2f} GB) <- {spec.repo}@{spec.commit[:8]}")
 

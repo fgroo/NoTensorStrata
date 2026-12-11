@@ -73,7 +73,7 @@ def run_artifact_steps(
     env = dict(os.environ)
     # Locate bundled gguf-py if available so iq_pack / qwen4_split_gguf work cleanly offline
     gguf_candidates = (
-        terminal_dir / "build-x3d" / "_deps" / "strata_llamacpp-src" / "gguf-py",
+        terminal_dir / "qwen38-flash-next" / "_deps" / "strata_llamacpp-src" / "gguf-py",
         terminal_dir.parent / "engine" / "third_party" / "strata-gguf-py",
     )
     if not env.get("STRATA_GGUF_PY"):
@@ -89,13 +89,17 @@ def run_artifact_steps(
     fmt["terminal_dir"] = str(terminal_dir)
 
     for step in steps:
-        for inp in step.inputs:
-            if inp not in resolved_inputs and inp not in fmt:
-                raise ArtifactError(f"artifact step {step.id!r} missing required input {inp!r}")
-
+        # the done check FIRST (the outputs-first rule, 11.12.): a step whose outputs are all present has no
+        # work left, so its inputs are never demanded - a finished install must not ask for the shard its
+        # pack was built from.  A stamp whose recorded input went away reads as done (the signature check
+        # tolerates the missing file), which is exactly what an outputs-first run wants.
         if not force and step_is_done(step, family_dir, resolved_inputs):
             log(f"  [ok] artifact {step.id} already present ({step.outputs[0]})")
             continue
+
+        for inp in step.inputs:
+            if inp not in resolved_inputs and inp not in fmt:
+                raise ArtifactError(f"artifact step {step.id!r} missing required input {inp!r}")
 
         if step.kind == "copy_file":
             src = Path(step.runner.format(**fmt))

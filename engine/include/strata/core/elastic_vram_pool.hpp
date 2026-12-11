@@ -5,7 +5,7 @@
 // (source of truth), so eviction is a pointer flip to nullptr (0 bytes over PCIe) and
 // promotion is an async SDMA copy back in.
 //
-// Verified math (docs/qwen38-rdna2/m4-elastic-vram-pool.md): KV page 139 264 B =
+// Verified math (docs/dev-log/m4-elastic-vram-pool.md): KV page 139 264 B =
 // 34 * 4 KiB (64 tokens, Q8_0 K+V, one full visit); the 40 SWA-1024 rings are constant
 // (85 MiB per slot, matches the b12572 measurement), only the 8 full visits grow.
 //

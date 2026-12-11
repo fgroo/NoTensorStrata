@@ -330,6 +330,7 @@ from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_EN
                             videos_of)
 from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # noqa: E402
 from serve import appendlog  # noqa: E402
+from serve import system_one
 from serve import runconfig  # noqa: E402
 from serve import expert_heat  # noqa: E402
 from serve import commit_limit  # noqa: E402
@@ -4113,8 +4114,12 @@ class Vision:
             if key in self.cache:
                 self.cache[key] = self.cache.pop(key)                  # most recently used last
                 return self.cache[key]
-            if self.proc is None or self.proc.stdin is None:           # an elastic encoder not started yet, or one that was unloaded
-                raise ValueError("the picture reader is not running")
+            if self.proc is None or self.proc.stdin is None:
+                # an elastic encoder not started yet, or one that was unloaded - start it here instead of
+                # refusing: the callers' _vision_up is an optimization (VRAM scheduling), not a precondition,
+                # and a caller that skipped it (the all_cached shortcut, a race with the idle unload) made
+                # this raise "the picture reader is not running" as a 400 (the 10.12. wound)
+                self.restart()
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
             img.write_bytes(data)
             try:
@@ -4182,8 +4187,8 @@ class Vision:
             if key in self.video_cache:
                 self.video_cache[key] = self.video_cache.pop(key)               # most recently used last
                 return self.video_cache[key]
-            if self.proc is None or self.proc.stdin is None:                    # an elastic encoder not started yet, or one unloaded
-                raise ValueError("the picture reader is not running")
+            if self.proc is None or self.proc.stdin is None:
+                self.restart()                     # as encode(): start here, never refuse (the 10.12. wound)
             f0, f1, out = self.dir / f"{key}-f0.img", self.dir / f"{key}-f1.img", self.dir / f"{key}.sve"
             f0.write_bytes(data0)
             f1.write_bytes(data1)
@@ -4995,6 +5000,7 @@ class Service:
         self.think_end = "</think>"                    # the model family's thinking-close marker (the
                                                        # config's "think_end": inkling2 "<|content_text|>")
         self.config_effort = None                     # #1641: the config's "reasoning_effort": the level for requests with none
+        self.system_one = system_one.SystemOne()          # 06.12.: System One Mode (serve/system_one.py); its timeout is set from the run config in _main
         self.no_think_switch = False                   # 04.12. (the config's "no_think_switch"): /no_think in the last user message = the thinking off
         self.keep_awake = None                        # #1727 (opt-in): serve.keepawake.KeepAwake, the config's "prevent_sleep"
         self.fifo = threading.Lock()
@@ -5086,7 +5092,18 @@ class Service:
         self.notice_tag = None
         self.release_notice_pending = notice if notice and not notice_opted_out() else None
         if self.release_notice_pending:
-            self.notice_key = tag
+            _st = self.notice_state or {}
+            if _st.get("key") == tag and _st.get("deliveries", 0) >= NOTICE_MAX_DELIVERIES:
+                _st.setdefault("seen_keys", [])
+                if tag not in _st["seen_keys"]:
+                    _st["seen_keys"].append(tag)
+                    save_notice_state(_st)
+                self.release_notice_pending = None     # the shipped notice's budget is spent: it stays retired
+            else:
+                self.notice_key = tag
+                if _st.get("key") == tag:
+                    self.notice_deliveries = _st.get("deliveries", 0)
+                    self.notice_last_emit = _st.get("last_emit", 0.0)
         self.vision_held = False                         # an elastic encoder holds VRAM the expert cache gave it
         self.vision_pad_out = False                      # secure elastic: the engine's --vision-elastic-mib pad is out (the reader's spawn has the room)
         self.vision_no_shrink = False                    # the engine said its cache never shrinks (no --vram-elastic)
@@ -5844,21 +5861,30 @@ class Service:
         # nothing matched: the window still closes (the turn happened)
 
     def arm_release_notice(self, key: str, text: str) -> bool:
-        """Arm (or re-arm) the notice for a key - a tag, or the new HEAD's sha.  A key that was already fully
-        delivered stays quiet; a different key replaces an undelivered one (said on the log)."""
+        """Arm (or re-arm) the notice for a key - a tag, or the new HEAD's sha.  The delivery budget is the
+        NOTICE's total, not a per-serving one: the clock seeds from the persisted state and survives a
+        restart, so a notice delivers at most NOTICE_MAX_DELIVERIES times ever, then retires (the owner:
+        'three times total, not every serve again').  A different key replaces an undelivered one (said on
+        the log)."""
         if notice_opted_out() or not text:
             return False
-        if key in (self.notice_state.get("seen_keys") or []):
+        st = self.notice_state or {}
+        if key in (st.get("seen_keys") or []):
+            return False
+        prior = st.get("deliveries", 0) if st.get("key") == key else 0
+        if prior >= NOTICE_MAX_DELIVERIES:
+            st.setdefault("seen_keys", []).append(key)
+            save_notice_state(st)
             return False
         if self.release_notice_pending and self.notice_key != key:
             print(f"[strata] the pending release notice ({self.notice_key}) is replaced by {key} before it was "
                   "delivered", flush=True)
         self.notice_key = key
         self.release_notice_pending = text
-        self.notice_deliveries = 0
-        self.notice_last_emit = 0.0
+        self.notice_deliveries = prior
+        self.notice_last_emit = st.get("last_emit", 0.0) if prior else 0.0
         self.notice_state["key"] = key
-        self.notice_state["deliveries"] = 0
+        self.notice_state["deliveries"] = prior
         save_notice_state(self.notice_state)
         print(f"[strata] release notice armed: {key} "
               f"({self.notice_deliveries} of {NOTICE_MAX_DELIVERIES} delivered)", flush=True)
@@ -6350,6 +6376,47 @@ class Service:
             except OSError as e:
                 print(f"[strata] could not save the shared settings: {e}", flush=True)
         return self.shared
+
+    def system_one_request(self, req: dict) -> dict:
+        """06.12. System One Mode (serve/system_one.py), before with_shared fills the default level.  The conversation is
+        the request's `user` (the conversation cache's key too; None = one shared state for clients that send none).  A
+        request names the mode -> enter (its turn renders thinking-off: effort_kwargs); while active every request is a
+        signal; `system_one_exit: true` is the exit tool; a timed-out mode lapses.  The exit and the lapse rewrite THIS
+        request's level to the restored one when it names none; the reply's `strata_system_one` block says what happened."""
+        so = self.system_one
+        user = req.get("user")
+        given = req.get("reasoning_effort")
+        if given is None or given == "":
+            ctk = req.get("chat_template_kwargs")
+            given = ctk.get("reasoning_effort") if isinstance(ctk, dict) else None
+        if system_one.is_mode(given):
+            if not so.active(user):
+                so.enter(user)
+                print(f"[strata] system one: entered (user={user!r}); exits: the exit tool, or {so.timeout_s:.0f} s without a signal", flush=True)
+            so.signal(user)
+            self._system_one_reply = so.report(user)
+            return req
+        so.remember(user, given)
+        changed = None
+        if req.get(system_one.EXIT_FIELD):
+            req = {k: v for k, v in req.items() if k != system_one.EXIT_FIELD}
+            if so.exit_tool(user):
+                changed = "exit_tool"
+                print(f"[strata] system one: the exit tool ended the mode (user={user!r}); the next turn restores {so.restore_level(user)!r}", flush=True)
+        elif so.lapse(user):
+            changed = "timeout"
+            print(f"[strata] system one: no signal for {so.timeout_s:.0f} s - the mode ended (user={user!r}); the next turn restores {so.restore_level(user)!r}", flush=True)
+        if changed and (req.get("reasoning_effort") in (None, "")) and not req.get("reasoning"):
+            restore = so.restore_level(user)
+            if restore is not None:
+                req = dict(req)
+                req["reasoning_effort"] = restore
+        self._system_one_reply = so.report(user, changed)
+        return req
+
+    def system_one_report(self) -> dict:
+        """The `strata_system_one` block of a reply (set by system_one_request; an empty report when none ran)."""
+        return getattr(self, "_system_one_reply", None) or self.system_one.report(None)
 
     def effort_default(self) -> str | None:  # (see also thinking_level_line, the start-up line that says the same)
         """The thinking level of a request that names none: the Chat settings shared with apps first, then the config's
@@ -9608,6 +9675,7 @@ def make_handler(svc: Service):
                 items.close()
 
         def _openai(self, req):
+            req = svc.system_one_request(req)              # 06.12.: System One Mode - enter / signal / exit before the level resolves
             req = svc.with_shared(req, "openai")
             bias_api.normalize(req.get("logit_bias"), len(getattr(svc.tok, "tokens", ())) or None)
             messages, tools, kw = openai_to_messages(req)
@@ -9670,7 +9738,9 @@ def make_handler(svc: Service):
             chunks = self._capture(chunks, "openai")
             chunks = openai_notice_chunks(chunks, svc, self._no_notice_asked())
             if not req.get("stream"):
-                return self._json(200, openai_collect(chunks))
+                reply = openai_collect(chunks)
+                reply["strata_system_one"] = svc.system_one_report()     # 06.12.: System One Mode - the plugin reads this
+                return self._json(200, reply)
             self._sse()
             # OpenAI's streaming contract: with "stream_options": {"include_usage": true} the usage rides in its own
             # last chunk, "choices": []. Clients and gateways read it there (LiteLLM ignores a usage that sits on the
@@ -9680,18 +9750,28 @@ def make_handler(svc: Service):
             stream_options = req.get("stream_options")
             split_usage = isinstance(stream_options, dict) and bool(stream_options.get("include_usage"))
             try:
+                reported = False
                 for c in chunks:
                     if c is None:
                         self.wfile.write(b": keep-alive\n\n")      # an SSE comment: clients ignore it
-                    elif split_usage and c.get("usage") is not None:
-                        head = {k: v for k, v in c.items() if k != "usage"}
+                    elif c.get("usage") is not None:
+                        c = {**c, "strata_system_one": svc.system_one_report()}   # 06.12.: the mode's block rides the usage chunk
+                        reported = True
+                        if not split_usage:
+                            self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
+                            continue
+                        head = {k: v for k, v in c.items() if k not in ("usage", "strata_system_one")}
                         tail = {"id": c["id"], "object": c["object"], "created": c["created"], "model": c["model"],
-                                "choices": [], "usage": c["usage"]}
+                                "choices": [], "usage": c["usage"], "strata_system_one": c["strata_system_one"]}
                         for part in (head, tail):
                             self.wfile.write(b"data: " + json.dumps(part, ensure_ascii=False).encode() + b"\n\n")
                     else:
                         self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
                     self.wfile.flush()
+                if not reported:
+                    self.wfile.write(b"data: " + json.dumps({"id": "", "object": "chat.completion.chunk", "created": 0,
+                        "model": req.get("model", ""), "choices": [], "strata_system_one": svc.system_one_report()},
+                        ensure_ascii=False).encode() + b"\n\n")           # a stream without a usage chunk still tells the mode
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:
                 self._note(outcome="disconnected")
@@ -11092,6 +11172,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if cfg.get("no_think_switch") is not None and not isinstance(cfg["no_think_switch"], bool):
         raise SystemExit(f"[strata] config \"no_think_switch\" must be true or false, not {cfg['no_think_switch']!r}")
     svc.no_think_switch = cfg.get("no_think_switch") is True
+    if cfg.get("system_one_timeout_s") is not None:      # 06.12.: System One Mode's timeout (the config's "system_one_timeout_s"; default 60)
+        svc.system_one.timeout_s = float(cfg["system_one_timeout_s"])
     if svc.no_think_switch:
         print("[strata] /no_think in the last user message turns the thinking off for a request that names no level "
               "(the config's no_think_switch)", flush=True)

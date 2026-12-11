@@ -264,8 +264,11 @@ def effort_kwargs(value) -> dict:
             return {"reasoning_effort": num}
     except (TypeError, ValueError):
         pass
+    from serve import system_one as _system_one
+    if _system_one.is_mode(key):
+        return {"enable_thinking": False}      # 06.12.: System One Mode - the turn renders with the thinking off; the mode's state is the serve's (server.py)
     if key not in EFFORT and key not in _EFFORT_MAP:
-        raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
+        raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium, high or system-one")
     level = _template_level(key)
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
 

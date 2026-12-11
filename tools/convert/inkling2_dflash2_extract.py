@@ -3,8 +3,8 @@
 
     python3 tools/convert/inkling2_dflash2_extract.py \
         --hf-dir /tmp/dflash2-port/pack-raw \
-        --target-pack ./models/inkling2-packs/UD-Q2_K_XL-raw \
-        --out ./models/inkling2-packs/dflash2
+        --target-pack models/inkling2-packs/UD-Q2_K_XL-raw \
+        --out models/inkling2-packs/dflash2
 
 The drafter (incoai/Inkling-2-Mini-DFlash2, DFlash2DraftModel) holds 81 bf16 tensors: the fc
 encoder [2304, 9216], its hidden_norm, the 5 dense layers (qwen3-style projections + the
