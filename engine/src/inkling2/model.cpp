@@ -122,7 +122,7 @@ bool Inkling2Model::load(const std::string& pack_dir, void* stream, std::string&
             const size_t blob = els[(size_t) l].blob_bytes, slot_b = slot[(size_t) l];
             for (int e = 0; e < pack_.geo().n_expert; ++e)
                 std::memcpy(host.data() + at + (size_t) e * slot_b,
-                            pack_.experts_data() + els[(size_t) l].offset + (size_t) e * blob, blob);
+                            static_cast<const uint8_t*>(pack_.experts_data()) + els[(size_t) l].offset + (size_t) e * blob, blob);
             at += (size_t) pack_.geo().n_expert * slot_b;
         }
         if (!ck(cudaMalloc(&experts_dev_, all), "experts resident (VRAM cap?)", err)) return false;
@@ -156,7 +156,7 @@ bool Inkling2Model::load(const std::string& pack_dir, void* stream, std::string&
 void ForwardState::reset(void* stream) {
     // the bisect switch: STRATA_RESET_SKIP=pages,rings,amrings,banks,msgs,xq8,graphs skips stages
     static const std::string skip = [] { const char* v = std::getenv("STRATA_RESET_SKIP"); return v ? std::string(v) : std::string(); }();
-    const auto sk = [&skip](const char* what) { return skip.find(what) != std::string::npos; };
+    const auto sk = [](const char* what) { return skip.find(what) != std::string::npos; };
     if (!sk("pages")) sess.reset(stream);
     if (!sk("amrings")) {
         if (a_rings) cudaMemsetAsync(a_rings, 0, (size_t)48 * 3 * n_embd * 4, (cudaStream_t)stream);

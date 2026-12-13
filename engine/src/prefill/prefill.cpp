@@ -5956,11 +5956,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             pt.mark(kPfGemmGU, cs);
                             if (fp4_nat) {
                                 const auto& f = lay.fmt[(size_t) l];
-                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
+                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.role_type(1), f.gu_row, f.d_row, f.up_row, f.up_off, f.down_off};
                                 fp4_tc::experts(b, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
                             } else if (fp8_nat) {
                                 const auto& f = lay.fmt[(size_t) l];
-                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
+                                const fused::NativeGeom ng{f.gu_type, f.d_type, f.role_type(1), f.gu_row, f.d_row, f.up_row, f.up_off, f.down_off};
                                 fp8_mxf_tc::experts(b, ng, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
                             } else if (fused_nat) {
                                 fused::want_dm_f16(pf_dm16() && rows_cpu == 0 && !peer_now && ((reinterpret_cast<uintptr_t>(m.shared) | reinterpret_cast<uintptr_t>(m.bo)) & 15) == 0);
@@ -7294,7 +7294,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         fused::NativeGeom fz_geom{};
                         if (fz_staged) {
                             const auto& f = lay.fmt[(size_t) l];
-                            fz_geom = fused::NativeGeom{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
+                            fz_geom = fused::NativeGeom{f.gu_type, f.d_type, f.role_type(1), f.gu_row, f.d_row, f.up_row, f.up_off, f.down_off};
                         }
                         // STRATA_MMQ_DIRECT=1: a resident expert with guard room in its slot is not gathered - the
                         // group's pointer tables give MMQ each expert's own address (group position q), the others are
@@ -9123,7 +9123,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
         bool lm_fp4 = false;
         if (fz_l) {
             const auto& f = lay.fmt[(size_t) l];
-            fz_geom = fused::NativeGeom{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
+            fz_geom = fused::NativeGeom{f.gu_type, f.d_type, f.role_type(1), f.gu_row, f.d_row, f.up_row, f.up_off, f.down_off};
             constexpr int kTypeNvfp4Lm = (int) strata::quant::Type::NVFP4;
             lm_fp4 = !f.had_gu && !f.had_d && f.gu_type == kTypeNvfp4Lm && f.d_type == kTypeNvfp4Lm && fp4_tc::wanted();
             if (lm_fp4) fp4_tc::quantize_act(lb.mixed, Sn, N, lb.xa, cs);

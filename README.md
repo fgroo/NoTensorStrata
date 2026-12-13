@@ -62,6 +62,10 @@ notstrata doctor          # any time: the all-model summary; per model: notstrat
 Each model's page has the full instructions:
 **[Qwen4-35B-A3B](docs/Q40.md) · [Qwen3.8-Flash-Next](docs/Q38.md) · [Inkling-2-Mini](docs/INK.md)**.
 
+**On Windows** (first support, no installer yet): the fork builds from source against TheRock's nightly
+ROCm and serves at Linux parity on RDNA2 — **[docs/WINDOWS.md](docs/WINDOWS.md)** (documented manual flow;
+the setup script itself is Linux-only).
+
 ---
 
 *Fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 (MIT). [License](LICENSE).*

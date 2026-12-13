@@ -6,11 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <limits>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "strata/inkling2/filemap.hpp"
 
 #include <string>
 #include <vector>
@@ -28,12 +26,26 @@ struct JVal {
     std::string str;
     std::vector<JVal> arr;
     std::vector<std::pair<std::string, JVal>> obj;
+    // GCC 16 hardened libstdc++: the self-referential vectors instantiate only out-of-line (see minijson.hpp).
+    JVal();
+    ~JVal();
+    JVal(const JVal&);
+    JVal(JVal&&);
+    JVal& operator=(const JVal&);
+    JVal& operator=(JVal&&);
     const JVal* get(const std::string& key) const {
         for (auto& kv : obj)
             if (kv.first == key) return &kv.second;
         return nullptr;
     }
 };
+
+JVal::JVal() = default;
+JVal::~JVal() = default;
+JVal::JVal(const JVal&) = default;
+JVal::JVal(JVal&&) = default;
+JVal& JVal::operator=(const JVal&) = default;
+JVal& JVal::operator=(JVal&&) = default;
 
 struct JParser {
     const char* p = nullptr;
@@ -256,12 +268,20 @@ DsparkScreen build_screen(const uint8_t* q8, int64_t rows, int n_in) {
 } // namespace
 
 DsparkWeights::~DsparkWeights() {
+#ifdef _WIN32
+    if (map_) unmap_file_readonly(map_, w32_section_);
+#else
     if (map_) munmap(map_, blob_bytes_);
+#endif
 }
 
 bool DsparkWeights::load(const std::string& dir, std::string& err) {
     if (loaded()) { err = "dspark: already loaded"; return false; }
     const std::string mp = dir + "/manifest.json";
+#ifdef _WIN32
+    std::string text;
+    if (!read_whole_file(mp, text, err)) { err = "dspark: cannot read " + mp; return false; }
+#else
     int fd = open(mp.c_str(), O_RDONLY);
     if (fd < 0) { err = "dspark: cannot open " + mp; return false; }
     std::string text;
@@ -273,6 +293,7 @@ bool DsparkWeights::load(const std::string& dir, std::string& err) {
         return false;
     }
     close(fd);
+#endif
 
     JParser jp{text.data(), text.data() + text.size()};
     JVal root;
@@ -388,6 +409,10 @@ bool DsparkWeights::load(const std::string& dir, std::string& err) {
     }
 
     const std::string bp = dir + "/" + bfile->str;
+#ifdef _WIN32
+    void* m = map_file_readonly(bp, blob_bytes_, nullptr, err, &w32_section_);
+    if (!m) { err = "dspark: " + err; return false; }
+#else
     fd = open(bp.c_str(), O_RDONLY);
     if (fd < 0) { err = "dspark: cannot open " + bp; return false; }
     struct stat bs{};
@@ -399,6 +424,7 @@ bool DsparkWeights::load(const std::string& dir, std::string& err) {
     void* m = mmap(nullptr, blob_bytes_, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (m == MAP_FAILED) { err = "dspark: mmap failed for " + bp; return false; }
+#endif
     map_ = m;
     blob_ = (const uint8_t*) m;
     return true;

@@ -736,6 +736,10 @@ def plan_q4_setup(
             "STRATA_EXPDEC_DOWN": "1",
             "STRATA_EXPDEC_DR": "4",
             "STRATA_EXPDEC_DRB": "0",
+            "STRATA_W32_FDOT2": "1",
+            "STRATA_RDNA_KQ_GFX1030": "1",
+            "STRATA_MULTI_BLOCK_ARGMAX": "1",
+            "STRATA_ARGMAX_ROWS": "1",
         })
         if rocblas_table_dir and (rocblas_table_dir / "gfx1030-rocblas-5.8.0-q4lite.txt").is_file():
             env["STRATA_ROCBLAS_TUNING"] = str(rocblas_table_dir / "gfx1030-rocblas-5.8.0-q4lite.txt")

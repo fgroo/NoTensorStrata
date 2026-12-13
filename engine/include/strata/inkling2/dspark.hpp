@@ -95,6 +95,9 @@ static int64_t screen_token_of(int64_t row, int64_t tiles) { return (row & 31) *
 
 private:
     void* map_ = nullptr;                          ///< mmap'd dspark.bin (released in ~)
+#ifdef _WIN32
+    void* w32_section_ = nullptr;                  // the mapping's section handle (filemap.hpp closes it)
+#endif
     const uint8_t* blob_ = nullptr;
     uint64_t blob_bytes_ = 0;
     std::vector<DsparkTensor> tensors_;

@@ -22,6 +22,13 @@ struct JVal {
     std::string s;
     std::vector<JVal> a;
     std::map<std::string, JVal> o;
+    // GCC 16 hardened libstdc++: the self-referential containers instantiate only out-of-line (see minijson.hpp).
+    JVal();
+    ~JVal();
+    JVal(const JVal&);
+    JVal(JVal&&);
+    JVal& operator=(const JVal&);
+    JVal& operator=(JVal&&);
 
     int64_t i() const {
         if (t != NUM) throw std::runtime_error("JSON: expected number");
@@ -56,6 +63,13 @@ struct JVal {
         return a[idx];
     }
 };
+
+inline JVal::JVal() = default;
+inline JVal::~JVal() = default;
+inline JVal::JVal(const JVal&) = default;
+inline JVal::JVal(JVal&&) = default;
+inline JVal& JVal::operator=(const JVal&) = default;
+inline JVal& JVal::operator=(JVal&&) = default;
 
 namespace detail {
 

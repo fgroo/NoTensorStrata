@@ -102,6 +102,10 @@ private:
     std::vector<ExpertLayer> experts_;
     void* dense_map_ = nullptr; uint64_t dense_bytes_ = 0;
     void* experts_map_ = nullptr; uint64_t experts_bytes_ = 0;
+#ifdef _WIN32
+    void* w32_dense_section_ = nullptr;   // the views' section handles (filemap.hpp closes them)
+    void* w32_experts_section_ = nullptr;
+#endif
 };
 
 }  // namespace strata::inkling2

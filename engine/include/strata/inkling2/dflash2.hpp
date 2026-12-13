@@ -130,6 +130,9 @@ private:
 
     DFlash2Geometry geo_;
     void* map_ = nullptr;
+#ifdef _WIN32
+    void* w32_section_ = nullptr;  // the mapping's section handle (filemap.hpp closes it)
+#endif
     const uint8_t* blob_ = nullptr;
     uint64_t blob_bytes_ = 0;
     std::vector<Row> rows_;

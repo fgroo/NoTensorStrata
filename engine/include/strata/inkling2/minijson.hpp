@@ -19,12 +19,27 @@ struct JVal {
     std::string str;
     std::vector<JVal> arr;
     std::vector<std::pair<std::string, JVal>> obj;
+    // GCC 16's hardened libstdc++ requires complete element types where the old one deferred them:
+    // the self-referential vectors instantiate only at the out-of-line special members below.
+    JVal();
+    ~JVal();
+    JVal(const JVal&);
+    JVal(JVal&&);
+    JVal& operator=(const JVal&);
+    JVal& operator=(JVal&&);
     const JVal* get(const std::string& key) const {
         for (auto& kv : obj)
             if (kv.first == key) return &kv.second;
         return nullptr;
     }
 };
+
+inline JVal::JVal() = default;
+inline JVal::~JVal() = default;
+inline JVal::JVal(const JVal&) = default;
+inline JVal::JVal(JVal&&) = default;
+inline JVal& JVal::operator=(const JVal&) = default;
+inline JVal& JVal::operator=(JVal&&) = default;
 
 struct JParser {
     const char* p = nullptr;

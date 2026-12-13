@@ -10,10 +10,9 @@
 #include <string>
 #include <vector>
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cerrno>
+
+#include "strata/inkling2/filemap.hpp"
 
 namespace strata::inkling2 {
 namespace {
@@ -27,12 +26,27 @@ struct JValue {
     std::string str;
     std::vector<JValue> arr;
     std::vector<std::pair<std::string, JValue>> obj;
+    // GCC 16 hardened libstdc++: the self-referential vectors instantiate only out-of-line (see minijson.hpp).
+    JValue();
+    ~JValue();
+    JValue(const JValue&);
+    JValue(JValue&&);
+    JValue& operator=(const JValue&);
+    JValue& operator=(JValue&&);
     const JValue* at(const char* key) const {
         if (kind != OBJ) return nullptr;
         for (auto& kv : obj) if (kv.first == key) return &kv.second;
         return nullptr;
     }
+
 };
+
+JValue::~JValue() = default;
+JValue::JValue() = default;
+JValue::JValue(const JValue&) = default;
+JValue::JValue(JValue&&) = default;
+JValue& JValue::operator=(const JValue&) = default;
+JValue& JValue::operator=(JValue&&) = default;
 
 struct JParser {
     const char* p;
@@ -130,6 +144,11 @@ float f16_to_f32(unsigned bits) {
     return f;
 }
 
+#ifdef _WIN32
+void* map_ro(const std::string& path, uint64_t& bytes, std::string& err, void** section) {
+    return map_file_readonly(path, 0, &bytes, err, section);
+}
+#else
 void* map_ro(const std::string& path, uint64_t& bytes, std::string& err) {
     const int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) { err = "open " + path + ": " + strerror(errno); return nullptr; }
@@ -141,12 +160,18 @@ void* map_ro(const std::string& path, uint64_t& bytes, std::string& err) {
     if (m == MAP_FAILED) { err = "mmap " + path; bytes = 0; return nullptr; }
     return m;
 }
+#endif
 
 }  // namespace
 
 Pack::~Pack() {
+#ifdef _WIN32
+    if (dense_map_) unmap_file_readonly(dense_map_, w32_dense_section_);
+    if (experts_map_) unmap_file_readonly(experts_map_, w32_experts_section_);
+#else
     if (dense_map_ && dense_map_ != MAP_FAILED) munmap(dense_map_, dense_bytes_);
     if (experts_map_ && experts_map_ != MAP_FAILED) munmap(experts_map_, experts_bytes_);
+#endif
 }
 
 bool Pack::load(const std::string& dir, std::string& err) {
@@ -265,9 +290,17 @@ bool Pack::load(const std::string& dir, std::string& err) {
         }
     }
     // ---- data files ----
+#ifdef _WIN32
+    dense_map_ = map_ro(dir + "/dense.bin", dense_bytes_, err, &w32_dense_section_);
+#else
     dense_map_ = map_ro(dir + "/dense.bin", dense_bytes_, err);
+#endif
     if (!dense_map_) return false;
+#ifdef _WIN32
+    experts_map_ = map_ro(dir + "/experts.bin", experts_bytes_, err, &w32_experts_section_);
+#else
     experts_map_ = map_ro(dir + "/experts.bin", experts_bytes_, err);
+#endif
     if (!experts_map_) return false;
     // ---- native_experts.txt: the per-layer expert blob table ----
     {

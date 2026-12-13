@@ -28,6 +28,10 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_CVEC_FUSE", "1"},
         {"STRATA_FUSE_HITS", "1"},   // Step C promotion: VRAM-only hit fusion, 0 collapse in 30 turns, +7.5% decode
         {"STRATA_HC_PERSIST", "1"},  // Step C promotion: Single-Pass 4-stream mHC (VRAM-only, never crosses PCIe)
+        {"STRATA_ROUTE_WIN", "1"},   // Batch NE=256, K=8 router per window (bitwise exact, eliminates 480 small launches/win)
+        {"STRATA_SMALL_UNR", "3"},   // Unroll constant-trip router BF16 + GDN a/b reads
+        {"STRATA_GDN_SPLIT", "1"},   // GDN step split over 4 blocks per head (bitwise exact, 128 blocks vs 32)
+        {"STRATA_RDNA_KQ_ALL", "1"}, // Enable RDNA KQ across all NCOLS shapes
         };
     }
     return arch_default_env(gcn_arch, strata::qwen_defaults_026());

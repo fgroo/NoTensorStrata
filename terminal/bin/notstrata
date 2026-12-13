@@ -1283,7 +1283,7 @@ if [ "$MODE" = q40 ] && [ -f "$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt"
 # rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
 # short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
 # mtp-q4-rt/draft_vocab.bin beside the pack.  Flash-Next keeps its own thresholds (they were tuned for its IQ1_S drafter).
-if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1="${STRATA_SPEC_PCUM_S1:-0.20}" STRATA_SH_STREAM="${STRATA_SH_STREAM:-1}" STRATA_EXPDEC="${STRATA_EXPDEC:-1}" STRATA_EXPDEC_R="${STRATA_EXPDEC_R:-2}" STRATA_EXPDEC_MINB="${STRATA_EXPDEC_MINB:-4}" STRATA_EXPDEC_DOWN="${STRATA_EXPDEC_DOWN:-1}" STRATA_EXPDEC_DR="${STRATA_EXPDEC_DR:-4}" STRATA_EXPDEC_DRB="${STRATA_EXPDEC_DRB:-0}"; fi   # 06.12.: the EXPDEC expert kernels (adopt-stack.sh); STRATA_EXPDEC=0 turns them off
+if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1="${STRATA_SPEC_PCUM_S1:-0.20}" STRATA_SH_STREAM="${STRATA_SH_STREAM:-1}" STRATA_EXPDEC="${STRATA_EXPDEC:-1}" STRATA_EXPDEC_R="${STRATA_EXPDEC_R:-2}" STRATA_EXPDEC_MINB="${STRATA_EXPDEC_MINB:-4}" STRATA_EXPDEC_DOWN="${STRATA_EXPDEC_DOWN:-1}" STRATA_EXPDEC_DR="${STRATA_EXPDEC_DR:-4}" STRATA_EXPDEC_DRB="${STRATA_EXPDEC_DRB:-0}" STRATA_W32_FDOT2="${STRATA_W32_FDOT2:-1}" STRATA_RDNA_KQ_GFX1030="${STRATA_RDNA_KQ_GFX1030:-1}" STRATA_MULTI_BLOCK_ARGMAX="${STRATA_MULTI_BLOCK_ARGMAX:-1}" STRATA_ARGMAX_ROWS="${STRATA_ARGMAX_ROWS:-1}"; fi   # 06.12.: the EXPDEC expert kernels (adopt-stack.sh); STRATA_EXPDEC=0 turns them off
 
 case $MODE in
   parallel)

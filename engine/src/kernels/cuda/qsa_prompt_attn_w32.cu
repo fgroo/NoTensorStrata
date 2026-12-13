@@ -21,6 +21,9 @@
 #include "strata/core/emulate.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
+#if defined(__HIPCC__)
+#include "nvfp4_rdna2.cuh"
+#endif
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -370,6 +373,319 @@ bool launch_w32(const float* q, const QsaAttnPools& pools, const int32_t* ids, c
     return true;
 }
 
+#if defined(__HIPCC__)
+template <int NWT, int MR>
+struct __align__(16) SmemFdot2 {
+    union {
+        uint32_t q[G][HD / 2];          // G * 128 * 4 B (fp16x2)
+        float acc[NWT][MR][HD];         // merge partials
+    };
+    uint32_t p[NWT][CSP / 2][G];        // packed half2(P[2c], P[2c+1]) per head
+    float m[NWT][G], l[NWT][G];
+};
+
+__device__ __forceinline__ uint32_t h2_to_u32(nvfp4::fp16x2_t v) {
+    uint32_t u;
+    __builtin_memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+template <int NWT, int MR, bool NVFP4>
+__global__ void __launch_bounds__(NWT * 32)
+prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                             const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
+                             float* __restrict__ attn, int cap) {
+    constexpr int THREADS = NWT * 32, CSC = NWT * CSP, NSL = HD / SLICE, KPS = SLICE / 8;
+    constexpr int NVFP4_ROW_BYTES = HD / 2 + HD / 16;   // 144 B for HD=256 (128 B E2M1 + 16 B UE4M3FN scales)
+    __shared__ __align__(16) SmemFdot2<NWT, MR> S;
+    const int qi = blockIdx.x, kvh = blockIdx.y;
+    const int n_head = n_kv_heads * G;
+    q += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
+    attn += (size_t) qi * n_head * HD + (size_t) kvh * G * HD;
+    ids += (size_t) qi * cap;
+    const int n = __ldg(steps + (size_t) qi * kStepCount + kStepWidth);
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+
+    for (int i = t; i < G * (HD / 4); i += THREADS) {
+        const float4 qf = reinterpret_cast<const float4*>(q)[i];
+        const __half2 h0 = __floats2half2_rn(qf.x, qf.y);
+        const __half2 h1 = __floats2half2_rn(qf.z, qf.w);
+        uint2 u;
+        __builtin_memcpy(&u.x, &h0, 4);
+        __builtin_memcpy(&u.y, &h1, 4);
+        reinterpret_cast<uint2*>(&S.q[0][0])[i] = u;
+    }
+
+    auto row_of = [&](int c) -> int {
+        if (c >= n || c >= cap) return -1;
+        const int cell = __ldg(ids + c);
+        if (cell < 0) return -1;
+        const long long page = (long long) __ldg(p.page_table + cell / page_size);
+        return page >= 0 ? (int) ((page * n_kv_heads + kvh) * page_size + cell % page_size) : -1;
+    };
+    const int c0 = warp * CSP + lane;
+    int r = row_of(c0);
+    float acc[G][8];
+    if (lane < G) {
+        for (int h = lane; h < G; h += 32) { S.m[warp][h] = -INFINITY; S.l[warp][h] = 0.0f; }
+    }
+#pragma unroll
+    for (int h = 0; h < G; ++h)
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc[h][j] = 0.0f;
+
+    auto score_slice_fp16 = [&](const u32x4* kd, int qoff_h2, float* s) {
+        float sp[G];
+#pragma unroll
+        for (int h = 0; h < G; ++h) sp[h] = 0.0f;
+        uint4 qa = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2);
+        uint4 na = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2 + HD / 2);
+#pragma unroll
+        for (int i = 0; i < KPS * G; ++i) {
+            const int g8 = i / G, h = i % G, in = i + 1;
+            const u32x4 kw = kd[g8];
+            float a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(kw[0]), nvfp4::u32_to_fp16x2(qa.x), sp[h]);
+            a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(kw[1]), nvfp4::u32_to_fp16x2(qa.y), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(kw[2]), nvfp4::u32_to_fp16x2(qa.z), a);
+            sp[h] = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(kw[3]), nvfp4::u32_to_fp16x2(qa.w), a);
+            qa = na;
+            if (in + 1 < KPS * G) {
+                const int in2 = in + 1, gn2 = in2 / G, hn2 = in2 % G;
+                const int qn = hn2 * (HD / 2) + gn2 * 4 + qoff_h2 + after(sp[h]);
+                na = *reinterpret_cast<const uint4*>(&S.q[0][0] + qn);
+            }
+        }
+#pragma unroll
+        for (int h = 0; h < G; ++h) s[h] += sp[h];
+    };
+
+    auto score_g16_nvfp4 = [&](uint32_t w0, uint32_t w1, float sc, int qoff_h2, float* s) {
+        uint4 qa = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2);
+        uint4 qb = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2 + 4);
+#pragma unroll
+        for (int h = 0; h < G; ++h) {
+            float a = 0.0f;
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w0),       nvfp4::u32_to_fp16x2(qa.x), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w0 >> 8),  nvfp4::u32_to_fp16x2(qa.y), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w0 >> 16), nvfp4::u32_to_fp16x2(qa.z), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w0 >> 24), nvfp4::u32_to_fp16x2(qa.w), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w1),       nvfp4::u32_to_fp16x2(qb.x), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w1 >> 8),  nvfp4::u32_to_fp16x2(qb.y), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w1 >> 16), nvfp4::u32_to_fp16x2(qb.z), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::nvfp4_unpack2_fp16x2(w1 >> 24), nvfp4::u32_to_fp16x2(qb.w), a);
+            s[h] = fmaf(a, sc, s[h]);
+            if (h + 1 < G) {
+                const int qn = (h + 1) * (HD / 2) + qoff_h2 + after(s[h]);
+                qa = *reinterpret_cast<const uint4*>(&S.q[0][0] + qn);
+                qb = *reinterpret_cast<const uint4*>(&S.q[0][0] + qn + 4);
+            }
+        }
+    };
+
+    const int nsteps = n > 0 ? (n + CSC - 1) / CSC : 0;
+    __syncthreads();
+    for (int st = 0; st < nsteps; ++st) {
+        if (st * CSC + warp * CSP >= n) break;
+        const uint32_t valid = __ballot_sync(0xffffffffu, r >= 0);
+        float s[G];
+#pragma unroll
+        for (int h = 0; h < G; ++h) s[h] = 0.0f;
+        if (r >= 0) {
+            if constexpr (NVFP4) {
+                const uint8_t* krow = p.k_nvfp4 + (size_t) r * NVFP4_ROW_BYTES;
+                const u32x4* kp = reinterpret_cast<const u32x4*>(krow);
+                const uint32_t* sp = reinterpret_cast<const uint32_t*>(krow + HD / 2);
+                const uint32_t sc_a = sp[0], sc_b = sp[1], sc_c = sp[2], sc_d = sp[3];
+                auto run64 = [&](const u32x4& ka, const u32x4& kb, uint32_t sc4, int base_g) {
+                    score_g16_nvfp4(ka[0], ka[1], nvfp4::nvfp4_ue4m3_to_f32(sc4),       (base_g + 0) * 8, s);
+                    score_g16_nvfp4(ka[2], ka[3], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 8),  (base_g + 1) * 8, s);
+                    score_g16_nvfp4(kb[0], kb[1], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 16), (base_g + 2) * 8, s);
+                    score_g16_nvfp4(kb[2], kb[3], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 24), (base_g + 3) * 8, s);
+                };
+                { u32x4 ka = kp[0], kb = kp[1]; run64(ka, kb, sc_a, 0); }
+                { u32x4 ka = kp[2], kb = kp[3]; run64(ka, kb, sc_b, 4); }
+                { u32x4 ka = kp[4], kb = kp[5]; run64(ka, kb, sc_c, 8); }
+                { u32x4 ka = kp[6], kb = kp[7]; run64(ka, kb, sc_d, 12); }
+            } else {
+                const u32x4* krow = reinterpret_cast<const u32x4*>(p.k_pool + (size_t) r * HD);
+                u32x4 kd[KPS];
+#pragma unroll 1
+                for (int sl = 0; sl < NSL; ++sl) {
+                    ldK(krow + sl * KPS, kd);
+                    wait_loads(kd);
+                    score_slice_fp16(kd, sl * (SLICE / 2), s);
+                }
+            }
+        }
+        const int rn = st + 1 < nsteps ? row_of(c0 + (st + 1) * CSC) : -1;
+        float a[G], mx[G];
+#pragma unroll
+        for (int h = 0; h < G; ++h) a[h] = r >= 0 ? s[h] * scale : -INFINITY;
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = a[h];
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = wave_max_step16(mx[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = wave_max_step8(mx[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = wave_max_step4(mx[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = wave_max_step2(mx[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) mx[h] = wave_max_step1(mx[h]);
+        float alpha[G], e[G], sum[G];
+#pragma unroll
+        for (int h = 0; h < G; ++h) {
+            const float mo = S.m[warp][h], mn = fmaxf(mo, mx[h]);
+            alpha[h] = mo == -INFINITY ? 0.0f : __expf(mo - mn);
+            e[h] = a[h] == -INFINITY ? 0.0f : __expf(a[h] - mn);
+            sum[h] = e[h];
+            if (lane == 0) S.m[warp][h] = mn;
+        }
+#pragma unroll
+        for (int h = 0; h < G; ++h) sum[h] = wave_sum_step16(sum[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) sum[h] = wave_sum_step8(sum[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) sum[h] = wave_sum_step4(sum[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) sum[h] = wave_sum_step2(sum[h]);
+#pragma unroll
+        for (int h = 0; h < G; ++h) sum[h] = wave_sum_step1(sum[h]);
+        if (lane == 0) {
+#pragma unroll
+            for (int h = 0; h < G; ++h) S.l[warp][h] = fmaf(S.l[warp][h], alpha[h], sum[h]);
+        }
+#pragma unroll
+        for (int h = 0; h < G; ++h) {
+            const float e_partner = __uint_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(e[h]), 0x161, 0xf, 0xf, false));
+            if ((lane & 1) == 0) {
+                const __half2 ph = __floats2half2_rn(e[h], e_partner);
+                uint32_t pu;
+                __builtin_memcpy(&pu, &ph, 4);
+                S.p[warp][lane >> 1][h] = pu;
+            }
+        }
+#pragma unroll
+        for (int h = 0; h < G; ++h) {
+            if (alpha[h] != 1.0f) {
+#pragma unroll
+                for (int j = 0; j < 8; ++j) acc[h][j] *= alpha[h];
+            }
+        }
+        __syncwarp();
+        const int active = 32 - __clz(valid);
+#pragma unroll 1
+        for (int c = 0; c < active; c += VP) {
+            u32x4 vd[VP];
+            uint32_t vnib[VP];
+            nvfp4::fp16x2_t vsc[VP];
+#pragma unroll
+            for (int j = 0; j < VP; ++j) {
+                const int rc = __builtin_amdgcn_readlane(r, c + j);
+                if constexpr (NVFP4) {
+                    vnib[j] = 0u;
+                    vsc[j] = (nvfp4::fp16x2_t){(_Float16)0.0f, (_Float16)0.0f};
+                    if (rc >= 0) {
+                        const uint8_t* vr = p.v_nvfp4 + (size_t) rc * NVFP4_ROW_BYTES;
+                        vnib[j] = *reinterpret_cast<const uint32_t*>(vr + lane * 4);
+                        const _Float16 scf = (_Float16) nvfp4::nvfp4_ue4m3_to_f32(vr[HD / 2 + (lane >> 1)]);
+                        vsc[j] = (nvfp4::fp16x2_t){scf, scf};
+                    }
+                } else {
+                    vd[j] = (u32x4){0, 0, 0, 0};
+                    if (rc >= 0) vd[j] = *reinterpret_cast<const u32x4*>(p.v_pool + (size_t) rc * HD + lane * 8);
+                }
+            }
+#pragma unroll
+            for (int j = 0; j < VP; j += 2) {
+                const int pair_idx = (c + j) >> 1;
+                uint32_t pw[G];
+#pragma unroll
+                for (int hg = 0; hg < G / 4; ++hg) {
+                    const uint4 px = *reinterpret_cast<const uint4*>(&S.p[warp][pair_idx][hg * 4]);
+                    pw[hg * 4 + 0] = px.x;
+                    pw[hg * 4 + 1] = px.y;
+                    pw[hg * 4 + 2] = px.z;
+                    pw[hg * 4 + 3] = px.w;
+                }
+                nvfp4::fp16x2_t vp[8];
+#pragma unroll
+                for (int w = 0; w < 4; ++w) {
+                    uint32_t au, bu;
+                    if constexpr (NVFP4) {
+                        const nvfp4::fp16x2_t a = nvfp4::nvfp4_unpack2_fp16x2(vnib[j] >> (w * 8)) * vsc[j];
+                        const nvfp4::fp16x2_t b = nvfp4::nvfp4_unpack2_fp16x2(vnib[j + 1] >> (w * 8)) * vsc[j + 1];
+                        au = h2_to_u32(a);
+                        bu = h2_to_u32(b);
+                    } else {
+                        au = vd[j][w];
+                        bu = vd[j + 1][w];
+                    }
+                    vp[2 * w + 0] = nvfp4::u32_to_fp16x2(__builtin_amdgcn_perm(bu, au, 0x05040100u));
+                    vp[2 * w + 1] = nvfp4::u32_to_fp16x2(__builtin_amdgcn_perm(bu, au, 0x07060302u));
+                }
+#pragma unroll
+                for (int h = 0; h < G; ++h) {
+                    const nvfp4::fp16x2_t wh2 = nvfp4::u32_to_fp16x2(pw[h]);
+#pragma unroll
+                    for (int d = 0; d < 8; ++d) acc[h][d] = nvfp4::nvfp4_fdot2(vp[d], wh2, acc[h][d]);
+                }
+            }
+        }
+        r = rn;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int h = 0; h < G; h += MR) {
+#pragma unroll
+        for (int j = 0; j < MR; ++j)
+#pragma unroll
+            for (int d4 = 0; d4 < 2; ++d4) {
+                const int d = lane * 8 + d4 * 4;
+                *reinterpret_cast<float4*>(&S.acc[warp][j][d]) =
+                    make_float4(acc[h + j][d4 * 4], acc[h + j][d4 * 4 + 1], acc[h + j][d4 * 4 + 2], acc[h + j][d4 * 4 + 3]);
+            }
+        __syncthreads();
+        for (int i = t; i < MR * HD; i += THREADS) {
+            const int hh = i / HD, d = i % HD;
+            float M = -INFINITY;
+#pragma unroll
+            for (int w = 0; w < NWT; ++w) M = fmaxf(M, S.m[w][h + hh]);
+            float L = 0.0f, A = 0.0f;
+#pragma unroll
+            for (int w = 0; w < NWT; ++w) {
+                if (S.l[w][h + hh] > 0.0f) {
+                    const float wt = __expf(S.m[w][h + hh] - M);
+                    L = fmaf(S.l[w][h + hh], wt, L);
+                    A = fmaf(S.acc[w][hh][d], wt, A);
+                }
+            }
+            attn[(size_t) (h + hh) * HD + d] = L > 0.0f ? A / L : 0.0f;
+        }
+        __syncthreads();
+    }
+}
+
+template <int NWT, int MR, bool NVFP4>
+bool launch_w32_fdot2(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                      const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+    const float scale = 1.0f / sqrtf((float) HD);
+    for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
+        const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
+        prompt_attn_w32_fdot2_kernel<NWT, MR, NVFP4><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+            q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
+            scale, attn + q0 * s.n_head * HD, (int) cap);
+    }
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "qsa_prompt_attn_batch (w32_fdot2): %s\n", cudaGetErrorString(e));
+        std::exit(1);
+    }
+    return true;
+}
+#endif
+
 }  // namespace
 
 bool qsa_prompt_attn_batch_w32(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
@@ -386,9 +702,21 @@ bool qsa_prompt_attn_batch_w32(const float* q, const QsaAttnPools& pools, const 
         return wave == 32;
     }();
     if (!usable) return false;
-    if (!pools.k_pool || !pools.v_pool || pools.k_q || pools.v_q || pools.k_q4 || pools.v_q4 || s.head_dim != HD ||
-        s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !ids || !steps || !pools.page_table)
+    if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !ids || !steps || !pools.page_table)
         return false;
+    static const bool fdot2_on = [] {
+        const char* v = std::getenv("STRATA_W32_FDOT2");
+        return v == nullptr || v[0] != '0';
+    }();
+    const bool pure_nvfp4 = pools.k_nvfp4 && pools.v_nvfp4 && !pools.k_pool && !pools.v_pool &&
+                            !pools.k_q && !pools.v_q && !pools.k_q4 && !pools.v_q4;
+    if (pure_nvfp4)
+        return fdot2_on ? launch_w32_fdot2<8, 1, true>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream)
+                        : false;
+    const bool pure_fp16 = pools.k_pool && pools.v_pool && !pools.k_nvfp4 && !pools.v_nvfp4 &&
+                           !pools.k_q && !pools.v_q && !pools.k_q4 && !pools.v_q4;
+    if (!pure_fp16) return false;
+    if (fdot2_on) return launch_w32_fdot2<8, 1, false>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
     return launch_w32<8, 2>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
 #else
     (void) q; (void) pools; (void) ids; (void) steps; (void) cap; (void) s; (void) attn; (void) n_q; (void) stream;

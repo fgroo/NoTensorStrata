@@ -186,7 +186,11 @@ int serve_loop(Inkling2Model& model, int ctx, int chunk, const DFlash2Cfg& df, b
     // the serve decodes EAGER: this ROCm's graph-exec replay faults (a context-fatal IMA on the
     // 2nd replay of the decode exec - see forward_token's replay-fault note). The eager decode is
     // the only safe mode; the dflash2 verify graphs are separate execs and unaffected.
+#ifdef _WIN32
+    _putenv_s("STRATA_INKLING_NO_GRAPH", "1");
+#else
     setenv("STRATA_INKLING_NO_GRAPH", "1", 1);
+#endif
     std::mutex mu;
     std::deque<std::string> lines;
     std::condition_variable cv;

@@ -12,6 +12,8 @@ engine/bench/micro/*.txt
 build*/
 /terminal/qwen38-flash-next/
 /terminal/qwen4_lite/
+# root-level q4lite build dir on the Windows box (CMake output ~197 MB: strata.exe, .lib, .ninja state)
+/qwen4_lite/
 pack/
 logs/
 __pycache__/
@@ -128,3 +130,11 @@ node_modules/
 /build-vision-spark/
 /terminal/.venv-build/
 /.venv-build/
+
+# the ROCm 7.2.4 user-space fallback the setup links a ROCm 10 host against (strata_control/rocm_check.py:323):
+# 6.6 GB of libs unpacked from the pacman packages in rocm-user-space/pkg - a host artifact, not source
+/rocm-user-space/
+# expert profiles the hwprune experiments generate by relative path
+/data/
+# agent tool state
+/.pi/

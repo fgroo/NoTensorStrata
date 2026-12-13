@@ -17,10 +17,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "strata/inkling2/filemap.hpp"
 
 namespace strata::inkling2 {
 
@@ -96,7 +94,11 @@ void dbg_buf(const char* what, const float* d, int n, cudaStream_t s) {
 
 
 DFlash2Drafter::~DFlash2Drafter() {
+#ifdef _WIN32
+    if (map_) unmap_file_readonly(map_, w32_section_);
+#else
     if (map_) munmap(map_, blob_bytes_);
+#endif
     for (auto* p : w_) cudaFree(p);
     for (auto* p : conv_base_) cudaFree(p);
     for (auto* p : norm_) cudaFree(p);
@@ -121,6 +123,10 @@ DFlash2Drafter::~DFlash2Drafter() {
 
 bool DFlash2Drafter::load(const std::string& dir, std::string& err) {
     const std::string mp = dir + "/manifest.json";
+#ifdef _WIN32
+    std::string text;
+    if (!read_whole_file(mp, text, err)) { err = "dflash2: cannot read " + mp; return false; }
+#else
     int fd = open(mp.c_str(), O_RDONLY);
     if (fd < 0) { err = "dflash2: cannot open " + mp; return false; }
     std::string text;
@@ -132,6 +138,7 @@ bool DFlash2Drafter::load(const std::string& dir, std::string& err) {
         return false;
     }
     close(fd);
+#endif
     JParser jp{text.data(), text.data() + text.size()};
     JVal root;
     if (!jp.val(root) || root.kind != JVal::Obj) { err = "dflash2: bad manifest.json: " + jp.err; return false; }
@@ -186,6 +193,10 @@ bool DFlash2Drafter::load(const std::string& dir, std::string& err) {
     }
     blob_bytes_ = (uint64_t) bbytes->num;
     const std::string bp = dir + "/" + bfile->str;
+#ifdef _WIN32
+    void* m = map_file_readonly(bp, blob_bytes_, nullptr, err, &w32_section_);
+    if (!m) { err = "dflash2: " + err; return false; }
+#else
     fd = open(bp.c_str(), O_RDONLY);
     if (fd < 0) { err = "dflash2: cannot open " + bp; return false; }
     struct stat bs{};
@@ -197,6 +208,7 @@ bool DFlash2Drafter::load(const std::string& dir, std::string& err) {
     void* m = mmap(nullptr, blob_bytes_, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (m == MAP_FAILED) { err = "dflash2: mmap failed for " + bp; return false; }
+#endif
     map_ = m;
     blob_ = (const uint8_t*) m;
 

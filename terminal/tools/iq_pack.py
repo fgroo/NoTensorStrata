@@ -734,7 +734,7 @@ def main() -> int:
         ap.error("--compat-bf16 cannot reuse --base dense weights")
     # setup.py runs this with STRATA_EXIT_WITH_PARENT=1: when setup is cancelled or killed (the app quit during "Prepare and load") the packer ends
     # with it instead of writing on for minutes. What it had written is the resumable part (experts.bin.tmp + its sidecar, dense.bin.tmp).
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # terminal/: the canonical watcher (strata_control/parentwatch.py)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))   # terminal/: the canonical watcher (strata_control/parentwatch.py)
     from strata_control.parentwatch import exit_with_parent
     exit_with_parent()
     # HF snapshot files are symlinks to hash-named blobs. Keep the shard filename for discovery: .absolute(), not
