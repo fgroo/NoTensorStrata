@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .therock import read_hip_so_version
+
 ROCM_LIB_SUBDIRS = (
     "lib",
     "lib64",
@@ -136,21 +138,14 @@ def _find_bitcode(prefixes: Iterable[Path]) -> Path | None:
     return None
 
 
+def _detect_amdhip_version(prefixes: Iterable[Path]) -> tuple[str | None, int | None, int | None]:
+    lib_dirs = [prefix / sub for prefix in prefixes for sub in ROCM_LIB_SUBDIRS]
+    return read_hip_so_version(lib_dirs)
+
+
 def _detect_amdhip_minor(prefixes: Iterable[Path]) -> tuple[str | None, int | None]:
-    for prefix in prefixes:
-        for sub in ROCM_LIB_SUBDIRS:
-            d = prefix / sub
-            if not d.is_dir():
-                continue
-            for p in sorted(d.glob("libamdhip64.so.7.*")):
-                try:
-                    name = p.resolve().name
-                except OSError:
-                    name = p.name
-                m = re.search(r"libamdhip64\.so\.7\.(\d+)", name)
-                if m:
-                    return str(p), int(m.group(1))
-    return None, None
+    path, _, minor = _detect_amdhip_version(prefixes)
+    return path, minor
 
 
 def _probe_amd_gfx(which_fn: Callable[[str], str | None], prefixes: Iterable[Path]) -> tuple[str | None, list[str], str]:
@@ -319,17 +314,17 @@ def inspect_rocm(
     # 3. Runtime shared libraries (required for running + linking)
     hip_rt_lib = _find_glob_in_lib_dirs(cand_prefixes, "libamdhip64.so*")
     if hip_rt_lib:
-        minor_path, minor_num = _detect_amdhip_minor(cand_prefixes)
+        major_path, major_num, minor_num = _detect_amdhip_version(cand_prefixes)
         fallback_dir = (repo_root / "rocm-user-space" / "rocm-7.2.4" / "opt" / "rocm" / "lib") if repo_root else None
         is_rdna2 = any(g.startswith("gfx103") for g in gfx_arches)
-        if minor_num is not None and minor_num >= 10 and is_rdna2 and not (fallback_dir and fallback_dir.is_dir()):
+        if major_num in (None, 7) and minor_num is not None and minor_num >= 10 and is_rdna2 and not (fallback_dir and fallback_dir.is_dir()):
             items.append(
                 CheckItem(
                     "hip_runtime_lib",
                     "libamdhip64.so",
                     "warn",
                     "runtime",
-                    minor_path or str(hip_rt_lib),
+                    major_path or str(hip_rt_lib),
                     f"ROCm 10.x (so.7.{minor_num}) on {gfx_arches[0]} without rocm-user-space/rocm-7.2.4 fallback",
                 )
             )

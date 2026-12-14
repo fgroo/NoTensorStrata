@@ -44,12 +44,18 @@ __device__ __forceinline__ int dp4a(int a, int b, int c) {
 #endif
 }
 
-// RDNA2 gfx1030 native v_dot2_f32_f16
+// RDNA2+ native v_dot2_f32_f16 (RDNA1 gfx1010/1011/1012 fall back to two FP32 FMAs)
 __device__ __forceinline__ float fdot2(__half2 a, __half2 b, float c) {
+#if defined(__HIP_DEVICE_COMPILE__) && !(defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__))
     using f16x2 = _Float16 __attribute__((ext_vector_type(2)));
     union U { __half2 h2; f16x2 v2; };
     const U ua{a}, ub{b};
     return __builtin_amdgcn_fdot2(ua.v2, ub.v2, c, false);
+#else
+    const float2 af = __half22float2(a);
+    const float2 bf = __half22float2(b);
+    return fmaf(af.x, bf.x, fmaf(af.y, bf.y, c));
+#endif
 }
 
 // Single-instruction v_perm_b32 byte permutation

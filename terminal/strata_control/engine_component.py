@@ -738,8 +738,10 @@ def gfx_from_name(name: str) -> str:
     # gfx1030; an RX 7700S is gfx1102, not gfx1101; #881's notebook family)
     if re.search(r"\bRX\s*6[78][0-9]{2}M\b", text):
         return "gfx1031"                                   # RX 6800M / 6850M / 6700M / 6750M (Navi 22)
-    if re.search(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b", text):
-        return "gfx1032"                                   # RX 6600M / 6650M / 6600S / 6700S / 6800S (Navi 23)
+    if re.search(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b|\bW\s?6600M?\b", text):
+        return "gfx1032"                                   # RX 6600M / 6650M / 6600S / 6700S / 6800S / W6600(M) (Navi 23)
+    if re.search(r"\bW\s?6[89]00[MX]?\b", text):
+        return "gfx1030"                                   # PRO W6800 / W6800X / W6900X (Navi 21)
     if re.search(r"\bRX\s*76[0-9]{2}[MS]\b|\bRX\s*7700S\b|\bW\s?7500\b", text):
         return "gfx1102"                                   # RX 7600M / 7600S / 7700S / W7500 (Navi 33)
     if re.search(r"\bRX\s*6[45][0-9]{2}[MS]?\b|\bRX\s*6300M\b|\bW\s?6[345]00M?\b", text):

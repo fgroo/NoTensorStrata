@@ -33,6 +33,10 @@ public:
     /// `expected_version`: rocblas_get_version_string() of the library the engine runs with.
     bool load(const std::string& path, const std::string& expected_arch, const std::string& expected_version,
               std::string& err) {
+        arch_.clear();
+        version_.clear();
+        mp_ = 0;
+        rows_.clear();
         std::ifstream input(path);
         if (!input) {
             err = "cannot open rocBLAS tuning file";
@@ -48,10 +52,27 @@ public:
             if (first == std::string::npos) continue;
             std::istringstream row(line.substr(first));
             if (!saw_header) {
-                std::string magic, arch, version, extra;
-                if (!(row >> magic >> arch >> version) || (row >> extra) || magic != "STRATA_ROCBLAS_TUNING_V1") {
+                std::string magic, arch, version;
+                if (!(row >> magic >> arch >> version) || magic != "STRATA_ROCBLAS_TUNING_V1") {
                     err = "invalid rocBLAS tuning header at line " + std::to_string(line_number);
                     return false;
+                }
+                std::string extra;
+                int parsed_mp = 0;
+                while (row >> extra) {
+                    if (extra.rfind("mp=", 0) == 0 && parsed_mp == 0) {
+                        const char* val = extra.c_str() + 3;
+                        char* end = nullptr;
+                        const long n = *val != '\0' ? std::strtol(val, &end, 10) : 0;
+                        if (!end || *end != '\0' || n <= 0 || n > INT_MAX) {
+                            err = "invalid rocBLAS tuning header at line " + std::to_string(line_number);
+                            return false;
+                        }
+                        parsed_mp = (int) n;
+                    } else {
+                        err = "invalid rocBLAS tuning header at line " + std::to_string(line_number);
+                        return false;
+                    }
                 }
                 if (arch != expected_arch) {
                     err = "rocBLAS tuning architecture mismatch: file=" + arch + " runtime=" + expected_arch;
@@ -63,6 +84,7 @@ public:
                 }
                 arch_ = std::move(arch);
                 version_ = std::move(version);
+                mp_ = parsed_mp;
                 saw_header = true;
                 continue;
             }
@@ -119,10 +141,12 @@ public:
     const std::vector<Row>& rows() const { return rows_; }
     const std::string& arch() const { return arch_; }
     const std::string& version() const { return version_; }
+    int mp() const { return mp_; }
 
 private:
     std::string arch_;
     std::string version_;
+    int mp_ = 0;
     std::vector<Row> rows_;
 };
 

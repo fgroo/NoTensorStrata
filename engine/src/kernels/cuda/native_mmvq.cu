@@ -148,7 +148,7 @@ static_assert(sizeof(Q80Block) == 34 && alignof(Q80Block) == 2 && offsetof(Q80Bl
 static_assert(sizeof(IQ4NLBlock) == 18 && alignof(IQ4NLBlock) == 2 && offsetof(IQ4NLBlock, qs) == 2);
 
 __device__ __forceinline__ float warp_sum(float x) {
-#if defined(__HIPCC__) && defined(__gfx1030__)
+#if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
     // Wave32 bitwise-exact tree (16 -> 8 -> 4 -> 2 -> 1) via v_permlanex16 + v_add_f32_dpp (0 ds_bpermute, 0 lgkmcnt stalls)
     uint32_t b = __float_as_uint(x);
     uint32_t hi = __builtin_amdgcn_permlanex16(b, b, 0x76543210u, 0xfedcba98u, false, false);
@@ -168,7 +168,7 @@ __device__ __forceinline__ float warp_sum(float x) {
 }
 
 __device__ __forceinline__ float warp_max(float x) {
-#if defined(__HIPCC__) && defined(__gfx1030__)
+#if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
     uint32_t b = __float_as_uint(x);
     uint32_t hi = __builtin_amdgcn_permlanex16(b, b, 0x76543210u, 0xfedcba98u, false, false);
     b = __float_as_uint(fmaxf(__uint_as_float(b), __uint_as_float(hi)));
@@ -395,7 +395,7 @@ __global__ void native_q2_0_mmvq_kernel(const Q20Block* __restrict__ w,
 // unaligned 32-bit global loads directly instead of two 16-bit loads + shift + OR. Older targets and CUDA keep
 // the pinned pair of 16-bit loads and little-endian combine.
 __device__ __forceinline__ int load_int_b2(const void* ptr, int i32) {
-#if defined(__HIPCC__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx1030__))
+#if defined(__HIPCC__) && (defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
     int value;
     __builtin_memcpy(&value, static_cast<const uint16_t*>(ptr) + 2 * i32, sizeof(int));
     return value;

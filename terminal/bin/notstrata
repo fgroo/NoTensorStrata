@@ -180,6 +180,8 @@ rocm_fallback_needed() {  # gfx103x RDNA2 + a system libamdhip64 at/after the br
   local gfx minor
   gfx=$(rocminfo 2>/dev/null | grep -om1 'gfx[0-9a-z]*')
   case "$gfx" in gfx1030|gfx1031|gfx1032|gfx1034|gfx1035|gfx1036) ;; *) return 1;; esac
+  # the fallback gate: the /opt/rocm runtime must be the ROCm 7 series (libamdhip64.so.7.*)
+  # for the 7.2.4 swap to apply - a 10.x system runtime is kept as-is (version-agnostic since 14.12.)
   minor=$(ls /opt/rocm/lib/libamdhip64.so.7.* 2>/dev/null | sed -En 's/.*\.so\.7\.([0-9]+)\..*/\1/p' | head -1)
   case "$minor" in ''|*[!0-9]*) return 1;; esac
   [ "$minor" -ge "$ROCM_FALLBACK_LIB_MINOR_MIN" ] || return 1

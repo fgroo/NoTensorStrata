@@ -5160,6 +5160,7 @@ _WIN_AMD_DID_UNSUPPORTED = {0x7421: "gfx1034", 0x7422: "gfx1034", 0x7423: "gfx10
                             0x164E: "gfx1036"}          # Raphael: Radeon 610M
 _WIN_AMD_NAME = ((re.compile(r"\b80[456]0S\b", re.I), "gfx1151"),                   # Radeon 8060S / 8050S / 8040S
                  (re.compile(r"\bRX\s*6[78][0-9]{2}M\b", re.I), "gfx1031"),   # RX 6800M / 6850M / 6700M / 6750M - never gfx1030
+                 (re.compile(r"\bRX\s*67[05]0(?:\s*XT)?\b", re.I), "gfx1031"),   # RX 6700 / 6700 XT / 6750 XT
                  (re.compile(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b", re.I), "gfx1032"),  # RX 6600M / 6650M / 6600S / 6700S / 6800S
                  (re.compile(r"\bRX\s*76[0-9]{2}[MS]\b|\bRX\s*7700S\b|\bW\s?7500\b", re.I), "gfx1102"),  # RX 7600M / 7600S / 7700S - never gfx1101
                  (re.compile(r"\bRX\s*6[45][0-9]{2}[MS]?\b|\bRX\s*6300M\b|\bW\s?6[345]00M?\b", re.I), "gfx1034"),  # Navi 24 - unsupported, named exactly

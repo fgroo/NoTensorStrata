@@ -419,7 +419,15 @@ __device__ __forceinline__ uint32_t h2_splat(float f) {
     const hv2 h = {(_Float16)f, (_Float16)f};
     return __builtin_bit_cast(uint32_t, h);
 }
-__device__ __forceinline__ float h2_dot_f32(uint32_t a, uint32_t b, float c) { return __builtin_amdgcn_fdot2(__builtin_bit_cast(hv2, a), __builtin_bit_cast(hv2, b), c, false); }
+__device__ __forceinline__ float h2_dot_f32(uint32_t a, uint32_t b, float c) {
+#if defined(__HIP_DEVICE_COMPILE__) && !(defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__))
+    return __builtin_amdgcn_fdot2(__builtin_bit_cast(hv2, a), __builtin_bit_cast(hv2, b), c, false);
+#else
+    const hv2 ha = __builtin_bit_cast(hv2, a);
+    const hv2 hb = __builtin_bit_cast(hv2, b);
+    return fmaf((float)ha[0], (float)hb[0], fmaf((float)ha[1], (float)hb[1], c));
+#endif
+}
 __device__ __forceinline__ int sdot4_i32(int a, int b, int c) {
 #if HY4_HAVE_SDOT4
     return __builtin_amdgcn_sdot4(a, b, c, false);

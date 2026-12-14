@@ -85,8 +85,7 @@ bool igpu_fused_prompt_default(const char* gcn_arch, bool integrated, bool windo
 inline bool prompt_f16_resolve(const char* env, const char* gcn_arch, bool integrated, bool windows) {
     if (env != nullptr) return env[0] == '1';
     if (integrated) return !windows && strata::kernels::gfx_arch_is(gcn_arch, "gfx1103");
-    return strata::kernels::gfx_arch_is(gcn_arch, "gfx1030") || strata::kernels::gfx_arch_is(gcn_arch, "gfx1031") ||
-           strata::kernels::gfx_arch_is(gcn_arch, "gfx1032");
+    return strata::kernels::gfx_arch_is_discrete_rdna2(gcn_arch);
 }
 /// Whether the expert arena skips its MADV_HUGEPAGE request: `no_arena_thp` is STRATA_NO_ARENA_THP (nullptr when unset): "0" asks for the huge
 /// pages, any other value skips the request; unset leaves it to `igpu_rule` (igpu_arena_no_thp_default for this device).  `thp_always`: the

@@ -12,14 +12,14 @@ endif()
 # same wave32 / 64 KiB LDS / sudot4 family as gfx1100, on a unified-memory APU; experimental.
 set(_strata_hip_validated gfx1100 gfx1103 gfx1151 gfx1201)
 set(_strata_hip_community gfx1101 gfx1150 gfx1200)
-set(_strata_hip_unvalidated gfx1010 gfx1011 gfx1012 gfx1102 gfx1030 gfx1031 gfx1032 gfx1034 gfx1152 gfx1153 gfx1170 gfx1171 gfx1172 gfx1250)   # gfx1103: Radeon 780M iGPU; gfx1150: Strix Point 890M/880M; gfx1151: Strix Halo; gfx1152: Krackan, Radeon 860M / 840M (#1625); ROCm 10.2 adds gfx1153 (Ryzen AI 400), gfx1170/1171/1172 (RDNA3.5+/Medusa), and gfx1250 (wave32/matrix preview)
+set(_strata_hip_unvalidated gfx1010 gfx1011 gfx1012 gfx1102 gfx1030 gfx1031 gfx1032 gfx1153 gfx1170 gfx1171 gfx1172 gfx1250)   # gfx1103: Radeon 780M iGPU; gfx1150: Strix Point 890M/880M; gfx1151: Strix Halo; ROCm 10.2 adds gfx1153 (Ryzen AI 400), gfx1170/1171/1172 (RDNA3.5+/Medusa), and gfx1250 (wave32/matrix preview)
 # CMake hands HIP a ';' list, but a -DCMAKE_HIP_ARCHITECTURES typed by hand (or ROCm's own Windows tooling) may use
 # spaces, which foreach(IN LISTS) would otherwise treat as one element.
 string(REPLACE " " ";" _strata_hip_norm "${CMAKE_HIP_ARCHITECTURES}")
 set(STRATA_HIP_ARCH_LIST "")
 option(STRATA_HIP_GFX906 "Build for the Instinct MI50 / MI60 / Radeon VII (gfx906; wave64, docs/AMD_HIP.md)" OFF)
-# RDNA2 iGPUs with no Strata build: the card gets named exactly instead of landing in the generic rejection
-set(_strata_hip_igpu_reject gfx1035 gfx1036 gfx1037)   # Rembrandt 680M/660M, Mendocino 610M, Raphael 610M
+# Rejected targets: named explicitly so CMake/setup/therock stay in lockstep on both Linux and Windows
+set(_strata_hip_igpu_reject gfx1035 gfx1036 gfx1037 gfx1152)   # Rembrandt 680M/660M, Mendocino/Raphael 610M, Krackan 860M/840M
 foreach(_arch IN LISTS _strata_hip_norm)
   if(_arch STREQUAL "")
     continue()
@@ -39,10 +39,14 @@ foreach(_arch IN LISTS _strata_hip_norm)
   elseif(_base MATCHES "^(gfx7|gfx8)")
     message(FATAL_ERROR
       "Strata HIP: ${_base} is pre-RDNA GCN; Strata needs RDNA2 or newer wave32 (gfx1030 and up, gfx1100 and up)")
+  elseif(_base STREQUAL "gfx1034")
+    message(FATAL_ERROR
+      "Strata HIP: gfx1034 is Navi 24 (RX 6300 / 6400 / 6500 / Pro W6300 / W6400 / W6500M); "
+      "unsupported (too small / unvalidated; supported RX 6000 starts at gfx1030/gfx1031/gfx1032)")
   elseif(_base IN_LIST _strata_hip_igpu_reject)
     message(FATAL_ERROR
-      "Strata HIP: ${_base} is an integrated RDNA2 iGPU (Radeon 680M / 660M / 610M); Strata has no build for it - "
-      "a discrete card is required (the same card is rejected by setup and by the engine's device check)")
+      "Strata HIP: ${_base} is an unsupported integrated Radeon (680M/660M/610M/860M/840M); Strata has no build for it - "
+      "a supported discrete card or Strix Halo/Point/780M is required (rejected by setup and device checks)")
   elseif(_base IN_LIST _strata_hip_validated)
   elseif(_base IN_LIST _strata_hip_community)
     message(STATUS "Strata HIP: ${_base} was validated by community reports (docs/AMD_HIP.md)")
@@ -50,8 +54,8 @@ foreach(_arch IN LISTS _strata_hip_norm)
     message(WARNING "Strata HIP: ${_base} builds, but it is not validated on a real card yet; please report results")
   else()
     message(FATAL_ERROR
-      "Strata HIP supports wave32 gfx1100, gfx1101, gfx1200 and gfx1201 (unvalidated: ${_strata_hip_unvalidated}); "
-      "CMAKE_HIP_ARCHITECTURES is '${CMAKE_HIP_ARCHITECTURES}'")
+      "Strata HIP supports wave32 gfx1030..1032, gfx1100..1103, gfx1150, gfx1151, gfx1200, gfx1201 "
+      "(other unvalidated: ${_strata_hip_unvalidated}); CMAKE_HIP_ARCHITECTURES is '${CMAKE_HIP_ARCHITECTURES}'")
   endif()
   list(APPEND STRATA_HIP_ARCH_LIST "${_base}")
 endforeach()

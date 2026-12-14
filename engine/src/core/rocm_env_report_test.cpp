@@ -39,7 +39,7 @@ int main() {
     CHECK(line.find("runtime=7.2.53211") != std::string::npos);
     CHECK(line.find("geom=q4_lite") != std::string::npos);
 
-    // HSA_OVERRIDE_GFX_VERSION: a discrete RDNA2 sibling card on a gfx1030 build is said by name
+    // HSA_OVERRIDE_GFX_VERSION: handles both real-runtime reported gfx1030 and pre-override gfx1031
     HipStackInfo ov;
     ov.compiled_archs = "gfx1030";
     ov.gcn_arch = "gfx1031";
@@ -48,6 +48,12 @@ int main() {
     const auto ov_notes = collect_fallbacks(ov);
     CHECK(any_contains(ov_notes, "HSA_OVERRIDE_GFX_VERSION=10.3.0"));
     CHECK(any_contains(ov_notes, "the card is gfx1031"));
+
+    HipStackInfo ov_same = ov;
+    ov_same.gcn_arch = "gfx1030:xnack-";
+    const auto ov_same_notes = collect_fallbacks(ov_same);
+    CHECK(any_contains(ov_same_notes, "runtime presents device as gfx1030"));
+    CHECK(!any_contains(ov_same_notes, "the card is gfx1030"));
 
     // Windows System32 DLL shadow detection + risky override
     HipStackInfo win;

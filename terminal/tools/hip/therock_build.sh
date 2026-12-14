@@ -20,8 +20,8 @@ for a in "$@"; do
   case "$a" in --probe) PROBE=1;; --arch) prev=$a;; [0-9]*) PORT=$a;; esac
 done
 # the build follows the card in this PC, not a hardcoded gfx1030: STRATA_HIP_ARCHS / --arch (gfx1030;gfx1031;gfx1032
-# makes one binary for every discrete RDNA2 sibling); the pre-flight refuses unsupported GPUs before CMake
-[ -n "$ARCHS" ] || ARCHS=${STRATA_HIP_ARCHS:-gfx1030}
+# makes one binary for every discrete RDNA2 sibling); empty leaves auto-detection + unsupported-GPU refusal to --check-build
+[ -n "$ARCHS" ] || ARCHS=${STRATA_HIP_ARCHS:-}
 ARCHS=${ARCHS//,/;}
 if [ -z "$THEROCK" ] || [ "${THEROCK#-}" != "$THEROCK" ]; then
   BASE=${NOTENSOR_THEROCK_BASE:-}
@@ -31,11 +31,11 @@ fi
 [ -x "$THEROCK/lib/llvm/bin/clang++" ] || { echo "no TheRock tree at $THEROCK (need <tree>/lib/llvm/bin/clang++)" >&2; exit 2; }
 CLANG="$THEROCK/lib/llvm/bin/clang++"
 VER=$(basename "$THEROCK")
-echo "therock: $THEROCK ($VER) | build: $BUILD | arch: $ARCHS"
 SEL=$(PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --check-build --arch "$ARCHS" --repo-root "$ROOT" --root "$THEROCK") \
   || { echo "build refused by the GPU pre-flight (see the REFUSED lines above)" >&2; exit 2; }
 ARCHS=${SEL// /;}
-PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --root "$THEROCK" --repo-root "$ROOT" --audit >/dev/null || true
+echo "therock: $THEROCK ($VER) | build: $BUILD | arch: $ARCHS"
+PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --root "$THEROCK" --arch "${ARCHS%%;*}" --repo-root "$ROOT" --audit >/dev/null || true
 cd "$TERMINAL"
 cmake -S ../engine -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$THEROCK/lib/llvm/bin/clang" -DCMAKE_CXX_COMPILER="$CLANG" -DCMAKE_HIP_COMPILER="$CLANG" \

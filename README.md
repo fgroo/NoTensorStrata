@@ -62,8 +62,6 @@ notstrata doctor          # any time: the all-model summary; per model: notstrat
 Each model's page has the full instructions:
 **[Qwen4-35B-A3B](docs/Q40.md) · [Qwen3.8-Flash-Next](docs/Q38.md) · [Inkling-2-Mini](docs/INK.md)**.
 
-**On Windows** (build from source, no installer yet): the fork builds against TheRock's nightly ROCm and serves at Linux parity on RDNA2 - **[docs/WINDOWS.md](docs/WINDOWS.md)** (the manual flow; `terminal/tools/windows/build-windows.ps1` automates the build for the card in the machine, and RDNA2 notebook GPUs - gfx1031 / gfx1032 - are supported through the documented fallback; these builds are unvalidated on project hardware - the verification (watch the `strata: HIP [FALLBACK]:` startup lines) is yours). The setup script itself is Linux-only.
-
 ---
 
 *Fork of [Strata](https://github.com/Niko1221/Strata) by Niko1221 (MIT). [License](LICENSE).*

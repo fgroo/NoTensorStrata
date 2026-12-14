@@ -34,6 +34,7 @@ UNSUPPORTED_ARCH_REASONS = {
     "gfx1035": "an integrated Radeon 680M / 660M (Rembrandt) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1036": "an integrated Radeon 610M (Mendocino / Raphael) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1037": "an integrated Radeon - integrated Radeons are not supported (only Strix Halo is)",
+    "gfx1152": "an integrated Radeon 860M / 840M (Krackan Point) - unvalidated / unsupported (only Strix Halo gfx1151, Strix Point gfx1150, and 780M gfx1103 are supported)",
 }
 
 
@@ -216,19 +217,33 @@ def read_rocblas_version(root: Path) -> str | None:
     return None
 
 
-def read_hip_so_minor(lib_dirs: Sequence[Path]) -> tuple[str | None, int | None]:
+def read_hip_so_version(lib_dirs: Sequence[Path]) -> tuple[str | None, int | None, int | None]:
+    """Return (path, major, minor) of the highest-versioned libamdhip64.so.<major>.<minor>[...] found."""
+    best_ver: tuple[int, ...] = ()
+    best_hit: tuple[str, int, int] | None = None
     for d in lib_dirs:
         if not d.is_dir():
             continue
-        for p in sorted(d.glob("libamdhip64.so.7.*")):
+        for p in sorted(d.glob("libamdhip64.so.*")):
             try:
                 name = p.resolve().name
             except OSError:
                 name = p.name
-            m = re.search(r"libamdhip64\.so\.7\.(\d+)", name)
-            if m:
-                return str(p), int(m.group(1))
-    return None, None
+            m = re.search(r"libamdhip64\.so\.(\d+)\.(\d+)((?:\.\d+)*)", name)
+            if not m:
+                continue
+            major, minor = int(m.group(1)), int(m.group(2))
+            tail = tuple(int(x) for x in m.group(3).split(".") if x)
+            ver = (major, minor, *tail)
+            if best_hit is None or ver > best_ver:
+                best_ver = ver
+                best_hit = (str(p), major, minor)
+    return best_hit if best_hit is not None else (None, None, None)
+
+
+def read_hip_so_minor(lib_dirs: Sequence[Path]) -> tuple[str | None, int | None]:
+    path, _, minor = read_hip_so_version(lib_dirs)
+    return path, minor
 
 
 def _version_sort_key(name: str) -> tuple:
@@ -311,6 +326,7 @@ class TheRockStack:
     hip_lib_minor: int | None
     rocblas_version: str | None
     sdk_version: str | None = None
+    hip_lib_major: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -324,6 +340,7 @@ class TheRockStack:
             "lib_dirs": [str(p) for p in self.lib_dirs],
             "rocm_version": self.rocm_version or "",
             "hip_version": self.hip_version or "",
+            "hip_lib_major": self.hip_lib_major,
             "hip_lib_minor": self.hip_lib_minor,
             "rocblas_version": self.rocblas_version or "",
             "sdk_version": self.sdk_version or "",
@@ -413,7 +430,8 @@ def discover_therock(
     kpack_dir = find_kpack_dir(chosen_root)
     rocm_ver = read_rocm_core_version(chosen_root)
     hip_ver, hip_minor_hdr = read_hip_version(chosen_root)
-    _, hip_minor_so = read_hip_so_minor(lib_dirs)
+    _, hip_major_so, hip_minor_so = read_hip_so_version(lib_dirs)
+    hip_major = hip_major_so if hip_major_so is not None else (int(hip_ver.split(".", 1)[0]) if hip_ver and hip_ver.split(".", 1)[0].isdigit() else None)
     hip_minor = hip_minor_so if hip_minor_so is not None else hip_minor_hdr
     rocblas_ver = read_rocblas_version(chosen_root)
     if chosen_kind == "therock-tree" and not sdk_ver and re.match(r"^[0-9]", chosen_root.name):
@@ -433,6 +451,7 @@ def discover_therock(
         hip_lib_minor=hip_minor,
         rocblas_version=rocblas_ver,
         sdk_version=sdk_ver,
+        hip_lib_major=hip_major,
     )
 
 
@@ -483,19 +502,32 @@ def validate_hip_targets(
         selected = sorted({g["arch"] for g in pick})
         warnings.append("arch auto-selected from the host's card(s): " + ", ".join(selected))
 
-    # tree coverage: the two clean routes when a discrete RDNA2 sibling meets a gfx1030-only TheRock tree
+    # tree coverage: the two clean routes when a discrete RDNA2 sibling meets a gfx1030-only TheRock tree.
+    # In auto-detect mode (requested empty), fall back automatically to gfx1030 when installed_targets only ships gfx1030
+    # so out-of-the-box builds (e.g. build-windows.ps1 on rocm[device-gfx1030]) succeed instead of building an absent target.
     if installed_targets:
+        out_selected: list[str] = []
         for arch in selected:
             if arch in installed_targets or arch == "gfx906":
+                out_selected.append(arch)
                 continue
             base = arch.split(":", 1)[0]
             if base in ("gfx1031", "gfx1032") and "gfx1030" in installed_targets:
+                if not req:
+                    warnings.append(
+                        f"the TheRock tree ships gfx1030 code objects only, not {base}: auto-selecting gfx1030 fallback "
+                        f"(run with HSA_OVERRIDE_GFX_VERSION=10.3.0, or install device-{base} and pass --arch {base})")
+                    if "gfx1030" not in out_selected:
+                        out_selected.append("gfx1030")
+                    continue
                 warnings.append(
                     f"the TheRock tree ships gfx1030 code objects only, not {base}: either install its device-{base} package "
                     f"and build -DCMAKE_HIP_ARCHITECTURES={base}, or build for gfx1030 and run the card with "
                     "HSA_OVERRIDE_GFX_VERSION=10.3.0 (discrete RDNA2 fallback, untuned rocBLAS)")
             else:
                 warnings.append(f"the active TheRock tree does not list code objects for {arch} - the build may fail or the engine may refuse the card")
+            out_selected.append(arch)
+        selected = out_selected
     return {"selected": selected, "problems": problems, "warnings": warnings}
 
 
@@ -556,7 +588,16 @@ def audit_fallbacks(
         items.append({"code": "no_rocm_stack", "severity": "warn", "detail": "No TheRock or system ROCm installation found"})
         return items
 
-    if not win and stack.kind == "system-rocm" and stack.hip_lib_minor is not None and stack.hip_lib_minor >= 10:
+    if not win and stack.kind == "system-rocm" and stack.hip_lib_major is not None and stack.hip_lib_major >= 8:
+        items.append({
+            "code": "rocm_modern_system",
+            "severity": "info",
+            "detail": (
+                f"System libamdhip64.so.{stack.hip_lib_major}.{stack.hip_lib_minor or 0} ({stack.root}) "
+                "kept as-is (7.2.4 fallback applies to 7.10+ only)"
+            ),
+        })
+    elif not win and stack.kind == "system-rocm" and stack.hip_lib_major in (None, 7) and stack.hip_lib_minor is not None and stack.hip_lib_minor >= 10:
         fb_dir = (repo_root / "rocm-user-space" / "rocm-7.2.4" / "opt" / "rocm" / "lib") if repo_root else None
         fb_flag = e.get("NOTENSOR_ROCM_FALLBACK", "1")
         if fb_flag == "0":
@@ -611,10 +652,15 @@ def audit_fallbacks(
             "detail": f"GPU_PINNED_MIN_XFER_SIZE={e.get('GPU_PINNED_MIN_XFER_SIZE')}",
         })
     if e.get("HSA_OVERRIDE_GFX_VERSION"):
-        detail = f"HSA_OVERRIDE_GFX_VERSION={e['HSA_OVERRIDE_GFX_VERSION']} active (discrete RDNA2 card fallback)"
+        ov = e["HSA_OVERRIDE_GFX_VERSION"].strip()
+        m_ov = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", ov)
+        ov_gfx = f"gfx{int(m_ov.group(1))}{int(m_ov.group(2)):x}{int(m_ov.group(3)):x}" if m_ov else ov
+        detail = f"HSA_OVERRIDE_GFX_VERSION={ov} active (discrete RDNA2 card fallback)"
         real = (arch or "").split(":", 1)[0]
-        if real and real != e["HSA_OVERRIDE_GFX_VERSION"]:
+        if real and real != ov and real != ov_gfx:
             detail += f" - the card reports {real}"
+        elif real and real == ov_gfx:
+            detail += f" - runtime presents device as {real}"
         items.append({"code": "hsa_gfx_override", "severity": "info", "detail": detail})
     if win and e.get("STRATA_WIN_HIP_RISKY", "0") not in ("", "0"):
         items.append({"code": "win_hip_risky_on", "severity": "warn", "detail": "STRATA_WIN_HIP_RISKY=1 enables risky async/overlap paths"})

@@ -372,14 +372,14 @@ bool arch_is_gfx11_wmma() {
     return ok[dev] == 2;
 }
 
-bool arch_is_gfx1030() {
+bool arch_is_discrete_rdna2() {
     static int ok[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (ok[dev] == 0) {
         cudaDeviceProp p{};
         ok[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                   gfx_arch_is(p.gcnArchName, "gfx1030")) ? 2 : 1;
+                   gfx_arch_is_discrete_rdna2(p.gcnArchName)) ? 2 : 1;
     }
     return ok[dev] == 2;
 }
@@ -390,7 +390,7 @@ bool rdna_kq_gfx1030_enabled() {
         return v != nullptr ? (v[0] != '0' ? 1 : 0) : -1;
     }();
     if (env == 0) return false;
-    return env == 1 ? true : arch_is_gfx1030();
+    return env == 1 ? true : arch_is_discrete_rdna2();
 }
 
 }  // namespace

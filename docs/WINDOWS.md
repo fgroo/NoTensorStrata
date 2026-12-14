@@ -49,12 +49,13 @@ rocBLAS tuning table, see §5.)
   (Radeon 680M / 660M gfx1035, 610M gfx1036), wave64 GCN/CDNA (gfx9xx) and pre-RDNA GCN (gfx7xx/gfx8xx) with a
   reason; CMake rejects the same list (`engine/cmake/hip_backend.cmake`), and the engine's device check names the
   gfx1030 fallback (`HSA_OVERRIDE_GFX_VERSION=10.3.0`) when a gfx1031/gfx1032 card meets a gfx1030-only binary.
-- **The automated Windows build**: `.\tools\windows\build-windows.ps1` dot-sources `build-env.ps1`, runs the pre-flight, and builds `strata` + `tune_rocblas` for the detected arch(es) - `STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032` makes one binary for every discrete RDNA2 sibling.
-  - `python -m strata_control.therock --check-build --arch <arch>` refuses unsupported GPUs; the same check runs inside `.\tools\windows\build-windows.ps1` and `terminal/tools/hip/therock_build.sh` before CMake.
-- Large pages for the expert arena (once): `secpol.msc` → Local Policies → User Rights Assignment →
-  *Lock pages in memory* → add the account that runs the serve, then sign out and back in (the grant is a
-  user right, not an elevation; without it the engine's arena allocation fails - upstream Strata issue #1412
-  documents the exact error).
+- **The automated Windows build**: `.\terminal\tools\windows\build-windows.ps1` dot-sources `build-env.ps1`, runs the pre-flight, and builds `strata` + `tune_rocblas` for the detected arch(es) - `STRATA_HIP_ARCHS=gfx1030;gfx1031;gfx1032` makes one binary for every discrete RDNA2 sibling.
+  - `python -m strata_control.therock --check-build --arch <arch>` refuses unsupported GPUs; the same check runs inside `.\terminal\tools\windows\build-windows.ps1` and `terminal/tools/hip/therock_build.sh` before CMake.
+- Large pages for the expert arena (once): run `.\terminal\tools\windows\enable-large-pages.ps1` (self-elevates via
+  UAC and grants `SeLockMemoryPrivilege` via `secedit`, no `lanmanserver` dependency; supports `-DryRun`), or set it
+  manually in `secpol.msc` → Local Policies → User Rights Assignment → *Lock pages in memory* → add the account that
+  runs the serve, then sign out and back in (the grant is a user right, not an elevation; without it the engine's arena
+  allocation fails - upstream Strata issue #1412 documents the exact error).
 - ffmpeg on `PATH` for video: install it first (`winget install ffmpeg`); the launcher adds the winget links dir.
 - Environment: `NOTENSOR_WIN` (work dir, default `C:\notensor-windows`), `NOTENSOR_MODELS` (the models archive;
   the shared NTFS disk is drive `G:` on the Windows box).

@@ -16,10 +16,11 @@
 namespace strata::core {
 
 std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gcn_arch) {
-    if (strata::kernels::gfx_arch_is(gcn_arch, "gfx1030")) {   // the fork's measured x3d/gfx1030 table (RX 6800);
-        // STRATA_GFX1030_DEFAULTS=0 opts out. Other cards: upstream's per-arch tables below.
+    if (strata::kernels::gfx_arch_is_discrete_rdna2(gcn_arch)) {   // discrete RX 6000 table (gfx1030/1031/1032);
+        // STRATA_GFX1030_DEFAULTS=0 (or STRATA_GFX103X_DEFAULTS=0) opts out. Other cards: upstream's per-arch tables below.
         const char* off = std::getenv("STRATA_GFX1030_DEFAULTS");
-        if (off != nullptr && off[0] == '0') return {};
+        const char* off_x = std::getenv("STRATA_GFX103X_DEFAULTS");
+        if ((off != nullptr && off[0] == '0') || (off_x != nullptr && off_x[0] == '0')) return {};
         return {
         {"STRATA_GDN_HEAD", "1"},
         {"STRATA_GDN_PP", "2"},
@@ -418,9 +419,9 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     }
     if (!set.empty()) {
         std::fprintf(stderr,
-            "strata: gfx1030: %zu arch defaults active [prompt: GDN_HEAD GDN_PP=2 GDN_CONVL2 GDN_NOY CVEC_FUSE | "
+            "strata: %s: %zu arch defaults active [prompt: GDN_HEAD GDN_PP=2 GDN_CONVL2 GDN_NOY CVEC_FUSE | "
             "decode: FUSE_HITS HC_PERSIST] (STRATA_GFX1030_DEFAULTS=0 disables; active:",
-            set.size());
+            gcn_arch != nullptr ? gcn_arch : "gfx103x", set.size());
         for (size_t i = 0; i < set.size(); ++i) {
             std::fprintf(stderr, " %s", set[i].c_str() + 7);
         }

@@ -37,6 +37,19 @@
 #define STRATA_HIP_NATIVE_DOT 0
 #endif
 
+// v_dot2_f32_f16 (fdot2) exists on RDNA2+ and gfx906+, NOT on RDNA1 (gfx1010/gfx1011/gfx1012).
+// Keep sdot4 (STRATA_HIP_NATIVE_DOT) separate from fdot2 so gfx1012 uses sdot4 + scalar FP32 FMA for fdot2.
+#if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+                           defined(__gfx906__)  || defined(__gfx908__)  || defined(__gfx90a__)  || \
+                           defined(__gfx940__)  || defined(__gfx941__)  || defined(__gfx942__)  || \
+                           defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
+                           defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || \
+                           defined(__gfx1200__) || defined(__gfx1201__))
+#define STRATA_HIP_NATIVE_FDOT2 1
+#else
+#define STRATA_HIP_NATIVE_FDOT2 0
+#endif
+
 #if STRATA_HIP_NATIVE_DOT
 __device__ __forceinline__ int strata_hip_dp4a(const int a, const int b, const int c) {
     // Emits v_dot4_i32_i8 / v_dot4c_i32_i8 on gfx1030 (RDNA2).  (round 3's hip_compat dp4a already
@@ -67,7 +80,7 @@ __device__ __forceinline__ int strata_dp4a(const int a, const int b, const int c
 /// Bit-exact FP16 scale product __half2float(dw) * __low2float(ds) via v_dot2_f32_f16 on RDNA2+.
 /// Zeroes the high half of both operands so lane 1 computes +0.0h * +0.0h, avoiding v_cvt_f32_f16.
 __device__ __forceinline__ float strata_scale_mul_f16(const half dw, const half2 ds) {
-#if STRATA_HIP_NATIVE_DOT
+#if STRATA_HIP_NATIVE_FDOT2
     using f16x2_t = _Float16 __attribute__((ext_vector_type(2)));
     const uint32_t w_u32 = (uint32_t) __half_as_ushort(dw);
     const uint32_t x_u32 = __builtin_bit_cast(uint32_t, ds) & 0x0000FFFFu;
@@ -80,7 +93,7 @@ __device__ __forceinline__ float strata_scale_mul_f16(const half dw, const half2
 
 /// Bit-exact 2-way FP16 dot: float(a.x)*float(b.x) + float(a.y)*float(b.y) + c via v_dot2_f32_f16.
 __device__ __forceinline__ float strata_dot2_f32_f16(const half2 a, const half2 b, const float c = 0.0f) {
-#if STRATA_HIP_NATIVE_DOT
+#if STRATA_HIP_NATIVE_FDOT2
     using f16x2_t = _Float16 __attribute__((ext_vector_type(2)));
     return __builtin_amdgcn_fdot2(__builtin_bit_cast(f16x2_t, a),
                                   __builtin_bit_cast(f16x2_t, b), c, false);

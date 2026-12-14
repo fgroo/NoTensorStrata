@@ -1060,6 +1060,21 @@ void or_u32_rows(uint32_t* dst, const uint32_t* src, int n, void* stream) {
     check("or_u32_rows");
 }
 
+#if defined(__HIPCC__)
+bool hip_is_gfx12_or_discrete_rdna2() {
+    static int arch[64] = {};   // 0 unknown, 1 gfx12 / gfx1030..gfx1032, 2 other
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    if (arch[dev] == 0) {
+        cudaDeviceProp p{};
+        arch[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
+                     (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
+                      strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName))) ? 1 : 2;
+    }
+    return arch[dev] == 1;
+}
+#endif
+
 bool multi_block_head_ops() {
 #if defined(STRATA_HIP_GFX906)
     return false;
@@ -1070,16 +1085,7 @@ bool multi_block_head_ops() {
     }();
     if (env == 0) return false;
 #if defined(__HIPCC__)
-    static int arch[64] = {};   // 0 unknown, 1 gfx12 / gfx1030, 2 other
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    if (arch[dev] == 0) {
-        cudaDeviceProp p{};
-        arch[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                     (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
-                      strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1030"))) ? 1 : 2;
-    }
-    return arch[dev] == 1;
+    return hip_is_gfx12_or_discrete_rdna2();
 #else
     return true;
 #endif
@@ -1096,16 +1102,7 @@ bool argmax_rows_wanted() {
     }();
     if (env >= 0) return env != 0 && multi_block_head_ops();
 #if defined(__HIPCC__)
-    static int arch[64] = {};   // 0 unknown, 1 gfx12 / gfx1030, 2 other
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
-    if (arch[dev] == 0) {
-        cudaDeviceProp p{};
-        arch[dev] = (cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
-                     (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) ||
-                      strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1030"))) ? 1 : 2;
-    }
-    return arch[dev] == 1 && multi_block_head_ops();
+    return hip_is_gfx12_or_discrete_rdna2() && multi_block_head_ops();
 #else
     // sm_80 to sm_89, and sm_7x with STRATA_ARGMAX_ROWS_SM70=1: sample_tokens' greedy pick there is the one-block kernel (sm_90+ has the cluster kernel)
     static const bool want = [] {

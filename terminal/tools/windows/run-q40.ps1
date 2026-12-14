@@ -1,4 +1,4 @@
-﻿# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_WIN; this repo is found from THIS
+# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_WIN; this repo is found from THIS
 # script's own location ($PSScriptRoot), so the clone can sit anywhere. Repo convention: docs/WINDOWS.md.
 param(
     [string]$ListenHost = "127.0.0.1",
@@ -19,9 +19,15 @@ if (Test-Path "$venv\Scripts\Activate.ps1") { . "$venv\Scripts\Activate.ps1" }
 
 $repoRoot = (Resolve-Path (Join-Path $terminalDir "..")).Path
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$terminalDir;$env:PYTHONPATH" } else { $terminalDir }
+$hostGpus = $null
+try {
+    $hostRaw = & python -m strata_control.therock --host-gpus
+    if ($LASTEXITCODE -eq 0 -and $hostRaw) { $hostGpus = $hostRaw | ConvertFrom-Json }
+} catch {}
+$detectedArch = if ($hostGpus -and @($hostGpus).Count -gt 0) { (@($hostGpus)[0]).arch } else { "gfx1030" }
 $stackJson = $null
 try {
-    $stackRaw = & python -m strata_control.therock --repo-root $repoRoot --audit --json
+    $stackRaw = & python -m strata_control.therock --repo-root $repoRoot --arch $detectedArch --audit --json
     if ($LASTEXITCODE -eq 0 -and $stackRaw) { $stackJson = $stackRaw | ConvertFrom-Json }
 } catch {}
 if ($stackJson -and $stackJson.stack -and $stackJson.stack.root) {
@@ -37,12 +43,6 @@ $wingetLinks = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
 $env:PATH = "$rocmBin;$wingetLinks;" + $env:PATH
 
 # q40 + TheRock runtime environment; the card's arch is resolved, not asserted (an RX 6800M / 6700S logs gfx1031 / gfx1032 here)
-$hostGpus = $null
-try {
-    $hostRaw = & python -m strata_control.therock --host-gpus
-    if ($LASTEXITCODE -eq 0 -and $hostRaw) { $hostGpus = $hostRaw | ConvertFrom-Json }
-} catch {}
-$detectedArch = if ($hostGpus -and @($hostGpus).Count -gt 0) { (@($hostGpus)[0]).arch } else { "unknown" }
 Write-Host "run-q40: host AMD GPU arch: $detectedArch"
 $env:GPU_PINNED_MIN_XFER_SIZE = "1048576"
 $env:STRATA_L3_LOOKAHEAD = "0"

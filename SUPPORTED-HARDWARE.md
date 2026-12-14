@@ -39,20 +39,32 @@ but **you are the test**: build for your card, start the serve once, and read th
   more VRAM/BW — expected to work; the resident-expert budget scales with free VRAM.
 - **gfx1031 / gfx1032**: two supported routes — build for the card's own arch (install the
   matching TheRock `device-gfx1031` / `device-gfx1032` extra), or run a gfx1030 build with
-  `HSA_OVERRIDE_GFX_VERSION=10.3.0` (untuned rocBLAS until you tune per card, docs/WINDOWS.md §5).
+  `HSA_OVERRIDE_GFX_VERSION=10.3.0`. Both discrete SKUs now share the `gfx1030` RDNA2 kernel
+  fast paths (`iq_kernels`, `native_mmvq`, `rdna_mmvq`, `verify_kernels`) and 11-flag
+  `arch_defaults` preset (`STRATA_GFX103X_DEFAULTS=0` opts out), and the shipped
+  `terminal/tools/hip/gfx1031-rocblas-5.8.0.efafc1c1.txt` community table (20 WGPs, `mp=20`)
+  loads automatically on matching TheRock `5.8.0.efafc1c1` stacks (newer stacks run rocBLAS defaults
+  until you tune per card, docs/WINDOWS.md §5). Compile- and unit-checked across
+  `gfx1030;gfx1031;gfx1032`, **unverified on live `gfx1031`/`gfx1032` silicon here**.
   **The verification is yours**: start the serve once and read the `strata: HIP [FALLBACK]:`
   startup lines (empty = no workaround active). Less VRAM: the 12 GB class needs a smaller
   resident set. Reports back are how a card moves from unvalidated to community-validated.
+- **RDNA1 (`gfx1012`, experimental compile fallback)**: `fdot2` helpers fall back to scalar FP32
+  `fmaf` when `STRATA_HIP_NATIVE_FDOT2` is absent while preserving native `sdot4` (`dp4a`).
+  HIP object compilation verified on `gfx1012`; **runtime unverified** on real RDNA1 hardware.
 - **RDNA3 (gfx1100+)**: ships WMMA matrix instructions this engine does not use — expected to
   work via the same vector paths, unmeasured.
 
 ## Windows (shipped 13.12.2026 — build from source, no installer)
 
 The fork builds from source on Windows against TheRock's nightly ROCm and serves at Linux
-parity on the RX 6800 (validated on the owner's Windows box). `tools/windows/build-windows.ps1`
-automates the build for the detected card; the RDNA2 notebook support and the two gfx1031/gfx1032
-routes apply there too. The setup script itself is Linux-only, and the Terminal's runtime manager
-does not run on Windows yet — see docs/WINDOWS.md for the exact flow and its limits.
+parity on the RX 6800 (validated on the reference box). `tools/windows/build-windows.ps1`
+automates the TheRock Clang build for the detected card, and
+`terminal/tools/windows/enable-large-pages.ps1` grants 2 MiB `SeLockMemoryPrivilege` via UAC
+without requiring `lanmanserver` (both updated statically after 12.13.; not re-run on a live Windows
+PC after the latest edits). The RDNA2 notebook support and the two gfx1031/gfx1032 routes apply
+there too. The setup script itself is Linux-only, and the Terminal's runtime manager does not run
+on Windows yet — see docs/WINDOWS.md for the exact flow and its limits.
 
 ## Known-not-working / refused
 

@@ -360,6 +360,16 @@ int main() {
         for (const char* k : g1030) unset(k);
         CHECK(apply_arch_defaults("gfx1030", false).empty());   // the table's own opt-out
         unset("STRATA_GFX1030_DEFAULTS");
+        // Discrete RDNA2 siblings (gfx1031, gfx1032) share the exact same 11-switch defaults; Navi 24 / iGPUs / RDNA1 stay empty
+        for (const char* a : {"gfx1031", "gfx1032", "gfx1031:xnack-"}) {
+            for (const char* k : g1030) unset(k);
+            CHECK(apply_arch_defaults(a, false).size() == 11);
+        }
+        put("STRATA_GFX103X_DEFAULTS", "0");
+        for (const char* k : g1030) unset(k);
+        CHECK(apply_arch_defaults("gfx1031", false).empty());
+        unset("STRATA_GFX103X_DEFAULTS");
+        for (const char* a : {"gfx1034", "gfx1035", "gfx1036", "gfx1012"}) CHECK(arch_default_env(a).empty());
     }
     // gfx12: a discrete RDNA4 card gets its own twelve switches (five prompt, seven decode); a second call has nothing to do
     const char* g12[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP",  "STRATA_GDN_CONVL2",    "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",

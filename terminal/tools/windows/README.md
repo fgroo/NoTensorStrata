@@ -17,6 +17,8 @@ The launchers locate this repo from their own position - clone it anywhere. Only
 |---|---|
 | `vcvars_env.cmd` | prints the VS 2022 Build Tools environment (called by `build-env.ps1`, which looks next to itself first) |
 | `build-env.ps1` | the build shell: strips the stray `"` some installs leave in `PATH`, imports vcvars, activates the TheRock venv, sets `ROCM_HOME` / `HIP_PATH` / `PATH` (`rocm-sdk path`) - dot-source it before `cmake` |
+| `build-windows.ps1` | builds `strata` + `tune_rocblas` via TheRock Clang after running `therock --check-build` |
+| `enable-large-pages.ps1` | grants `SeLockMemoryPrivilege` via `secedit` + UAC (no `lanmanserver` needed; `-DryRun` supported) |
 | `run-q40.ps1` | starts the q40 serve (DFlash2, TheRock rocBLAS tuning, vision + video) on `-Port` (default 8080) with the winner posture of the 12.12. sweep (`STRATA_SH_STREAM=0`, `STRATA_VERIFY_ASYNC_LAUNCH=1`, `GPU_ENABLE_PAL_SDMA=1`, `--vram-reserve-mib 1408`) |
 | `run-q40-1m.ps1` | the same with `--max-context 1048576` (KV streaming: 32,768 cells resident per QSA layer, the rest pinned RAM) |
 | `bench_windows_tuning.py` | the posture sweep of the 12.12. record (starts the engine itself, parses the serve log) - the reproducer; reads the model paths from `NOTENSOR_MODELS` |

@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -71,6 +72,34 @@ int main() {
         strata::prefill::rocblas_tuning::Table other_version, other_arch;
         CHECK(!other_version.load(path, t.arch, "5.6.0.8d1ae90e", err));   // a non-matching rocBLAS build just does not load
         CHECK(!other_arch.load(path, "gfx1031", t.version, err));
+    }
+
+    // gfx1031 (RX 6800M, 20 WGP) rocBLAS 5.8.0.efafc1c1 table with optional mp=20 header token
+    {
+        const std::string p1031 = "../terminal/tools/hip/gfx1031-rocblas-5.8.0.efafc1c1.txt";
+        std::string err;
+        strata::prefill::rocblas_tuning::Table t1031;
+        CHECK(t1031.load(p1031, "gfx1031", "5.8.0.efafc1c1", err));
+        CHECK(t1031.rows().size() == 80 && t1031.mp() == 20);
+        CHECK(ac::rocblas_table_allowed("gfx1031", "5.8.0.efafc1c1"));
+        CHECK(!t1031.load(p1031, "gfx1030", "5.8.0.efafc1c1", err));
+
+        // Reject malformed or duplicate optional header tokens in rocblas_tuning.hpp
+        const auto tmp = std::filesystem::temp_directory_path() / "strata_rocblas_hdr_test.txt";
+        for (const char* bad_hdr : {
+                 "STRATA_ROCBLAS_TUNING_V1 gfx1031 5.8.0.efafc1c1 mp=0\n",
+                 "STRATA_ROCBLAS_TUNING_V1 gfx1031 5.8.0.efafc1c1 mp=abc\n",
+                 "STRATA_ROCBLAS_TUNING_V1 gfx1031 5.8.0.efafc1c1 mp=20 mp=20\n",
+                 "STRATA_ROCBLAS_TUNING_V1 gfx1031 5.8.0.efafc1c1 foo=bar\n",
+             }) {
+            {
+                std::ofstream out(tmp);
+                out << bad_hdr << "f16o 256 8192 256 256 default\n";
+            }
+            CHECK(!t1031.load(tmp.string(), "gfx1031", "5.8.0.efafc1c1", err));
+        }
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
     }
 
     // the dot product (device code): the build option decides; the intrinsics header carries the guard

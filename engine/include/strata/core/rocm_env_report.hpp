@@ -87,8 +87,24 @@ inline std::vector<std::string> collect_fallbacks(const HipStackInfo& info) {
     }
     if (!info.hsa_override_gfx.empty()) {
         const std::string real = info.gcn_arch.substr(0, info.gcn_arch.find(':'));
+        std::string ov_gfx = info.hsa_override_gfx;
+        // Convert dotted HSA_OVERRIDE_GFX_VERSION ("10.3.0" -> "gfx1030") to match gcnArchName formatting.
+        const size_t d1 = ov_gfx.find('.');
+        const size_t d2 = d1 != std::string::npos ? ov_gfx.find('.', d1 + 1) : std::string::npos;
+        if (d1 != std::string::npos && d2 != std::string::npos) {
+            try {
+                const int maj = std::stoi(ov_gfx.substr(0, d1));
+                const int min = std::stoi(ov_gfx.substr(d1 + 1, d2 - d1 - 1));
+                const int step = std::stoi(ov_gfx.substr(d2 + 1));
+                std::ostringstream g;
+                g << "gfx" << maj << std::hex << min << step;
+                ov_gfx = g.str();
+            } catch (...) {}
+        }
         std::string note = "HSA_OVERRIDE_GFX_VERSION=" + info.hsa_override_gfx + " active (discrete RDNA2 card fallback)";
-        if (!real.empty() && real != info.hsa_override_gfx)
+        if (!real.empty() && real == ov_gfx)
+            note += " - runtime presents device as " + real;
+        else if (!real.empty() && real != info.hsa_override_gfx)
             note += " - the card is " + real + ", the runtime presents it as " + info.hsa_override_gfx;
         out.push_back(note);
     }
