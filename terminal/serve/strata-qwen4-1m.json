@@ -50,7 +50,7 @@
     "--kv-resident",
     "32768",
     "--conversation-cache-slots",
-    "16",
+    "4",
     "--conversation-spill-persist"
   ],
   "cwd": ".",

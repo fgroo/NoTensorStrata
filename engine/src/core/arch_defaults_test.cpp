@@ -339,11 +339,28 @@ int main() {
     put("STRATA_IGPU_PROMPT_SET", "0");
     CHECK(igpu_default_env("gfx1103", true).empty());
     put("STRATA_IGPU_PROMPT_SET", "1");
-    // apply: an unconfigured discrete card (gfx1030) sets nothing, an iGPU sets the five, a switch the user set (even to 0) is kept
+    // apply: an iGPU sets the five, a switch the user set (even to 0) is kept
     // (discrete RDNA3 gfx1100/1101/1102 has its own suite in gfx11_extra.hpp, tested in gfx11_extra_test)
     const char* five[] = {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"};
     for (const char* k : five) unset(k);
-    CHECK(apply_arch_defaults("gfx1030", false).empty());
+    // the fork's measured gfx1030 table (arch_defaults.cpp; shipped at the 12.13 release, gate-passed): the
+    // upstream-era "gfx1030 sets nothing" expectation predates it - assert the exact shipped set instead
+    const char* g1030[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP", "STRATA_GDN_CONVL2", "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",
+                           "STRATA_FUSE_HITS", "STRATA_HC_PERSIST", "STRATA_ROUTE_WIN", "STRATA_SMALL_UNR", "STRATA_GDN_SPLIT", "STRATA_RDNA_KQ_ALL"};
+    for (const char* k : g1030) unset(k);
+    {
+        const auto g1030set = apply_arch_defaults("gfx1030", false);
+        CHECK(g1030set.size() == 11);
+        for (const char* k : g1030) {
+            CHECK(std::getenv(k) != nullptr);
+            const bool pp = std::strcmp(k, "STRATA_GDN_PP") == 0, unr = std::strcmp(k, "STRATA_SMALL_UNR") == 0;
+            CHECK(std::string(std::getenv(k)) == (pp ? "2" : unr ? "3" : "1"));
+        }
+        put("STRATA_GFX1030_DEFAULTS", "0");
+        for (const char* k : g1030) unset(k);
+        CHECK(apply_arch_defaults("gfx1030", false).empty());   // the table's own opt-out
+        unset("STRATA_GFX1030_DEFAULTS");
+    }
     // gfx12: a discrete RDNA4 card gets its own twelve switches (five prompt, seven decode); a second call has nothing to do
     const char* g12[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP",  "STRATA_GDN_CONVL2",    "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",
                          "STRATA_ATTN_LANECELL", "STRATA_ATTN_MERGE_V2", "STRATA_TSUM", "STRATA_EXPDEC"};

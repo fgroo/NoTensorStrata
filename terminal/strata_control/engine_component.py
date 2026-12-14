@@ -699,12 +699,25 @@ def _drm_vendor_backend(root: str = "/sys/class/drm") -> str | None:
 WIN_AMD_DEVICE_ARCH = {0x744C: "gfx1100", 0x7448: "gfx1100", 0x745E: "gfx1100", 0x747E: "gfx1101", 0x7480: "gfx1102",
                        0x7590: "gfx1200", 0x7550: "gfx1201", 0x7551: "gfx1201",
                        0x73BF: "gfx1030", 0x73AF: "gfx1030", 0x73A5: "gfx1030", 0x73A1: "gfx1030", 0x73DF: "gfx1031",
-                       0x73FF: "gfx1032", 0x73EF: "gfx1032", 0x73E3: "gfx1032"}
+                       0x73FF: "gfx1032", 0x73EF: "gfx1032", 0x73E3: "gfx1032",
+                       # notebook / workstation RDNA2 and Navi 33 SKUs (verified against /usr/share/hwdata/pci.ids): the
+                       # mobile cards were invisible before (an RX 6600M came out "unknown (PCI 73f0)" and was rejected
+                       # as unknown instead of by its arch, #881's notebook follow-ups)
+                       0x73A2: "gfx1030", 0x73A3: "gfx1030", 0x73AB: "gfx1030",          # Navi 21: Pro W6900X / W6800 / W6800X Duo
+                       0x73C3: "gfx1031",                                                # bare Navi 22 (6700 XT family)
+                       0x73E1: "gfx1032",                                                # Navi 23: Pro W6600M
+                       0x73F0: "gfx1102", 0x7483: "gfx1102", 0x7489: "gfx1102"}          # Navi 33: 7600M XT / 7600M / W7500
+#: PCI ids of cards Strata knows by exact arch but has no build for: a rejected card is named by what it is, never
+#: "unknown (PCI ...)" (the same table in setup.py as _WIN_AMD_DID_UNSUPPORTED; test_engine_component.py keeps the two equal)
+WIN_AMD_UNSUPPORTED_ARCH = {0x7421: "gfx1034", 0x7422: "gfx1034", 0x7423: "gfx1034", 0x7424: "gfx1034", 0x743F: "gfx1034",
+                            0x1681: "gfx1035",          # Rembrandt: Radeon 680M / 660M
+                            0x1506: "gfx1036",          # Mendocino: Radeon 610M
+                            0x164E: "gfx1036"}          # Raphael: Radeon 610M
 WIN_AMD_UMA_IDS = {0x1586: "gfx1151",                                   # Strix Halo (8060S/8050S/8040S): unified memory, supported
                    0x150E: "gfx1150",                                   # Strix Point (890M/880M): unified memory, supported
                    0x15BF: "gfx1103", 0x15C8: "gfx1103", 0x164F: "gfx1103",  # Phoenix (780M/760M/740M): unified memory, supported
                    0x1900: "gfx1103", 0x1901: "gfx1103"}                # Hawk Point (780M/760M): unified memory, supported
-WIN_AMD_IGPU_IDS = {0x1114, 0x1902, 0x164E, 0x1681, 0x1638, 0x1636, 0x15D8, 0x15E7}
+WIN_AMD_IGPU_IDS = {0x1114, 0x1902, 0x164E, 0x1681, 0x1506, 0x1638, 0x1636, 0x15D8, 0x15E7}
 _WIN_DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 
 
@@ -721,6 +734,20 @@ def gfx_from_name(name: str) -> str:
         return "gfx1201"
     if re.search(r"\bRX 906\d\b|\bR96\d\d\b|\bAI PRO R96", text):
         return "gfx1200"
+    # mobile SKUs first: the plain RX 6xxx / 7xxx matches below must never swallow them (an RX 6800M is gfx1031, not
+    # gfx1030; an RX 7700S is gfx1102, not gfx1101; #881's notebook family)
+    if re.search(r"\bRX\s*6[78][0-9]{2}M\b", text):
+        return "gfx1031"                                   # RX 6800M / 6850M / 6700M / 6750M (Navi 22)
+    if re.search(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b", text):
+        return "gfx1032"                                   # RX 6600M / 6650M / 6600S / 6700S / 6800S (Navi 23)
+    if re.search(r"\bRX\s*76[0-9]{2}[MS]\b|\bRX\s*7700S\b|\bW\s?7500\b", text):
+        return "gfx1102"                                   # RX 7600M / 7600S / 7700S / W7500 (Navi 33)
+    if re.search(r"\bRX\s*6[45][0-9]{2}[MS]?\b|\bRX\s*6300M\b|\bW\s?6[345]00M?\b", text):
+        return "gfx1034"                                   # RX 6300M / 6400 / 6500M / 6550M / W6300-W6500 (Navi 24: unsupported)
+    if re.search(r"\b680M\b|\b660M\b", text):
+        return "gfx1035"                                   # Rembrandt integrated (unsupported)
+    if re.search(r"\b610M\b", text):
+        return "gfx1036"                                   # Mendocino / Raphael integrated (unsupported)
     found = re.search(r"\b(?:RX |W)(7[5-9]\d\d)\b", text)
     if found:
         series = int(found.group(1)) // 100

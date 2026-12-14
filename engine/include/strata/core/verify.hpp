@@ -37,9 +37,12 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "strata/core/stap_v2.hpp"
 
 namespace strata::core {
 
@@ -749,8 +752,14 @@ private:
     cudaEvent_t tap_ev_ = nullptr;
     float* h_tap_ = nullptr;     float* m_tap_ = nullptr;       ///< the mapped copy of tap_dev_
     std::FILE* tap_file_ = nullptr;
+    std::unique_ptr<strata::core::StapV2Writer> tap_v2_;
+    bool tap_v2_logits_ = false;
+    std::vector<float> tap_logits_host_;          ///< STRATA_TAP_LOGITS=1 host scratch ([max_t * n_vocab])
     bool tap_split_ = false;                      ///< STRATA_TAP_FILE on a layer split - this (first) stage gathers the chain's taps to the host
     std::vector<float> tap_split_host_;           ///< [max_t][all taps][n_embd]
+    bool tap_active() const noexcept { return tap_file_ != nullptr || tap_v2_ != nullptr; }
+    bool open_tap_writer(const char* path, const std::vector<int>& layers, int64_t n_embd, bool allow_logits,
+                         std::string& err);
     void tap_write(int T, const int32_t* tokens, int64_t pos0);
     uint32_t* h_nf_ = nullptr;   uint32_t* m_nf_ = nullptr;     // #879: kVerifyMaxT * kNonfiniteBlocks flags
     int nf_row_ = -1;                     ///< nonfinite_row()

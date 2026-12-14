@@ -1,0 +1,78 @@
+#include "strata/core/rocm_env_report.hpp"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
+
+static bool any_contains(const std::vector<std::string>& v, const char* needle) {
+    for (const auto& s : v) if (s.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+int main() {
+    using namespace strata::core::rocm_report;
+
+    CHECK(format_hip_version(71926494) == "7.19.26494");
+    CHECK(format_hip_version(70253211) == "7.2.53211");
+    CHECK(format_hip_version(0) == "unknown");
+
+    // Linux 7.2.4 fallback active on RDNA2 without rocBLAS tuning
+    HipStackInfo fb;
+    fb.is_windows = false;
+    fb.compiled_archs = "gfx1030";
+    fb.geometry = "q4_lite";
+    fb.gcn_arch = "gfx1030:xnack-";
+    fb.runtime_version = 70253211;
+    fb.driver_version = 70253211;
+    fb.hip_lib_path = "/repo/rocm-user-space/rocm-7.2.4/opt/rocm/lib/libamdhip64.so.7";
+    fb.hsa_enable_sdma = "0";
+    const auto fb_notes = collect_fallbacks(fb);
+    CHECK(any_contains(fb_notes, "7.2.4 fallback path"));
+    CHECK(any_contains(fb_notes, "HSA_ENABLE_SDMA=0"));
+    CHECK(any_contains(fb_notes, "STRATA_ROCBLAS_TUNING unset"));
+
+    const std::string line = format_summary_line(fb);
+    CHECK(line.find("arch=gfx1030:xnack-") != std::string::npos);
+    CHECK(line.find("runtime=7.2.53211") != std::string::npos);
+    CHECK(line.find("geom=q4_lite") != std::string::npos);
+
+    // HSA_OVERRIDE_GFX_VERSION: a discrete RDNA2 sibling card on a gfx1030 build is said by name
+    HipStackInfo ov;
+    ov.compiled_archs = "gfx1030";
+    ov.gcn_arch = "gfx1031";
+    ov.runtime_version = 71926494;
+    ov.hsa_override_gfx = "10.3.0";
+    const auto ov_notes = collect_fallbacks(ov);
+    CHECK(any_contains(ov_notes, "HSA_OVERRIDE_GFX_VERSION=10.3.0"));
+    CHECK(any_contains(ov_notes, "the card is gfx1031"));
+
+    // Windows System32 DLL shadow detection + risky override
+    HipStackInfo win;
+    win.is_windows = true;
+    win.gcn_arch = "gfx1030";
+    win.runtime_version = 71926494;
+    win.hip_lib_path = "C:\\Windows\\System32\\amdhip64_7.dll";
+    win.win_hip_risky = "1";
+    win.rocblas_tuning = "tools\\hip";
+    const auto win_notes = collect_fallbacks(win);
+    CHECK(any_contains(win_notes, "System32 HIP DLL"));
+    CHECK(any_contains(win_notes, "STRATA_WIN_HIP_RISKY=1"));
+    CHECK(!any_contains(win_notes, "STRATA_ROCBLAS_TUNING unset"));
+
+    // Clean Linux TheRock 10.4+ with kpack & tuning: zero fallbacks
+    HipStackInfo clean;
+    clean.is_windows = false;
+    clean.gcn_arch = "gfx1030";
+    clean.runtime_version = 71926494;
+    clean.hip_lib_path = "/opt/therock/10.4.0a20261212/lib/libamdhip64.so.7";
+    clean.kpack_path = "/opt/therock/10.4.0a20261212/.kpack/blas_lib_gfx1030.kpack";
+    clean.rocblas_tuning = "/repo/terminal/tools/hip/gfx1030-rocblas-5.10.0.bbbcf44c3-q4lite.txt";
+    CHECK(collect_fallbacks(clean).empty());
+
+    if (fails == 0) std::printf("rocm_env_report_test: all checks passed\n");
+    return fails == 0 ? 0 : 1;
+}
+

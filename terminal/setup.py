@@ -4640,7 +4640,9 @@ AMD_IGPU_PCI = {0x1586: "gfx1151",                                    # Strix Ha
                 0x150E: "gfx1150",                                    # Strix Point: Radeon 880M / 890M
                 0x1114: "gfx1152", 0x1902: "gfx1152",                 # Krackan Point (Krackan2): Radeon 840M / 860M
                 0x15BF: "gfx1103", 0x15C8: "gfx1103", 0x164F: "gfx1103",   # Phoenix: Radeon 740M / 760M / 780M
-                0x1900: "gfx1103", 0x1901: "gfx1103"}                 # Hawk Point
+                0x1900: "gfx1103", 0x1901: "gfx1103",                 # Hawk Point
+                0x1681: "gfx1035",                                    # Rembrandt: Radeon 680M / 660M (unsupported)
+                0x1506: "gfx1036", 0x164E: "gfx1036"}                 # Mendocino / Raphael: Radeon 610M (unsupported)
 STRIX_HALO_BY_SIMDS = {80: "8060S", 64: "8050S", 32: "8040S"}   # KFD simd_count (2 per CU): 40 / 32 / 16 CUs
 UMA_OS_LEFT_GB = 6             # the share of the unified memory kept for the OS: what the engine's device_free_bytes() leaves
 
@@ -4912,8 +4914,8 @@ def gfx1150_notes(gpu, ram) -> list[str]:
              f"seen by the OS + a {gpu.get('dedicated_gb', 0.0):.1f} GB BIOS carve-out), so the model's experts live in "
              "that pool and the expert cache is sized from the memory the OS can give back."]
     notes.append("  " + ("The engine is compiled here for gfx1150" if not WIN else
-                         "Windows has no ready-made engine for gfx1150: build one with STRATA_HIP_ARCHS=gfx1150 "
-                         "tools\\hip\\build_windows.bat and start setup with --prebuilt dist\\")
+                         "Windows has no ready-made engine for gfx1150: build one with tools\\windows\\build-windows.ps1 "
+                         "(STRATA_HIP_ARCHS=gfx1150) and start setup with --prebuilt dist\\")
                  + " (experimental opt-in, STRATA_EXPERIMENTAL_GFX1150=1, unvalidated: docs/AMD_HIP.md).")
     if not WIN and gpu.get("shared_gb", 0) < 0.75 * ram - 1:
         notes.append(f"!the GPU can reach {gpu.get('shared_gb', 0):.0f} GB of shared memory (the GTT pool; the kernel's "
@@ -5053,8 +5055,19 @@ def amd_gpus(sysfs="/sys"):
     return found
 
 
+#: the unsupported architectures a card can be named as exactly, with the reason a user can act on
+AMD_UNSUPPORTED_REASONS = {
+    "gfx1034": "Navi 24 (RX 6300 / 6400 / 6500 / Pro W6300 / W6400 / W6500M): too small for the models",
+    "gfx1035": "an integrated Radeon 680M / 660M (Rembrandt) - integrated Radeons are not supported (only Strix Halo is)",
+    "gfx1036": "an integrated Radeon 610M (Mendocino / Raphael) - integrated Radeons are not supported (only Strix Halo is)",
+    "gfx1037": "an integrated Radeon - integrated Radeons are not supported (only Strix Halo is)",
+}
+
+
 def amd_problem(g):
     if g["arch"] not in AMD_ARCHS:
+        if g["arch"] in AMD_UNSUPPORTED_REASONS:
+            return f"not supported - {g['arch']} - {AMD_UNSUPPORTED_REASONS[g['arch']]}"
         return (f"not supported - Strata's AMD backend runs on {AMD_CARDS} only, this is {g['arch']}"
                 + (" (an integrated Radeon, not Strix Halo)" if g["arch"] in ("gfx1150", "gfx1152", "gfx1103") else ""))
     if g.get("cannot_run"):                            # Windows: the installed engine's own check (--list-devices)
@@ -5133,8 +5146,25 @@ _WIN_AMD_DID = {0x744C: "gfx1100", 0x7448: "gfx1100", 0x745E: "gfx1100",        
                 0x73A1: "gfx1030",                                                  # Radeon Pro V620
                 0x73DF: "gfx1031",                                                  # RX 6700 XT / 6750 XT / 6800M (#881)
                 0x73FF: "gfx1032", 0x73EF: "gfx1032", 0x73E3: "gfx1032",            # RX 6600 / 6600 XT / 6650 XT, PRO W6600 (Navi 23)
+                0x73A2: "gfx1030", 0x73A3: "gfx1030", 0x73AB: "gfx1030",            # Navi 21: Pro W6900X / W6800 / W6800X Duo
+                0x73C3: "gfx1031",                                                  # bare Navi 22 (the 6700 XT family)
+                0x73E1: "gfx1032",                                                  # Navi 23: Pro W6600M
+                0x73F0: "gfx1102", 0x7483: "gfx1102", 0x7489: "gfx1102",            # Navi 33: RX 7600M XT / 7600M / Pro W7500
                 **AMD_IGPU_PCI}                                                     # Ryzen APUs: 0x1586 = Strix Halo (gfx1151)
+# Cards an exact arch is known for but no Strata build exists: a rejected card is named by what it is, never
+# "unknown (PCI 7421)" (the notebook-issue follow-up; the same table in strata_control/engine_component.py as
+# WIN_AMD_UNSUPPORTED_ARCH, test_engine_component.py keeps the two equal).  Names from /usr/share/hwdata/pci.ids.
+_WIN_AMD_DID_UNSUPPORTED = {0x7421: "gfx1034", 0x7422: "gfx1034", 0x7423: "gfx1034", 0x7424: "gfx1034", 0x743F: "gfx1034",
+                            0x1681: "gfx1035",          # Rembrandt: Radeon 680M / 660M
+                            0x1506: "gfx1036",          # Mendocino: Radeon 610M
+                            0x164E: "gfx1036"}          # Raphael: Radeon 610M
 _WIN_AMD_NAME = ((re.compile(r"\b80[456]0S\b", re.I), "gfx1151"),                   # Radeon 8060S / 8050S / 8040S
+                 (re.compile(r"\bRX\s*6[78][0-9]{2}M\b", re.I), "gfx1031"),   # RX 6800M / 6850M / 6700M / 6750M - never gfx1030
+                 (re.compile(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b", re.I), "gfx1032"),  # RX 6600M / 6650M / 6600S / 6700S / 6800S
+                 (re.compile(r"\bRX\s*76[0-9]{2}[MS]\b|\bRX\s*7700S\b|\bW\s?7500\b", re.I), "gfx1102"),  # RX 7600M / 7600S / 7700S - never gfx1101
+                 (re.compile(r"\bRX\s*6[45][0-9]{2}[MS]?\b|\bRX\s*6300M\b|\bW\s?6[345]00M?\b", re.I), "gfx1034"),  # Navi 24 - unsupported, named exactly
+                 (re.compile(r"\b680M\b|\b660M\b", re.I), "gfx1035"),
+                 (re.compile(r"\b610M\b", re.I), "gfx1036"),
                  (re.compile(r"\b8[89]0M\b", re.I), "gfx1150"),                     # Radeon 890M / 880M
                  (re.compile(r"\b8[46]0M\b", re.I), "gfx1152"),                     # Radeon 860M / 840M
                  (re.compile(r"\b7[468]0M\b", re.I), "gfx1103"),                    # Radeon 780M / 760M / 740M
@@ -5238,6 +5268,8 @@ def win_amd_arch(device_id: int | None, name: str) -> str:
     (an integrated Radeon, an older card)."""
     if device_id in _WIN_AMD_DID:
         return _WIN_AMD_DID[device_id]
+    if device_id in _WIN_AMD_DID_UNSUPPORTED:
+        return _WIN_AMD_DID_UNSUPPORTED[device_id]
     return next((a for rx, a in _WIN_AMD_NAME if rx.search(name or "")), "")
 
 
@@ -5570,7 +5602,7 @@ def get_prebuilt_hip(url_base, gpu, updating=False) -> Path | None:
             why = (f"it is built for {', '.join(arch_names(meta.get('archs'))) or 'other GPUs'} and has no gfx1151 code: your "
                    f"{gpu['name']} (Strix Halo) needs a ready-made engine from Strata 0.1.40 or newer, whose zip is "
                    "built for gfx1151 too.  Until then: the Linux guide docs/STRIX_HALO.md, or compile the engine "
-                   "here with tools\\hip\\build_windows.bat (its default list has gfx1151) and start setup with "
+                   "here with tools\\windows\\build-windows.ps1 (STRATA_HIP_ARCHS=gfx1151) and start setup with "
                    "--prebuilt <its dist folder>")
     if why:
         warn(f"the ready-made AMD engine at {base} cannot be used: {why}")
@@ -9820,8 +9852,9 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
         eng = None if a.build else get_prebuilt_hip(a.prebuilt, gpu)
         if eng is None:
             fail("no ready-made AMD engine for this Strata version" + (" (--build)" if a.build else ""),
-                 "compiling it on Windows: tools\\hip\\build_windows.bat makes strata-windows-x64-hip.zip, then run "
-                 "START-HERE.bat --backend hip --prebuilt <its dist folder> (docs/AMD_HIP.md)")
+                 "compiling it on Windows: tools\\windows\\build-windows.ps1 builds the engine for the card in this PC "
+                 "(auto-detected; STRATA_HIP_ARCHS overrides), then run START-HERE.bat --backend hip "
+                 "--prebuilt <its build folder> (docs/WINDOWS.md)")
         gpu = hip_card(eng, gpu, amd)
         a.gpu = gpu["index"] if gpu["count"] > 1 else a.gpu
     else:

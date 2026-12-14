@@ -6377,12 +6377,14 @@ class Service:
                 print(f"[strata] could not save the shared settings: {e}", flush=True)
         return self.shared
 
-    def system_one_request(self, req: dict) -> dict:
+    def system_one_request(self, req: dict) -> tuple[dict, dict]:
         """06.12. System One Mode (serve/system_one.py), before with_shared fills the default level.  The conversation is
         the request's `user` (the conversation cache's key too; None = one shared state for clients that send none).  A
         request names the mode -> enter (its turn renders thinking-off: effort_kwargs); while active every request is a
         signal; `system_one_exit: true` is the exit tool; a timed-out mode lapses.  The exit and the lapse rewrite THIS
-        request's level to the restored one when it names none; the reply's `strata_system_one` block says what happened."""
+        request's level to the restored one when it names none; the reply's `strata_system_one` block says what happened.
+        The block is RETURNED with the request, never parked on the Service: two clients generating at once each read
+        their own conversation's block (13.12.: a field on the shared Service handed one client the other's state)."""
         so = self.system_one
         user = req.get("user")
         given = req.get("reasoning_effort")
@@ -6394,8 +6396,7 @@ class Service:
                 so.enter(user)
                 print(f"[strata] system one: entered (user={user!r}); exits: the exit tool, or {so.timeout_s:.0f} s without a signal", flush=True)
             so.signal(user)
-            self._system_one_reply = so.report(user)
-            return req
+            return req, so.report(user)
         so.remember(user, given)
         changed = None
         if req.get(system_one.EXIT_FIELD):
@@ -6411,12 +6412,7 @@ class Service:
             if restore is not None:
                 req = dict(req)
                 req["reasoning_effort"] = restore
-        self._system_one_reply = so.report(user, changed)
-        return req
-
-    def system_one_report(self) -> dict:
-        """The `strata_system_one` block of a reply (set by system_one_request; an empty report when none ran)."""
-        return getattr(self, "_system_one_reply", None) or self.system_one.report(None)
+        return req, so.report(user, changed)
 
     def effort_default(self) -> str | None:  # (see also thinking_level_line, the start-up line that says the same)
         """The thinking level of a request that names none: the Chat settings shared with apps first, then the config's
@@ -9675,7 +9671,7 @@ def make_handler(svc: Service):
                 items.close()
 
         def _openai(self, req):
-            req = svc.system_one_request(req)              # 06.12.: System One Mode - enter / signal / exit before the level resolves
+            req, so_report = svc.system_one_request(req)   # 06.12.: System One Mode - enter / signal / exit before the level resolves
             req = svc.with_shared(req, "openai")
             bias_api.normalize(req.get("logit_bias"), len(getattr(svc.tok, "tokens", ())) or None)
             messages, tools, kw = openai_to_messages(req)
@@ -9739,7 +9735,7 @@ def make_handler(svc: Service):
             chunks = openai_notice_chunks(chunks, svc, self._no_notice_asked())
             if not req.get("stream"):
                 reply = openai_collect(chunks)
-                reply["strata_system_one"] = svc.system_one_report()     # 06.12.: System One Mode - the plugin reads this
+                reply["strata_system_one"] = so_report             # 06.12.: System One Mode - the plugin reads this
                 return self._json(200, reply)
             self._sse()
             # OpenAI's streaming contract: with "stream_options": {"include_usage": true} the usage rides in its own
@@ -9755,7 +9751,7 @@ def make_handler(svc: Service):
                     if c is None:
                         self.wfile.write(b": keep-alive\n\n")      # an SSE comment: clients ignore it
                     elif c.get("usage") is not None:
-                        c = {**c, "strata_system_one": svc.system_one_report()}   # 06.12.: the mode's block rides the usage chunk
+                        c = {**c, "strata_system_one": so_report}   # 06.12.: the mode's block rides the usage chunk
                         reported = True
                         if not split_usage:
                             self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
@@ -9770,7 +9766,7 @@ def make_handler(svc: Service):
                     self.wfile.flush()
                 if not reported:
                     self.wfile.write(b"data: " + json.dumps({"id": "", "object": "chat.completion.chunk", "created": 0,
-                        "model": req.get("model", ""), "choices": [], "strata_system_one": svc.system_one_report()},
+                        "model": req.get("model", ""), "choices": [], "strata_system_one": so_report},
                         ensure_ascii=False).encode() + b"\n\n")           # a stream without a usage chunk still tells the mode
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:

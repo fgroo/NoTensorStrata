@@ -54,9 +54,15 @@ std::string arch_problem(const cudaDeviceProp& p, int ordinal) {
     const std::string arch = base_arch(p.gcnArchName);
     const std::string card = "GPU " + std::to_string(ordinal) + " (" + p.name + ", " + arch + ")";
     if (!compiled_for(arch)) {
-        return card + " is not an architecture this Strata engine was compiled for (" + STRATA_HIP_ARCHS +
+        std::string msg = card + " is not an architecture this Strata engine was compiled for (" + STRATA_HIP_ARCHS +
                "); compile it for this card (./setup.sh --backend hip, or -DCMAKE_HIP_ARCHITECTURES=" + arch +
                ", docs/AMD_HIP.md) or choose another GPU with HIP_VISIBLE_DEVICES";
+        // a discrete RDNA2 sibling runs a gfx1030 build as-is through the driver's arch override (untuned rocBLAS);
+        // say so instead of leaving the notebook owner with a rebuild-only answer (#881's notebook follow-ups)
+        const bool rdna2_sibling = (arch.rfind("gfx1031", 0) == 0 || arch.rfind("gfx1032", 0) == 0);
+        if (rdna2_sibling && std::string(STRATA_HIP_ARCHS).find("gfx1030") != std::string::npos)
+            msg += "; a gfx1030 build also runs this card with HSA_OVERRIDE_GFX_VERSION=10.3.0 (discrete RDNA2 fallback, untuned rocBLAS)";
+        return msg;
     }
     if (p.warpSize != 32) {
         return card + " runs wave" + std::to_string(p.warpSize) + "; Strata's HIP kernels need wave32";

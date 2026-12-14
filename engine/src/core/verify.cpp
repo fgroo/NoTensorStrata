@@ -821,6 +821,7 @@ Verifier::~Verifier() {
     if (qcnt_) cudaFree(qcnt_);
     if (d_spec_) cudaFree(d_spec_);
     if (tap_file_) std::fclose(tap_file_);
+    if (tap_v2_) { try { tap_v2_->close(); } catch (...) {} }
 #if !defined(STRATA_GPU_METAL)   // (on Metal tap_dev_ is the window's unified-memory buffer, not an allocation of this object)
     if (tap_dev_) cudaFree(tap_dev_);
 #endif
@@ -933,9 +934,50 @@ bool Verifier::gather_taps(float* landing, int landing_device, int row0, int row
     return true;
 }
 
-// STRATA_TAP_FILE: one record per row of the window: int32 position, int32 input token, then n_taps x n_embd floats
+bool Verifier::open_tap_writer(const char* path, const std::vector<int>& layers, int64_t n_embd, bool allow_logits,
+                               std::string& err) {
+    const char* fmt = std::getenv("STRATA_TAP_FORMAT");
+    const bool want_v2 = fmt != nullptr && (std::strcmp(fmt, "v2") == 0 || std::strcmp(fmt, "2") == 0);
+    if (!want_v2) {
+        if (fmt != nullptr && fmt[0] != '\0' && std::strcmp(fmt, "v1") != 0 && std::strcmp(fmt, "1") != 0) {
+            err = std::string("verify: unknown STRATA_TAP_FORMAT ") + fmt;
+            return false;
+        }
+        tap_file_ = std::fopen(path, "wb");
+        if (tap_file_ == nullptr) { err = std::string("verify: cannot write STRATA_TAP_FILE ") + path; return false; }
+        const int32_t hdr[4] = {0x50415453 /* 'STAP' */, 1, (int32_t) n_embd, (int32_t) layers.size()};
+        std::fwrite(hdr, sizeof hdr, 1, tap_file_);
+        for (int l : layers) { const int32_t v = l; std::fwrite(&v, sizeof v, 1, tap_file_); }
+        return true;
+    }
+    if (n_embd != strata::core::kStapEmbd || (int) layers.size() != strata::core::kStapTaps) {
+        err = "verify: STRATA_TAP_FORMAT=v2 requires n_embd=2048 and 5 tap layers";
+        return false;
+    }
+    uint32_t tap_quant = strata::core::kStapQuantFp16;
+    const char* qenv = std::getenv("STRATA_TAP_QUANT");
+    if (qenv != nullptr && qenv[0] != '\0') {
+        if (std::strcmp(qenv, "q8") == 0 || std::strcmp(qenv, "q8_0") == 0) tap_quant = strata::core::kStapQuantQ8Soa;
+        else if (std::strcmp(qenv, "fp16") != 0 && std::strcmp(qenv, "f16") != 0) {
+            err = std::string("verify: unknown STRATA_TAP_QUANT ") + qenv;
+            return false;
+        }
+    }
+    const char* lenv = std::getenv("STRATA_TAP_LOGITS");
+    tap_v2_logits_ = allow_logits && lenv != nullptr && lenv[0] != '\0' && std::strcmp(lenv, "0") != 0;
+    const int32_t layer_ids[5] = {layers[0], layers[1], layers[2], layers[3], layers[4]};
+    try {
+        tap_v2_ = std::make_unique<strata::core::StapV2Writer>(path, tap_quant, layer_ids);
+    } catch (const std::exception& e) {
+        err = std::string("verify: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+// STRATA_TAP_FILE: STAPv1 (default: int32 pos, int32 token, n_taps x n_embd floats) or STAPv2 (STRATA_TAP_FORMAT=v2)
 void Verifier::tap_write(int T, const int32_t* tokens, int64_t pos0) {
-    if (tap_file_ == nullptr) return;
+    if (!tap_active()) return;
     const float* src = h_tap_;
     size_t per = tap_layers_.size() * (size_t) g_->n_embd;
     if (tap_split_) {   // a layer split - every stage's rows come to the host through the drafter's gather
@@ -943,6 +985,32 @@ void Verifier::tap_write(int T, const int32_t* tokens, int64_t pos0) {
         if (!gather_taps_host(tap_split_host_.data(), 0, T, gerr)) { std::fprintf(stderr, "strata: STRATA_TAP_FILE (split): %s\n", gerr.c_str()); return; }
         src = tap_split_host_.data();
         per = (size_t) tap_total() * (size_t) g_->n_embd;
+    }
+    if (tap_v2_ != nullptr) {
+        const float* logits_base = nullptr;
+        int vocab = 0;
+        if (tap_v2_logits_ && !tap_split_ && head_logits_ != nullptr && n_vocab_ > 0) {
+            ensure_full_logits(T, true);
+            tap_logits_host_.resize((size_t) T * (size_t) n_vocab_);
+            const cudaError_t le = cudaMemcpy(tap_logits_host_.data(), head_logits_,
+                                              tap_logits_host_.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            if (le == cudaSuccess) {
+                logits_base = tap_logits_host_.data();
+                vocab = (int) n_vocab_;
+            } else {
+                static bool said = false;
+                if (!said) {
+                    said = true;
+                    std::fprintf(stderr, "strata: STRATA_TAP_LOGITS copy failed: %s\n", cudaGetErrorString(le));
+                }
+                (void) cudaGetLastError();
+            }
+        }
+        for (int t = 0; t < T; ++t) {
+            const float* lp = logits_base != nullptr ? logits_base + (size_t) t * (size_t) vocab : nullptr;
+            tap_v2_->write_row((int32_t) (pos0 + t), tokens[t], src + (size_t) t * per, lp, vocab, false);
+        }
+        return;
     }
     for (int t = 0; t < T; ++t) {
         const int32_t hdr[2] = {(int32_t) (pos0 + t), tokens[t]};
@@ -1170,25 +1238,19 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             return false;
         }
         if (tap_path != nullptr) {
-            tap_file_ = std::fopen(tap_path, "wb");
-            if (tap_file_ == nullptr) { err = std::string("verify: cannot write STRATA_TAP_FILE ") + tap_path; return false; }
-            const int32_t hdr[4] = {0x50415453 /* 'STAP' */, 1, (int32_t) N, (int32_t) nt};
-            std::fwrite(hdr, sizeof hdr, 1, tap_file_);
-            for (int l : tap_layers_) { const int32_t v = l; std::fwrite(&v, sizeof v, 1, tap_file_); }
-            std::fprintf(stderr, "strata: STRATA_TAP_FILE %s: %zu taps of %lld floats per row\n", tap_path, nt, (long long) N);
+            if (!open_tap_writer(tap_path, tap_layers_, N, true, err)) return false;
+            std::fprintf(stderr, "strata: STRATA_TAP_FILE %s (%s): %zu taps of %lld floats per row\n", tap_path,
+                         tap_v2_ ? "v2" : "v1", nt, (long long) N);
         }
         tap_on_ = true;
     }
     if (tap_split_path != nullptr) {
         const size_t nt_all = (size_t) tap_total();
-        tap_file_ = std::fopen(tap_split_path, "wb");
-        if (tap_file_ == nullptr) { err = std::string("verify: cannot write STRATA_TAP_FILE ") + tap_split_path; return false; }
-        const int32_t hdr[4] = {0x50415453 /* 'STAP' */, 1, (int32_t) N, (int32_t) nt_all};
-        std::fwrite(hdr, sizeof hdr, 1, tap_file_);
-        for (int l : tap_req_) { const int32_t v = l; std::fwrite(&v, sizeof v, 1, tap_file_); }
+        if (!open_tap_writer(tap_split_path, tap_req_, N, false, err)) return false;
         tap_split_host_.assign((size_t) T * nt_all * (size_t) N, 0.0f);
         tap_split_ = true;
-        std::fprintf(stderr, "strata: STRATA_TAP_FILE %s: %zu taps of %lld floats per row (layer split: gathered from every stage)\n", tap_split_path, nt_all, (long long) N);
+        std::fprintf(stderr, "strata: STRATA_TAP_FILE %s (%s): %zu taps of %lld floats per row (layer split: gathered from every stage)\n",
+                     tap_split_path, tap_v2_ ? "v2" : "v1", nt_all, (long long) N);
     }
     if (bal_ != nullptr) {   // set_pcie_balance: four stamp words per (step, group)
         const size_t bal_n = std::max<size_t>((size_t) g.n_layers,
@@ -3337,7 +3399,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         }
     }
     stamp(g.n_layers, 1, 0);
-    if (tap_on_ && !batch_rec_ && tap_file_ != nullptr && !tap_split_) copy_from_mapped(m_tap_, tap_dev_, (int64_t) T * (int64_t) tap_layers_.size() * N, cs);
+    if (tap_on_ && !batch_rec_ && tap_active() && !tap_split_) copy_from_mapped(m_tap_, tap_dev_, (int64_t) T * (int64_t) tap_layers_.size() * N, cs);
     return true;
 }
 
@@ -4456,7 +4518,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     }
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
     if (margin_on_) margin_probe_fill(tokens, T, out);
-    if (tap_file_ != nullptr && !batch_rec_) tap_write(T, tokens, pos0);
+    if (tap_active() && !batch_rec_) tap_write(T, tokens, pos0);
     note_nonfinite(T, nullptr);
     // STRATA_LOGITS_DUMP=<path> (debug tap, off by default): the window's logits as the sampler saw them, written
     // AFTER the window (the stream is synchronised above and the graph capture is over, so a plain copy is legal -

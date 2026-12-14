@@ -1,4 +1,4 @@
-# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_WIN; this repo is found from THIS
+﻿# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_WIN; this repo is found from THIS
 # script's own location ($PSScriptRoot), so the clone can sit anywhere. Repo convention: docs/WINDOWS.md.
 param(
     [string]$ListenHost = "127.0.0.1",
@@ -13,17 +13,37 @@ if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = "C:\notensor-windows" }
 if (-not $Config) { $Config = Join-Path $env:NOTENSOR_WIN "q40-windows.json" }
 $terminalDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path   # <clone>\terminal
 
-# Activate TheRock Python venv
+# Activate TheRock Python venv (if present; explicit NOTENSOR_THEROCK_ROOT / ROCM_HOME also works)
 $venv = "${env:NOTENSOR_WIN}\.venv"
-. "$venv\Scripts\Activate.ps1"
+if (Test-Path "$venv\Scripts\Activate.ps1") { . "$venv\Scripts\Activate.ps1" }
 
-$rocmDevel = "$venv\Lib\site-packages\_rocm_sdk_devel"
-$env:ROCM_HOME = $rocmDevel
-$env:HIP_PATH = $rocmDevel
+$repoRoot = (Resolve-Path (Join-Path $terminalDir "..")).Path
+$env:PYTHONPATH = if ($env:PYTHONPATH) { "$terminalDir;$env:PYTHONPATH" } else { $terminalDir }
+$stackJson = $null
+try {
+    $stackRaw = & python -m strata_control.therock --repo-root $repoRoot --audit --json
+    if ($LASTEXITCODE -eq 0 -and $stackRaw) { $stackJson = $stackRaw | ConvertFrom-Json }
+} catch {}
+if ($stackJson -and $stackJson.stack -and $stackJson.stack.root) {
+    $rocmRoot = $stackJson.stack.root
+    $rocmBin = if ($stackJson.stack.bin_dir) { $stackJson.stack.bin_dir } else { Join-Path $rocmRoot "bin" }
+} else {
+    $rocmRoot = if ($env:ROCM_HOME) { $env:ROCM_HOME } else { "$venv\Lib\site-packages\_rocm_sdk_devel" }
+    $rocmBin = Join-Path $rocmRoot "bin"
+}
+$env:ROCM_HOME = $rocmRoot
+$env:HIP_PATH = $rocmRoot
 $wingetLinks = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
-$env:PATH = "$rocmDevel\bin;$wingetLinks;" + $env:PATH
+$env:PATH = "$rocmBin;$wingetLinks;" + $env:PATH
 
-# q40 RX 6800 (gfx1030) + TheRock runtime environment
+# q40 + TheRock runtime environment; the card's arch is resolved, not asserted (an RX 6800M / 6700S logs gfx1031 / gfx1032 here)
+$hostGpus = $null
+try {
+    $hostRaw = & python -m strata_control.therock --host-gpus
+    if ($LASTEXITCODE -eq 0 -and $hostRaw) { $hostGpus = $hostRaw | ConvertFrom-Json }
+} catch {}
+$detectedArch = if ($hostGpus -and @($hostGpus).Count -gt 0) { (@($hostGpus)[0]).arch } else { "unknown" }
+Write-Host "run-q40: host AMD GPU arch: $detectedArch"
 $env:GPU_PINNED_MIN_XFER_SIZE = "1048576"
 $env:STRATA_L3_LOOKAHEAD = "0"
 $env:STRATA_B6_MMVQ_ROWS = "1"
@@ -41,11 +61,13 @@ $env:STRATA_EXPDEC_MINB = "4"
 $env:STRATA_EXPDEC_DOWN = "1"
 $env:STRATA_EXPDEC_DR = "4"
 $env:STRATA_EXPDEC_DRB = "0"
-# The tuning table is valid for ONE rocBLAS build (this one: TheRock's 5.10.0.bbbcf44c3). A newer
-# nightly moves the version string - the engine then refuses the table and runs rocBLAS defaults
-# (a log line, not an error); re-tune per docs/WINDOWS.md §5 and drop the new table next to this one.
-$tuning = Join-Path $terminalDir "tools\hip\gfx1030-rocblas-5.10.0.bbbcf44c3-q4lite.txt"
-if (Test-Path $tuning) { $env:STRATA_ROCBLAS_TUNING = $tuning }
+if (-not $env:STRATA_ROCBLAS_TUNING) {
+    if ($stackJson -and $stackJson.rocblas_tuning) {
+        $env:STRATA_ROCBLAS_TUNING = $stackJson.rocblas_tuning
+    } else {
+        $env:STRATA_ROCBLAS_TUNING = Join-Path $terminalDir "tools\hip"
+    }
+}
 
 New-Item -ItemType Directory -Force -Path "${env:NOTENSOR_WIN}\logs" | Out-Null
 

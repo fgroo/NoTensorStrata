@@ -28,6 +28,10 @@
 #include "strata/core/kfd_settle.hpp"
 #include "strata/core/kfd_quiet.hpp"
 #include "strata/core/kpack_path.hpp"
+#include "strata/core/rocm_env_report.hpp"
+#if defined(STRATA_USE_HIP) && !defined(_WIN32)
+#include <dlfcn.h>
+#endif
 #include "strata/core/volta_forever.hpp"
 #include "strata/core/device_error_exit.hpp"
 #if defined(STRATA_USE_HIP) && defined(__linux__)
@@ -3843,10 +3847,18 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata trace: kfd quiet: GPU_PINNED_MIN_XFER_SIZE=%s (pageable copies staged by the runtime)\n", v);
         }
     }
-    {   // #5060: a package built against a kpack ROCm carries rocBLAS's device code in <exe folder>/kpack; point the kpack loader at it
-        // (kpack_path.hpp).  No such folder (every release package) = nothing set; a value the caller set wins.
+    {   // #5060: a package built against a kpack ROCm (Linux or Windows) carries .kpack archives beside the binary or ../
+        // (kpack_path.hpp).  No such folder = nothing set; a value the caller set wins.
         const std::string kp = strata::core::kpack_path::apply(strata::core::kpack_path::exe_dir());
-        if (!kp.empty() && std::getenv("STRATA_TRACE") != nullptr) std::fprintf(stderr, "strata trace: ROCM_KPACK_PATH=%s\n", kp.c_str());
+        if (!kp.empty() && (std::getenv("STRATA_TRACE") != nullptr || std::getenv("STRATA_ROCM_TRACE") != nullptr))
+            std::fprintf(stderr, "strata trace: ROCM_KPACK_PATH=%s\n", kp.c_str());
+    }
+#endif
+#if defined(STRATA_USE_HIP) && defined(_WIN32)
+    {
+        const std::string kp = strata::core::kpack_path::apply(strata::core::kpack_path::exe_dir());
+        if (!kp.empty() && (std::getenv("STRATA_TRACE") != nullptr || std::getenv("STRATA_ROCM_TRACE") != nullptr))
+            std::fprintf(stderr, "strata trace: ROCM_KPACK_PATH=%s\n", kp.c_str());
     }
 #endif
     // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM — EXCEPT when
@@ -4896,6 +4908,52 @@ int main(int argc, char** argv) {
         return n > 0 ? n : 0;
     }();
     strata::core::set_primary_device(primary_device);
+#if defined(STRATA_USE_HIP)
+    {
+        int rt_ver = 0, drv_ver = 0;
+        (void) cudaRuntimeGetVersion(&rt_ver);
+        (void) cudaDriverGetVersion(&drv_ver);
+        cudaDeviceProp rp{};
+        std::string gcn_arch;
+        if (cudaGetDeviceProperties(&rp, primary_device) == cudaSuccess) gcn_arch = rp.gcnArchName;
+        else (void) cudaGetLastError();
+        std::string hip_lib;
+#if defined(_WIN32)
+        for (const char* dll : {"amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"}) {
+            if (HMODULE hm = GetModuleHandleA(dll)) {
+                char path_buf[MAX_PATH] = {};
+                if (GetModuleFileNameA(hm, path_buf, MAX_PATH) > 0) {
+                    hip_lib = path_buf;
+                    break;
+                }
+            }
+        }
+#else
+        if (void* sym = dlsym(RTLD_DEFAULT, "hipGetDeviceCount")) {
+            Dl_info di{};
+            if (dladdr(sym, &di) && di.dli_fname) hip_lib = di.dli_fname;
+        }
+#endif
+        const char* geom_name =
+#if defined(STRATA_GEOMETRY_NAME)
+            STRATA_GEOMETRY_NAME;
+#else
+            "flash_next";
+#endif
+        const auto st = strata::core::rocm_report::collect_from_env(
+#if defined(_WIN32)
+            true,
+#else
+            false,
+#endif
+            strata::core::compiled_gpu_archs(), geom_name, gcn_arch.c_str(), rt_ver, drv_ver, hip_lib.c_str());
+        std::fprintf(stderr, "%s\n", strata::core::rocm_report::format_summary_line(st).c_str());
+        if (std::getenv("STRATA_TRACE") != nullptr || std::getenv("STRATA_ROCM_TRACE") != nullptr)
+            std::fprintf(stderr, "%s\n", strata::core::rocm_report::format_trace_line(st).c_str());
+        for (const auto& fb : strata::core::rocm_report::collect_fallbacks(st))
+            std::fprintf(stderr, "strata: HIP [FALLBACK]: %s\n", fb.c_str());
+    }
+#endif
     // parking with --layer-split saves every stage (SavedConversation::stage_images)
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
     // the next visible ones); "auto" places the K from each GPU's free VRAM once the weights are in (below).  KV
@@ -24284,17 +24342,26 @@ int main(int argc, char** argv) {
             if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {
                 // KV streaming, cumulative over the process: blocks the selections named vs blocks read from RAM
                 // (this device's owned ordinals; a split's other stages hold theirs)
-                uint64_t miss = 0, look = 0;
+                static uint64_t kv_over_prev = 0;
+                uint64_t miss = 0, look = 0, over_blocks = 0;
                 bool over = false;
                 for (int64_t j = 0; j < ss.qsa_alloc; ++j) {
                     const strata::kernels::KvStreamCounters c =
                         strata::kernels::kv_stream_counters(ss.qsa_states[ss.qsa_ord0 + j].map);
-                    miss += c.misses; look += c.lookups; over = over || c.overflow;
+                    miss += c.misses; look += c.lookups;
+                    over = over || c.overflow;
+                    over_blocks += c.overflow_count;
                 }
+                const uint64_t req_dropped = over_blocks >= kv_over_prev ? over_blocks - kv_over_prev : over_blocks;
+                kv_over_prev = over_blocks;
                 std::fprintf(stderr, "strata serve: KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "
-                                     "from RAM%s\n", look ? 100.0 * (double) (look - miss) / (double) look : 100.0,
-                             (unsigned long long) look, (double) miss * 4224.0 / 1048576.0,
-                             over ? " - OVERFLOW (too few resident cells)" : "");
+                                     "from RAM", look ? 100.0 * (double) (look - miss) / (double) look : 100.0,
+                             (unsigned long long) look, (double) miss * 4224.0 / 1048576.0);
+                if (over) {
+                    std::fprintf(stderr, " - OVERFLOW (too few resident cells: %llu dropped blocks this request, %llu total)",
+                                 (unsigned long long) req_dropped, (unsigned long long) over_blocks);
+                }
+                std::fprintf(stderr, "\n");
             }
             if (sfx_windows > 0)
                 std::fprintf(stderr, "strata serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",

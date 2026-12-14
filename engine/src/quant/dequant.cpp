@@ -661,6 +661,10 @@ bool can_dequant(Type t) noexcept {
 }
 
 bool dequant_row(Type t, const void* src, float* dst, int64_t n) {
+    const TypeInfo* ti = can_dequant(t) ? type_info(t) : nullptr;
+    if (ti == nullptr || n < 0 || (n % ti->blck) != 0) return false;
+    if (n == 0) return true;
+    if (src == nullptr || dst == nullptr) return false;
     switch (t) {
     case Type::Q2_0: dequant_q2_0((const block_q2_0*) src, dst, n); return true;
     case Type::Q4_0: dequant_q4_0((const block_q4_0*) src, dst, n); return true;

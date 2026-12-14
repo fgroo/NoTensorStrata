@@ -615,21 +615,37 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
     std::filesystem::path file(path);
     std::error_code ec;
     if (std::filesystem::is_directory(file, ec)) {
-        // the table of this card and this rocBLAS build (its version string, trailing dots dropped)
+        // Check geometry-qualified table first (e.g. gfx1030-rocblas-5.10.0.bbbcf44c3-q4lite.txt),
+        // then base <arch>-rocblas-<tag>.txt.
         std::string tag(version);
         while (!tag.empty() && tag.back() == '.') tag.pop_back();
-        file /= arch + "-rocblas-" + tag + ".txt";
+        const std::filesystem::path dir = file;
+#if defined(STRATA_GEOMETRY_NAME)
+        std::string geom = STRATA_GEOMETRY_NAME;
+        std::string geom_compact;
+        for (char ch : geom) if (ch != '_') geom_compact.push_back(ch);
+        if (!geom_compact.empty() && geom != "flash_next") {
+            const auto g1 = dir / (arch + "-rocblas-" + tag + "-" + geom_compact + ".txt");
+            const auto g2 = dir / (arch + "-rocblas-" + tag + "-" + geom + ".txt");
+            if (std::filesystem::is_regular_file(g1, ec)) file = g1;
+            else if (std::filesystem::is_regular_file(g2, ec)) file = g2;
+            else file = dir / (arch + "-rocblas-" + tag + ".txt");
+        } else
+#endif
+        {
+            file = dir / (arch + "-rocblas-" + tag + ".txt");
+        }
     }
     // The community-made tables (strata/core/amd_community.hpp) load only with STRATA_AMD_COMMUNITY_TUNING on (the default).
     if (!strata::amd_community::rocblas_table_allowed(arch, version)) {
-        std::fprintf(stderr, "prefill gemm: the rocBLAS table for %s / %s is community-made and STRATA_AMD_COMMUNITY_TUNING=0; "
+        std::fprintf(stderr, "prefill gemm: [FALLBACK] the rocBLAS table for %s / %s is community-made and STRATA_AMD_COMMUNITY_TUNING=0; "
                              "rocBLAS's default kernels run\n", arch.c_str(), version);
         return nullptr;
     }
     std::string error;
     if (!state->table.load(file.string(), arch, version, error)) {
-        std::fprintf(stderr, "prefill gemm: %s (%s); rocBLAS's default kernels run\n", error.c_str(),
-                     file.string().c_str());
+        std::fprintf(stderr, "prefill gemm: [FALLBACK] %s (%s, runtime=%s); rocBLAS's default kernels run\n",
+                     error.c_str(), file.string().c_str(), version);
         return nullptr;
     }
     // rocBLAS loads its kernel library on the first product through a handle; a solution-index call before that

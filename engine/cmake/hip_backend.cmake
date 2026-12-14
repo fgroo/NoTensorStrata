@@ -17,12 +17,33 @@ set(_strata_hip_unvalidated gfx1010 gfx1011 gfx1012 gfx1102 gfx1030 gfx1031 gfx1
 # spaces, which foreach(IN LISTS) would otherwise treat as one element.
 string(REPLACE " " ";" _strata_hip_norm "${CMAKE_HIP_ARCHITECTURES}")
 set(STRATA_HIP_ARCH_LIST "")
+option(STRATA_HIP_GFX906 "Build for the Instinct MI50 / MI60 / Radeon VII (gfx906; wave64, docs/AMD_HIP.md)" OFF)
+# RDNA2 iGPUs with no Strata build: the card gets named exactly instead of landing in the generic rejection
+set(_strata_hip_igpu_reject gfx1035 gfx1036 gfx1037)   # Rembrandt 680M/660M, Mendocino 610M, Raphael 610M
 foreach(_arch IN LISTS _strata_hip_norm)
   if(_arch STREQUAL "")
     continue()
   endif()
   string(REGEX REPLACE ":.*$" "" _base "${_arch}")      # gfx1100:xnack- -> gfx1100
-  if(_base IN_LIST _strata_hip_validated)
+  if(_base STREQUAL "gfx906")
+    if(NOT STRATA_HIP_GFX906)
+      message(FATAL_ERROR
+        "Strata HIP: gfx906 (Instinct MI50 / MI60 / Radeon VII) needs its own opt-in: configure with -DSTRATA_HIP_GFX906=ON "
+        "(wave64, a system ROCm 6.x; docs/AMD_HIP.md)")
+    endif()
+    message(STATUS "Strata HIP: gfx906 by explicit opt-in (wave64; docs/AMD_HIP.md)")
+  elseif(_base MATCHES "^gfx9")
+    message(FATAL_ERROR
+      "Strata HIP: ${_base} is a wave64 GCN/CDNA architecture; Strata's kernels need wave32 (RDNA2 and newer). "
+      "The wave32 targets: ${_strata_hip_validated} and ${_strata_hip_unvalidated}")
+  elseif(_base MATCHES "^(gfx7|gfx8)")
+    message(FATAL_ERROR
+      "Strata HIP: ${_base} is pre-RDNA GCN; Strata needs RDNA2 or newer wave32 (gfx1030 and up, gfx1100 and up)")
+  elseif(_base IN_LIST _strata_hip_igpu_reject)
+    message(FATAL_ERROR
+      "Strata HIP: ${_base} is an integrated RDNA2 iGPU (Radeon 680M / 660M / 610M); Strata has no build for it - "
+      "a discrete card is required (the same card is rejected by setup and by the engine's device check)")
+  elseif(_base IN_LIST _strata_hip_validated)
   elseif(_base IN_LIST _strata_hip_community)
     message(STATUS "Strata HIP: ${_base} was validated by community reports (docs/AMD_HIP.md)")
   elseif(_base IN_LIST _strata_hip_unvalidated)

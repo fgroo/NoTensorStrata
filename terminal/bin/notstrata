@@ -168,14 +168,26 @@ build_vision_hip() {  # the same tower for the AMD card (build-vision-hip/bin/st
 }
 
 rocm_fallback_needed() {  # gfx103x RDNA2 + a system libamdhip64 at/after the broken line + the provisioned libs present
-  [ "${NOTENSOR_ROCM_FALLBACK:-1}" = "1" ] || return 1
   [ -d "$ROCM_FALLBACK_LIBS" ] || return 1
+  if [ -n "${NOTENSOR_THEROCK_ROOT:-}" ] || [ -n "${ROCM_HOME:-}" ]; then
+    echo "[rocm] active TheRock tree (${NOTENSOR_THEROCK_ROOT:-${ROCM_HOME}}); skipping 7.2.4 fallback" >&2
+    return 1
+  fi
+  if [ -n "${NOTENSOR_QWEN4_ENGINE:-}" ] && [ -n "${LD_LIBRARY_PATH:-}" ] && [[ "$LD_LIBRARY_PATH" == *"therock"* ]]; then
+    echo "[rocm] LD_LIBRARY_PATH targets a TheRock tree; skipping 7.2.4 fallback" >&2
+    return 1
+  fi
   local gfx minor
   gfx=$(rocminfo 2>/dev/null | grep -om1 'gfx[0-9a-z]*')
   case "$gfx" in gfx1030|gfx1031|gfx1032|gfx1034|gfx1035|gfx1036) ;; *) return 1;; esac
   minor=$(ls /opt/rocm/lib/libamdhip64.so.7.* 2>/dev/null | sed -En 's/.*\.so\.7\.([0-9]+)\..*/\1/p' | head -1)
   case "$minor" in ''|*[!0-9]*) return 1;; esac
-  [ "$minor" -ge "$ROCM_FALLBACK_LIB_MINOR_MIN" ]
+  [ "$minor" -ge "$ROCM_FALLBACK_LIB_MINOR_MIN" ] || return 1
+  if [ "${NOTENSOR_ROCM_FALLBACK:-1}" != "1" ]; then
+    echo "[rocm] FALLBACK disabled (NOTENSOR_ROCM_FALLBACK=0): keeping /opt/rocm libamdhip64.so.7.$minor on $gfx" >&2
+    return 1
+  fi
+  return 0
 }
 
 # pick_model <root> [dir] -> candidate dir on stdout (empty when ambiguous)
@@ -1119,11 +1131,19 @@ if [ -n "${Q4_RESERVE_ARG:-}" ] && [ "$MODE" = q40 ]; then
   jq --arg c "$Q4_RESERVE_ARG" '.args |= (del(.[index("--vram-reserve-mib")], .[index("--vram-reserve-mib") + 1]) + ["--vram-reserve-mib", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
-# NOTENSOR_Q4_CC_MIB=<n>: the q40 conversation cache's size (the auto-sizer sizes it from RAM when unset; a set value wins).  05.12.: with the box's
-# Normal zone short of order-9 blocks the 6 GiB cache's page migration evicts the GPU (KFD pauses ~1.3 s per gate
+# NOTENSOR_Q4_CC_MIB=<n>: the q40 conversation cache's size.  DEFAULT 8192 since 13.12. (the owner, after the freeze):
+# the #7044 auto-sizer gave this 62.7 GiB box 13 GiB; the 13.12. 23:16. freeze was RAM exhaustion (anon 43 GiB, kswapd
+# order-0 allocation failure) after the engine's SIGABRT - systemd-coredump on its ~24 GiB core took 14.8 GiB more
+# (journalctl -b -1).  8192 is the engine's own cap (#3493) - the known-good ceiling - with room for ~4 parked
+# 100K-token conversations (~2 GiB each, the engine's report figure), matching --conversation-cache-slots 4 in the
+# strata-qwen4*.json configs.  05.12.: even a 6 GiB cache's page migration evicted the GPU (KFD pauses ~1.3 s per gate
 # window, prefill 16K/32K 6 % under the cache-free run: docs/dev-log/climb-gate-q4/posture-r2.RECORD.md).
-if [ -n "${NOTENSOR_Q4_CC_MIB:-}" ] && [ "$MODE" = q40 ]; then
-  jq --arg c "$NOTENSOR_Q4_CC_MIB" '.args |= (del(.[index("--conversation-cache-mib")], .[index("--conversation-cache-mib") + 1]) + ["--conversation-cache-mib", $c])' \
+# A set value still wins (the auto-sizer backs off); 0 turns the cache off; NOTENSOR_Q4_CC_MIB=auto restores the
+# #7044 auto-sizer (what every start did before 13.12.).
+: "${NOTENSOR_Q4_CC_MIB:=8192}"
+if [ "$MODE" = q40 ] && [ "$NOTENSOR_Q4_CC_MIB" != "auto" ]; then
+  # reduce+del: replaces the pair wherever it sits, appends when absent (the old del(index()) idiom errors when the flag is absent).
+  jq --arg c "$NOTENSOR_Q4_CC_MIB" '.args |= (reduce range(length; 0; -1) as $k (.; if .[$k-1] == "--conversation-cache-mib" then del(.[ $k-1, $k ]) else . end)) + ["--conversation-cache-mib", $c]' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
 # STRATA_LOOP_ADAPTER=<ckpt.safetensors> (or "1" = $ROOT/models/looped/alesha/ckpt_final.safetensors): the opt-in
@@ -1271,14 +1291,13 @@ export STRATA_SPEC_PCUM=1
 export STRATA_LOOKUP_CAP_T=3
 export STRATA_B6_MMVQ_ROWS=1
 export STRATA_PREFILL_EQUAL=0
-for t in "$TERMINAL"/tools/hip/gfx1030-rocblas-7.2.4.txt \
-         "$TERMINAL"/tools/hip/gfx1030-rocblas-5.6.0.8d1ae90e.txt \
-         "$TERMINAL"/tools/hip/gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt; do
-  if [ -f "$t" ]; then export STRATA_ROCBLAS_TUNING=$t; break; fi
-done
-# q40: the table tuned for Qwen4-35B-A3B on this runtime (04.12.: +4-8 % prefill; the first one rocBLAS 5.8.0 accepts - the
-# tables above name 5.2.0 / 5.6.0 / 7.2.4 and are inert on it), when the q4 tree has it
-if [ "$MODE" = q40 ] && [ -f "$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt" ]; then export STRATA_ROCBLAS_TUNING="$Q4RUN/tools/hip/gfx1030-rocblas-5.8.0-q4lite.txt"; fi
+if [ -z "${STRATA_ROCBLAS_TUNING:-}" ]; then
+  if [ -d "$Q4RUN/tools/hip" ] && [ "$MODE" = q40 ]; then
+    export STRATA_ROCBLAS_TUNING="$Q4RUN/tools/hip"
+  elif [ -d "$TERMINAL/tools/hip" ]; then
+    export STRATA_ROCBLAS_TUNING="$TERMINAL/tools/hip"
+  fi
+fi
 # q40, the 2026-12-05 decode stack (owner-adopted; records docs/dev-log/climb-gate-q4/dv100-r2..r4 in the q4 tree): the chain
 # rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
 # short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
@@ -1343,5 +1362,22 @@ if [ -n "$NOTENSOR_RELEASE" ]; then
   export NOTENSOR_RELEASE NOTENSOR_RELEASE_NOTES
 fi
 export NOTENSOR_LAUNCH_MODE="$MODE" NOTENSOR_LAUNCH_PORT="$PORT"
+# NOTENSOR_CORE_MIB=<n>: the serve's core-dump ceiling in MiB - default 0, no core at all.  The 13.12. 23:16. freeze:
+# the engine's SIGABRT made systemd-coredump spend 14.8 GiB of RAM and 5m41s compressing its ~24 GiB core, and hit
+# ENOSPC on the 96 %-full root - a core this size is a second disaster, not evidence (the engine's log is the evidence;
+# journalctl -b -1 carries the freeze itself).  A number gives the serve that many MiB of core room; the ceiling binds
+# only what this launcher starts (desktop apps keep their cores).  ulimit -c counts KiB.
+: "${NOTENSOR_CORE_MIB:=0}"
+ulimit -c $((NOTENSOR_CORE_MIB * 1024)) 2>/dev/null || ulimit -c 0 2>/dev/null || true
+# the launch identity: exactly which model files this serve reads (the owner, 12.13.: "so i can know 100%
+# that e.g. swift will be used"). $CFG is the fully-substituted derived config - print what it launches.
+echo "[notstrata] launching: mode=$MODE port=$PORT"
+jq -r '"[notstrata]   model    \(.model_name // "-")",
+       "[notstrata]   engine   \(.exe)",
+       "[notstrata]   pack     \((.args | index("--pack")) as $i | if $i == null then "-" else .args[$i+1] end)",
+       "[notstrata]   trunk    \((.args | index("--native")) as $i | if $i == null then "-" else .args[$i+1] end)",
+       "[notstrata]   engram   \((.args | index("--ple-gguf")) as $i | if $i == null then "-" else .args[$i+1] end)",
+       "[notstrata]   drafter  \((.args | index("--draft-model")) as $i | if $i == null then "-" else .args[$i+1] end)",
+       "[notstrata]   context  \((.args | index("--max-context")) as $i | if $i == null then "-" else .args[$i+1] end)"' "$CFG" 2>/dev/null || true
 if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
 cd "$SERVE_RUN_DIR" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}

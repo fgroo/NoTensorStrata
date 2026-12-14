@@ -72,8 +72,7 @@ def gguf_role(path: Path) -> str | None:
     return _scanner().classify(kvs, tensors)
 
 
-def pinned_names() -> frozenset[str]:
-    """The published names the q40 manifest pins (a download's own name), wherever the manifest is in this tree."""
+def _q40_pinned_names() -> set[str]:
     names: set[str] = set()
     try:
         from strata_control.manifests import q40
@@ -82,7 +81,42 @@ def pinned_names() -> frozenset[str]:
             names.add(Path(spec.local_rel).name)
     except Exception:  # noqa: BLE001 - a tree without the manifest classifies by header alone
         pass
-    return frozenset(names)
+    return names
+
+
+def _inkling_pinned_names() -> set[str]:
+    names: set[str] = set()
+    try:
+        from strata_control import inkling_family as ink
+        for tbl in (ink.ALL_FILES, ink.DRAFTER_FILES, ink.TOKENIZER_FILES):
+            names.update(tbl.keys())
+        names.update((ink.DFLASH2_FILE, ink.MTP_FILE, ink.MMPROJ_BF16_FILE, ink.MMPROJ_F16_FILE))
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
+def pinned_names(family: str | None = None) -> frozenset[str]:
+    """The published download names scoped to `family` (or the union across manifests when omitted)."""
+    q40_dir = "qwen4-35b-a3b"
+    ink_dir = "inkling-2-mini"
+    try:
+        from strata_control.manifests import q40
+        q40_dir = q40.QWEN4_MANIFEST.family_dir_name
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from strata_control import inkling_family as ink
+        ink_dir = ink.FAMILY
+    except Exception:  # noqa: BLE001
+        pass
+    if family is None:
+        return frozenset(_q40_pinned_names() | _inkling_pinned_names())
+    if family == q40_dir:
+        return frozenset(_q40_pinned_names())
+    if family.lower() == ink_dir.lower():
+        return frozenset(_inkling_pinned_names())
+    return frozenset()
 
 
 def is_download(path: Path, pinned: frozenset[str]) -> str | None:
@@ -138,18 +172,27 @@ class Plan:
 
 
 def family_dirs(root: Path) -> list[Path]:
-    """The family folders under a models root: the q40 manifest's, and any folder that holds a strata/ build folder."""
+    """The family folders under a models root: known manifest families, and any folder that holds a strata/ build folder."""
     out: list[Path] = []
+    known: list[str] = []
     try:
         from strata_control.manifests import q40
-        f = root / q40.QWEN4_MANIFEST.family_dir_name
-        if f.is_dir():
-            out.append(f)
+        known.append(q40.QWEN4_MANIFEST.family_dir_name)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from strata_control import inkling_family as ink
+        known.append(ink.FAMILY)
+    except Exception:  # noqa: BLE001
+        pass
+    for name in known:
+        f = root / name
+        if f.is_dir() and f not in out:
+            out.append(f)
     if root.is_dir():
+        known_lower = {k.lower() for k in known}
         for d in sorted(root.iterdir()):
-            if d.is_dir() and (d / "strata").is_dir() and d not in out:
+            if d.is_dir() and d not in out and ((d / "strata").is_dir() or d.name.lower() in known_lower):
                 out.append(d)
     return out
 
@@ -197,9 +240,12 @@ def plan_family(family: Path, runs_dir: Path, pinned: frozenset[str]) -> FamilyP
             else:
                 fp.keeps.append(Keep(p, _size(p), "not a build of the setup: yours (a pipeline's, a backup's, a hand's)"))
 
-    # the family root: downloads by name are at their place; notes stay; the rest is listed
+    # the family root: downloads by name are at their place; notes and backups stay; the rest is listed
     for p in sorted(family.iterdir()):
         if p.is_dir():
+            continue
+        if ".bak" in p.name:
+            fp.keeps.append(Keep(p, _size(p), "a backup: not touched (remove it when its files are no longer wanted)"))
             continue
         if p.suffix.lower() in (".md", ".txt") and not p.name.startswith("trunk40-"):
             fp.keeps.append(Keep(p, _size(p), "the family's notes"))
@@ -209,12 +255,15 @@ def plan_family(family: Path, runs_dir: Path, pinned: frozenset[str]) -> FamilyP
         else:
             fp.keeps.append(Keep(p, _size(p), "not a download the setup knows: yours"))
 
-    # subfolders: a repository download keeps its folder; a staging folder is its owner's; any other is un-nested
+    # subfolders: a repository download keeps its folder; staging/backups are left untouched; any other is un-nested
     for d in sorted(family.iterdir()):
         if not d.is_dir() or d.name == "strata":
             continue
         if d.name in REPO_DIRS:
             fp.keeps.append(Keep(d, _size(d), "a repository download: keeps its folder"))
+            continue
+        if ".bak" in d.name:
+            fp.keeps.append(Keep(d, _size(d), "a backup: not touched (remove it when its files are no longer wanted)"))
             continue
         if d.name.startswith("staging-"):
             fp.keeps.append(Keep(d, _size(d), "a staging folder of yours: not touched (remove it when its files are no longer wanted)"))
@@ -225,6 +274,10 @@ def plan_family(family: Path, runs_dir: Path, pinned: frozenset[str]) -> FamilyP
             continue
         moved_all = True
         for p in files:
+            if ".bak" in p.name or any(".bak" in part for part in p.relative_to(family).parts):
+                fp.keeps.append(Keep(p, _size(p), "a backup: not touched (remove it when its files are no longer wanted)"))
+                moved_all = False
+                continue
             if p.name.endswith(".done") or p.name.endswith(".done.tmp") or p.name.endswith(".part"):
                 continue   # a mark or a partial follows its file below, or is listed with the folder
             why = is_download(p, pinned)
@@ -251,9 +304,8 @@ def plan(root: Path, runs_dir: Path | None = None) -> Plan:
     runs_dir = (runs_dir or default_runs()).expanduser()
     root = root.resolve()
     pl = Plan(root=root, runs_dir=runs_dir)
-    pinned = pinned_names()
     for fam in family_dirs(root):
-        pl.families.append(plan_family(fam, runs_dir, pinned))
+        pl.families.append(plan_family(fam, runs_dir, pinned_names(fam.name)))
     return pl
 
 

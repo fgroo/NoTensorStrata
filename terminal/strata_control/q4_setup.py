@@ -741,8 +741,15 @@ def plan_q4_setup(
             "STRATA_MULTI_BLOCK_ARGMAX": "1",
             "STRATA_ARGMAX_ROWS": "1",
         })
-        if rocblas_table_dir and (rocblas_table_dir / "gfx1030-rocblas-5.8.0-q4lite.txt").is_file():
-            env["STRATA_ROCBLAS_TUNING"] = str(rocblas_table_dir / "gfx1030-rocblas-5.8.0-q4lite.txt")
+        if rocblas_table_dir and rocblas_table_dir.is_dir():
+            from strata_control import therock
+            stack = therock.discover_therock()
+            tbl, _ = therock.resolve_rocblas_tuning(
+                rocblas_table_dir, gpu.arch, geometry="q4_lite",
+                rocblas_version=stack.rocblas_version if stack else None,
+            )
+            if tbl:
+                env["STRATA_ROCBLAS_TUNING"] = tbl
     elif gpu.family in ("rdna3", "rdna35_apu", "rdna4"):
         env["STRATA_DFLASH_WMMA"] = "1"
         if gpu.family == "rdna4":
