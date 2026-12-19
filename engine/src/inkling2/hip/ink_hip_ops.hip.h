@@ -2380,6 +2380,176 @@ __global__ void __launch_bounds__(128) k3_flash_swa_gqa_prefill_wmma(
 }
 
 // =================================================================================================
+// RDNA2 (zero WMMA) Tiled LDS Flash-SWA / Flash-GQA Prefill (BQ=32 queries share 16 KB K/V LDS tile!)
+// Grid: (n_q_heads, (M + 31) / 32), Block: 256 (8 waves x 4 query rows per wave)
+// =================================================================================================
+template <bool FP8_KV>
+__global__ void __launch_bounds__(256) k3_flash_swa_gqa_prefill_rdna2(
+    const float* __restrict__ Q,            // [M, n_q_heads, 128]
+    const float* __restrict__ gate_attn,    // nullptr or [M, n_q_heads, 128]
+    const float* __restrict__ rel_bias,     // nullptr or [M, n_q_heads, max_rel]
+    const float* __restrict__ sink_logit,   // nullptr or [M, n_q_heads]
+    int slot,
+    int base_pos,                           // pos[0] (assumes contiguous single-slot pos[m] = base_pos + m)
+    const int32_t* __restrict__ page_table, // [max_slots, max_pages_per_slot]
+    int max_pages_per_slot,
+    const void* __restrict__ k_pool,
+    const void* __restrict__ v_pool,
+    const float* __restrict__ k_scales,
+    const float* __restrict__ v_scales,
+    float* __restrict__ O_out,
+    int M, int n_q_heads, int n_kv_heads, int swa_window, int swa_ring, int max_rel) {
+    constexpr int BQ = 32, BK = 32, HD = 128;
+    __shared__ alignas(16) half_t sK[BK * HD];
+    __shared__ alignas(16) half_t sV[BK * HD];
+
+    const int tid = threadIdx.x;
+    const int wave = tid >> 5;
+    const int lane = tid & 31;
+    const int d0 = lane * 4;
+    const int qh = blockIdx.x;
+    const int q_blk = blockIdx.y * BQ;
+    if (qh >= n_q_heads || q_blk >= M) return;
+
+    const int kvh = qh / (n_q_heads / n_kv_heads);
+    const int elems = n_kv_heads * HD;
+    const int kv_off = kvh * HD;
+    const int32_t* pt_row = page_table + slot * max_pages_per_slot;
+    const float scale = rsqrtf(128.0f);
+
+    uint2 q_h2[4];
+    float4 o[4];
+    float max_l[4];
+    float sum_exp[4];
+    int gm[4];
+    int cur_pos[4];
+    int k_start[4];
+    const float* rb_row[4];
+
+#pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        const int g = q_blk + wave * 4 + r;
+        gm[r] = g;
+        cur_pos[r] = base_pos + g;
+        k_start[r] = (swa_window > 0 && cur_pos[r] >= swa_window) ? (cur_pos[r] - swa_window + 1) : 0;
+        o[r] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (g < M) {
+            const float4 qv = *reinterpret_cast<const float4*>(Q + (static_cast<size_t>(g) * n_q_heads + qh) * HD + d0);
+            q_h2[r] = make_uint2(h2_pack(qv.x * scale, qv.y * scale), h2_pack(qv.z * scale, qv.w * scale));
+            max_l[r] = sink_logit ? sink_logit[static_cast<size_t>(g) * n_q_heads + qh] : -1e30f;
+            sum_exp[r] = sink_logit ? 1.0f : 0.0f;
+            rb_row[r] = rel_bias ? (rel_bias + (static_cast<size_t>(g) * n_q_heads + qh) * max_rel) : nullptr;
+        } else {
+            q_h2[r] = make_uint2(0u, 0u);
+            max_l[r] = -1e30f;
+            sum_exp[r] = 0.0f;
+            rb_row[r] = nullptr;
+        }
+    }
+
+    const int q_min_pos = base_pos + q_blk;
+    const int q_max_pos = base_pos + min(q_blk + BQ - 1, M - 1);
+    const int k_begin = (swa_window > 0 && q_min_pos >= swa_window) ? (q_min_pos - swa_window + 1) : 0;
+
+    const int ld_r = tid >> 3;
+    const int ld_c16 = (tid & 7) * 16;
+
+    for (int kb = k_begin; kb <= q_max_pos; kb += BK) {
+        const int kp_ld = kb + ld_r;
+        if (kp_ld <= q_max_pos) {
+            const int ring_p = (swa_window > 0) ? (kp_ld % swa_ring) : kp_ld;
+            const int phys = pt_row[ring_p >> 6];
+            const size_t tok_base = static_cast<size_t>(phys) * 64 + (ring_p & 63);
+            const size_t base = tok_base * elems + kv_off + ld_c16;
+            if constexpr (FP8_KV) {
+                const float ks = k_scales ? k_scales[tok_base] : 1.0f;
+                const float vs = v_scales ? v_scales[tok_base] : 1.0f;
+                const uint4 kw = *reinterpret_cast<const uint4*>(static_cast<const uint8_t*>(k_pool) + base);
+                const uint4 vw = *reinterpret_cast<const uint4*>(static_cast<const uint8_t*>(v_pool) + base);
+                const uint32_t k_words[4] = {kw.x, kw.y, kw.z, kw.w};
+                const uint32_t v_words[4] = {vw.x, vw.y, vw.z, vw.w};
+#pragma unroll
+                for (int u = 0; u < 4; ++u) {
+                    const uint32_t ku = k_words[u];
+                    const uint32_t vu = v_words[u];
+                    sK[ld_r * HD + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(ku & 0xFFu)) * ks);
+                    sK[ld_r * HD + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 8) & 0xFFu)) * ks);
+                    sK[ld_r * HD + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 16) & 0xFFu)) * ks);
+                    sK[ld_r * HD + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 24) & 0xFFu)) * ks);
+                    sV[ld_r * HD + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(vu & 0xFFu)) * vs);
+                    sV[ld_r * HD + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 8) & 0xFFu)) * vs);
+                    sV[ld_r * HD + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 16) & 0xFFu)) * vs);
+                    sV[ld_r * HD + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 24) & 0xFFu)) * vs);
+                }
+            } else {
+                const half_t* kp_src = static_cast<const half_t*>(k_pool) + base;
+                const half_t* vp_src = static_cast<const half_t*>(v_pool) + base;
+                *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16])     = *reinterpret_cast<const uint4*>(kp_src);
+                *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(kp_src + 8);
+                *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16])     = *reinterpret_cast<const uint4*>(vp_src);
+                *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(vp_src + 8);
+            }
+        } else {
+            *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
+        }
+        __syncthreads();
+
+        const int bk_len = (q_max_pos - kb + 1) < BK ? (q_max_pos - kb + 1) : BK;
+        for (int tk = 0; tk < bk_len; ++tk) {
+            const int kp = kb + tk;
+            const uint2 kv = *reinterpret_cast<const uint2*>(&sK[tk * HD + d0]);
+            const uint2 vv = *reinterpret_cast<const uint2*>(&sV[tk * HD + d0]);
+            float v0, v1, v2, v3;
+            h2_unpack(vv.x, v0, v1);
+            h2_unpack(vv.y, v2, v3);
+
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                if (gm[r] < M && kp >= k_start[r] && kp <= cur_pos[r]) {
+                    float sc = wave32_sum(fdot2_f32(q_h2[r].x, kv.x, fdot2_f32(q_h2[r].y, kv.y, 0.0f)));
+                    const int dist = cur_pos[r] - kp;
+                    if (rb_row[r] && dist < max_rel) sc += rb_row[r][dist];
+                    const float new_max = fmaxf(max_l[r], sc);
+                    const float alpha = __expf(max_l[r] - new_max);
+                    const float beta = __expf(sc - new_max);
+                    o[r].x = fmaf(o[r].x, alpha, beta * v0);
+                    o[r].y = fmaf(o[r].y, alpha, beta * v1);
+                    o[r].z = fmaf(o[r].z, alpha, beta * v2);
+                    o[r].w = fmaf(o[r].w, alpha, beta * v3);
+                    sum_exp[r] = fmaf(sum_exp[r], alpha, beta);
+                    max_l[r] = new_max;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        const int g = gm[r];
+        if (g < M) {
+            const float inv_s = 1.0f / fmaxf(sum_exp[r], 1e-30f);
+            float o0 = o[r].x * inv_s;
+            float o1 = o[r].y * inv_s;
+            float o2 = o[r].z * inv_s;
+            float o3 = o[r].w * inv_s;
+            const size_t out_off = (static_cast<size_t>(g) * n_q_heads + qh) * HD + d0;
+            if (gate_attn != nullptr) {
+                const float4 gv = *reinterpret_cast<const float4*>(gate_attn + out_off);
+                o0 *= 1.0f / (1.0f + __expf(-gv.x));
+                o1 *= 1.0f / (1.0f + __expf(-gv.y));
+                o2 *= 1.0f / (1.0f + __expf(-gv.z));
+                o3 *= 1.0f / (1.0f + __expf(-gv.w));
+            }
+            *reinterpret_cast<float4*>(O_out + out_off) = make_float4(o0, o1, o2, o3);
+        }
+    }
+}
+
+// =================================================================================================
 // k4: Fused MoE Router (Top-K Sigmoid with F32 Bias + route_scale=8.0 Renormalization)
 // =================================================================================================
 

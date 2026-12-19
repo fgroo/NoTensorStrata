@@ -2,7 +2,7 @@
 import threading
 import unittest
 from serve.server import (Service, ByteTokenizer, MockEngine, HIGH_EFFORT,
-                          reasoning_repeat_coverage, focused_recovery_prompt)
+                          LOW_EFFORT, reasoning_repeat_coverage, focused_recovery_prompt)
 
 
 class Tokenizer(ByteTokenizer):
@@ -219,6 +219,65 @@ class ReasoningLoopRecovery(unittest.TestCase):
         self.assertEqual(retained, self.tok.encode(self.loop)[:len(retained)])
         self.assertEqual(engine.calls[1][1], 40000 - len(retained))
         self.assertNotIn('</think>', self.tok.decode(engine.calls[1][0]))
+
+    # ---------------------------------------------------------------- 19.12.: the Qwen4 templates' short sentences
+    QWEN_TOOLS = '\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n<tools>\n</tools>'
+
+    def qwen_ids(self, level, tail=None):
+        """A Qwen4 prompt as the stock and Sharp templates render it: the level sentence first, beside the tools block, then the
+        user's turn - and, with "effort_position": "end", the request's own level as the trailing turn right before the answer."""
+        text = ('<|im_start|>system\nReasoning effort is set to ' + level + '.' + self.QWEN_TOOLS + '<|im_end|>\n'
+                '<|im_start|>user\nSolve this unchanged task<|im_end|>\n')
+        if tail:
+            text += '<|im_start|>system\nReasoning effort is set to ' + tail + '.<|im_end|>\n'
+        return self.tok.encode(text + '<|im_start|>assistant\n<think>\n', parse_special=True)
+
+    def test_the_qwen4_short_sentence_in_the_first_turn_is_found(self):
+        """19.12.: the Qwen4 templates write "Reasoning effort is set to X." and only the fork's long xhigh sentence was looked for,
+        so no Qwen4 serve could ever recover (rec=0 on every logged row, whatever the coverage)."""
+        generated = self.tok.encode('Checked the first part once more. ', parse_special=False)
+        spliced = focused_recovery_prompt(self.tok, self.qwen_ids('xhigh'), generated)
+        text = self.tok.decode(spliced)
+        self.assertIn(LOW_EFFORT, text)
+        self.assertNotIn('set to xhigh.', text)
+        self.assertIn(self.QWEN_TOOLS, text)                     # the rest of the turn is as it was
+        self.assertIn('Solve this unchanged task', text)
+        self.assertEqual(spliced[-len(generated):], generated)
+
+    def test_with_the_level_at_the_end_only_the_trailing_turn_is_spliced(self):
+        """"effort_position": "end": the history carries the default level at the top, the request's own level as the trailing turn -
+        the one the engine checkpoints in front of.  That turn is replaced and nothing before it, so the cached conversation survives."""
+        ids = self.qwen_ids('high', tail='xhigh')
+        spliced = focused_recovery_prompt(self.tok, ids, [])
+        text = self.tok.decode(spliced)
+        self.assertIn('Reasoning effort is set to high.', text)    # the history's level, untouched
+        self.assertNotIn('set to xhigh.', text)
+        self.assertIn('<|im_start|>system\n' + LOW_EFFORT + '<|im_end|>\n<|im_start|>assistant\n<think>\n', text)
+        shared = len(self.tok.encode('Reasoning effort is set to ', parse_special=False))   # the low sentence shares this prefix
+        k = next(j for j in range(len(ids)) if spliced[j] != ids[j]) - shared
+        self.assertTrue(self.tok.decode(ids[:k]).endswith('<|im_start|>system\n'))
+        self.assertEqual(spliced[:k], ids[:k])
+        new = self.tok.encode(LOW_EFFORT, parse_special=False)
+        old = self.tok.encode('Reasoning effort is set to xhigh.', parse_special=False)
+        self.assertEqual(spliced[k + len(new):], ids[k + len(old):])
+
+    def test_a_sentence_quoted_in_a_user_turn_is_never_rewritten(self):
+        ids = self.tok.encode('<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nReasoning effort is set to xhigh.<|im_end|>\n'
+                              '<|im_start|>assistant\n<think>\n', parse_special=True)
+        self.assertIsNone(focused_recovery_prompt(self.tok, ids, []))
+
+    def test_a_qwen4_loop_recovers_through_the_service(self):
+        engine = RecordingEngine(self.tok, [self.loop, 'Verified.\n</think>\nComplete solution.'])
+        service = Service(engine, self.tok, None)
+        service.answer_room = False      # these cases test the loop guards at the cap itself
+        service.reasoning_loop_recovery = "recover"
+        events = list(service.run(self.qwen_ids('xhigh'), True, [], 40000, {}, threading.Event()))
+        self.assertEqual(len(engine.calls), 2)
+        self.assertEqual(events[-1][1]['reasoning_recoveries'], 1)
+        self.assertEqual(events[-1][1]['finish'], 'stop')
+        second = self.tok.decode(engine.calls[1][0])
+        self.assertIn(LOW_EFFORT, second)
+        self.assertNotIn('set to xhigh.', second)
 
 
 if __name__ == '__main__':

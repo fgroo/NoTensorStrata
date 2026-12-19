@@ -240,21 +240,6 @@ int serve_loop(Inkling2Model& model, int ctx, int chunk, const DFlash2Cfg& df, b
         const auto t0 = std::chrono::steady_clock::now();
         double prompt_ms = 0;
         bool dead = false;
-        for (size_t i = 0; i < rq.ids.size() && !dead; i += (size_t)chunk) {
-            const int n = (int)std::min<size_t>((size_t)chunk, rq.ids.size() - i);
-            const auto c0 = std::chrono::steady_clock::now();
-            // logits_out takes the LAST row's logits - the final chunk's call leaves them in place
-            if (!forward_tokens(model, st, rq.ids.data() + i, n, logits.data(), s, err)) {
-                std::fprintf(stderr, "inkling2 serve: prompt: %s\n", err.c_str());
-                dead = true;
-                break;
-            }
-            const double cms = ms_since(c0);
-            prompt_ms += cms;
-            std::printf("PP %zu %zu %.0f %.1f\n", std::min(i + (size_t)n, rq.ids.size()), rq.ids.size(),
-                        ms_since(t0), cms > 0 ? 1000.0 * n / cms : 0.0);
-            std::fflush(stdout);
-        }
         Sampler smp;
         smp.temp = rq.temp; smp.top_p = rq.top_p; smp.top_k = rq.top_k; smp.min_p = rq.min_p;
         smp.seed = rq.seed; smp.has_seed = rq.has_seed;
@@ -269,11 +254,9 @@ int serve_loop(Inkling2Model& model, int ctx, int chunk, const DFlash2Cfg& df, b
             for (int k = 0; k < 5; ++k) s5 += " " + std::to_string(idx[(size_t)k]) + "(" + std::to_string(lg[idx[(size_t)k]]) + ")";
             return s5;
         };
-        int nx = dead ? -1 : smp.sample(logits.data(), V);   // the prompt's last-row logits
-        if (dbg5 && !dead) std::fprintf(stderr, "  [serve] prompt-end top-5:%s\n", top5s(logits.data()).c_str());
         std::string gen_ids;
         int spec_rounds = 0;
-        bool spec = !dead && !df.dir.empty();
+        bool spec = !df.dir.empty();
         DFlash2Drafter dft;
         auto emit = [&](int tok) {
             std::printf("T %d\n", tok);
@@ -313,12 +296,14 @@ int serve_loop(Inkling2Model& model, int ctx, int chunk, const DFlash2Cfg& df, b
                          vram_free0 >> 20, vram_free1 >> 20, (double)(vram_free0 - vram_free1) / 1048576.0);
             if (!spec) { std::fprintf(stderr, "inkling2 serve: dflash2 unavailable (%s): solo\n", derr.c_str()); cudaMemGetInfo(&vram_free0, &vram_total); }
         }
-        const auto d0 = std::chrono::steady_clock::now();
         // the prompt prefill (the chunked path; the drafter's hooks ride it when attached - the
-        // encoder's taps are the prompt's rows, the same wiring the walk's feed uses)
+        // encoder's taps are the prompt's rows, the same wiring the walk's feed uses).
+        // Single pass only: previously a duplicate prefill loop ran before dft attach without
+        // resetting st, doubling prompt time and appending the prompt to the KV cache twice.
         for (size_t i = 0; i < rq.ids.size() && !dead; i += (size_t)chunk) {
             const int n = (int)std::min<size_t>((size_t)chunk, rq.ids.size() - i);
             const auto c0 = std::chrono::steady_clock::now();
+            // logits_out takes the LAST row's logits - the final chunk's call leaves them in place
             if (!forward_tokens(model, st, rq.ids.data() + i, n, logits.data(), s, err,
                                 nullptr, spec ? &dft.hooks() : nullptr)) {
                 std::fprintf(stderr, "inkling2 serve: prompt: %s\n", err.c_str());
@@ -332,8 +317,11 @@ int serve_loop(Inkling2Model& model, int ctx, int chunk, const DFlash2Cfg& df, b
             std::fflush(stdout);
         }
         const double prompt_all = ms_since(t0);   // the prompt read + (the spec path) the drafter attach
+        const auto d0 = std::chrono::steady_clock::now();
         if (dead) { std::printf("DONE 0 %zu %.1f %.1f error 0 0 0 0 0 0 0 0.0 %zu 0\n", rq.ids.size(),
                                 prompt_all, ms_since(d0), rq.ids.size()); std::fflush(stdout); continue; }
+        int nx = smp.sample(logits.data(), V);   // the prompt's last-row logits
+        if (dbg5) std::fprintf(stderr, "  [serve] prompt-end top-5:%s\n", top5s(logits.data()).c_str());
         if (spec) {
             dft.set_walk_temp(df.temp, rq.has_seed ? (uint64_t) rq.seed : (uint64_t) time(nullptr));
             dft.set_survival_thresh(df.survival);

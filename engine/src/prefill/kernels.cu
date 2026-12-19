@@ -259,7 +259,8 @@ __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict
         const float x = fmaf(bo[t * N + d], sc, r[d]);
         r[d] = x;
         v[k] = x;
-        ss += x * x;
+        // Explicit FMA preserves scalar gr_norm_rs_kernel order under unrolling (Clang 24 otherwise swaps k=0/k=1 addends).
+        ss = fmaf(x, x, ss);
     }
     const float rs = rsqrtf(block_sum(ss, sh) / (float) N + eps);
     if (threadIdx.x == 0) rs_out[row] = rs;

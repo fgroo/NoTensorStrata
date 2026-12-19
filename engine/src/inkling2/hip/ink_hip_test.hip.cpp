@@ -435,6 +435,237 @@ bool test_loop_ctrl_up3_swa_race() {
     return bad_new == 0;
 }
 
+bool test_rdna2_optimizations(bool is_uma) {
+    std::mt19937 rng(1030);
+    std::uniform_real_distribution<float> fdist(-1.0f, 1.0f);
+    std::uniform_int_distribution<int> bdist(0, 255);
+    std::uniform_int_distribution<int> sf4_sc_dist(0x28, 0x48);
+    std::uniform_int_distribution<int> mx8_sc_dist(122, 130);
+    bool ok = true;
+
+    const int M = 96, N = 128, K = 512;
+    {
+        std::vector<float> h_w(static_cast<size_t>(N) * K), h_x(static_cast<size_t>(M) * K), h_b(N);
+        for (auto& v : h_w) v = fdist(rng);
+        for (auto& v : h_x) v = fdist(rng);
+        for (auto& v : h_b) v = fdist(rng) * 0.25f;
+        strata::hip_uma::GpuBuffer d_w, d_x, d_b, d_ref, d_got;
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_w, h_w.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_x, h_x.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_b, h_b.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_ref, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_got, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(hipMemcpy(d_w.dev_ptr, h_w.data(), h_w.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_x.dev_ptr, h_x.data(), h_x.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_b.dev_ptr, h_b.data(), h_b.size() * 4, hipMemcpyHostToDevice));
+
+        k_f32_gemv_2d<<<dim3((N + 7) / 8, (M + 3) / 4), 256>>>(
+            reinterpret_cast<const float*>(d_w.dev_ptr), reinterpret_cast<const float*>(d_x.dev_ptr),
+            reinterpret_cast<const float*>(d_b.dev_ptr), reinterpret_cast<float*>(d_ref.dev_ptr), M, N, K);
+        k_f32_fdot2_tiled64<<<dim3((N + 63) / 64, (M + 63) / 64), 256>>>(
+            reinterpret_cast<const float*>(d_w.dev_ptr), reinterpret_cast<const float*>(d_x.dev_ptr),
+            reinterpret_cast<const float*>(d_b.dev_ptr), reinterpret_cast<float*>(d_got.dev_ptr), M, N, K);
+        INK_HCK(hipDeviceSynchronize());
+
+        std::vector<float> ref(static_cast<size_t>(M) * N), got(static_cast<size_t>(M) * N);
+        INK_HCK(hipMemcpy(ref.data(), d_ref.dev_ptr, ref.size() * 4, hipMemcpyDeviceToHost));
+        INK_HCK(hipMemcpy(got.data(), d_got.dev_ptr, got.size() * 4, hipMemcpyDeviceToHost));
+        double ma = 0.0;
+        const double err = rel_l2_err(ref, got, &ma);
+        std::printf("[rdna2-f32-64] rel_l2=%.3e max_abs=%.3e %s\n", err, ma, err < 5e-3 ? "PASS" : "FAIL");
+        if (err >= 5e-3) ok = false;
+        strata::hip_uma::free_gpu_buffer(d_w); strata::hip_uma::free_gpu_buffer(d_x);
+        strata::hip_uma::free_gpu_buffer(d_b); strata::hip_uma::free_gpu_buffer(d_ref);
+        strata::hip_uma::free_gpu_buffer(d_got);
+    }
+
+    {
+        std::vector<uint8_t> h_p(static_cast<size_t>(N) * (K / 2)), h_s(static_cast<size_t>(N) * (K / 16));
+        std::vector<half_t> h_x(static_cast<size_t>(M) * K);
+        for (auto& b : h_p) b = static_cast<uint8_t>(bdist(rng));
+        for (auto& b : h_s) b = static_cast<uint8_t>(sf4_sc_dist(rng));
+        for (auto& v : h_x) v = static_cast<half_t>(fdist(rng));
+        strata::hip_uma::GpuBuffer d_p, d_s, d_x, d_ref, d_got;
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_p, h_p.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_s, h_s.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_x, h_x.size() * sizeof(half_t), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_ref, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_got, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(hipMemcpy(d_p.dev_ptr, h_p.data(), h_p.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_s.dev_ptr, h_s.data(), h_s.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_x.dev_ptr, h_x.data(), h_x.size() * sizeof(half_t), hipMemcpyHostToDevice));
+
+        k_sf4_sdot4_tiled<16, 32><<<dim3((N + 31) / 32, (M + 15) / 16), 128>>>(
+            d_p.dev_ptr, d_s.dev_ptr, 0.25f, reinterpret_cast<const half_t*>(d_x.dev_ptr),
+            reinterpret_cast<float*>(d_ref.dev_ptr), M, N, K);
+        k_sf4_sdot4_tiled64<<<dim3((N + 63) / 64, (M + 63) / 64), 256>>>(
+            d_p.dev_ptr, d_s.dev_ptr, 0.25f, reinterpret_cast<const half_t*>(d_x.dev_ptr),
+            reinterpret_cast<float*>(d_got.dev_ptr), M, N, K);
+        INK_HCK(hipDeviceSynchronize());
+
+        std::vector<float> ref(static_cast<size_t>(M) * N), got(static_cast<size_t>(M) * N);
+        INK_HCK(hipMemcpy(ref.data(), d_ref.dev_ptr, ref.size() * 4, hipMemcpyDeviceToHost));
+        INK_HCK(hipMemcpy(got.data(), d_got.dev_ptr, got.size() * 4, hipMemcpyDeviceToHost));
+        double ma = 0.0;
+        const double err = rel_l2_err(ref, got, &ma);
+        std::printf("[rdna2-sf4-64] rel_l2=%.3e max_abs=%.3e %s\n", err, ma, err < 1e-5 ? "PASS" : "FAIL");
+        if (err >= 1e-5) ok = false;
+        strata::hip_uma::free_gpu_buffer(d_p); strata::hip_uma::free_gpu_buffer(d_s);
+        strata::hip_uma::free_gpu_buffer(d_x); strata::hip_uma::free_gpu_buffer(d_ref);
+        strata::hip_uma::free_gpu_buffer(d_got);
+    }
+
+    {
+        std::vector<uint8_t> h_w(static_cast<size_t>(N) * K), h_s(static_cast<size_t>(N) * (K / 32));
+        std::vector<half_t> h_x(static_cast<size_t>(M) * K);
+        for (auto& b : h_w) { b = static_cast<uint8_t>(bdist(rng)); if ((b & 0x7Fu) == 0x7Fu) b = 0x7Eu; }
+        for (auto& b : h_s) b = static_cast<uint8_t>(mx8_sc_dist(rng));
+        for (auto& v : h_x) v = static_cast<half_t>(fdist(rng));
+        strata::hip_uma::GpuBuffer d_w, d_s, d_x, d_ref, d_got;
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_w, h_w.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_s, h_s.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_x, h_x.size() * sizeof(half_t), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_ref, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_got, static_cast<size_t>(M) * N * 4, is_uma));
+        INK_HCK(hipMemcpy(d_w.dev_ptr, h_w.data(), h_w.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_s.dev_ptr, h_s.data(), h_s.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_x.dev_ptr, h_x.data(), h_x.size() * sizeof(half_t), hipMemcpyHostToDevice));
+
+        k_mx8_fdot2_tiled<16, 32><<<dim3((N + 31) / 32, (M + 15) / 16), 128>>>(
+            d_w.dev_ptr, d_s.dev_ptr, reinterpret_cast<const half_t*>(d_x.dev_ptr),
+            reinterpret_cast<float*>(d_ref.dev_ptr), M, N, K);
+        k_mx8_fdot2_tiled64<<<dim3((N + 63) / 64, (M + 63) / 64), 256>>>(
+            d_w.dev_ptr, d_s.dev_ptr, reinterpret_cast<const half_t*>(d_x.dev_ptr),
+            reinterpret_cast<float*>(d_got.dev_ptr), M, N, K);
+        INK_HCK(hipDeviceSynchronize());
+
+        std::vector<float> ref(static_cast<size_t>(M) * N), got(static_cast<size_t>(M) * N);
+        INK_HCK(hipMemcpy(ref.data(), d_ref.dev_ptr, ref.size() * 4, hipMemcpyDeviceToHost));
+        INK_HCK(hipMemcpy(got.data(), d_got.dev_ptr, got.size() * 4, hipMemcpyDeviceToHost));
+        double ma = 0.0;
+        const double err = rel_l2_err(ref, got, &ma);
+        std::printf("[rdna2-mx8-64] rel_l2=%.3e max_abs=%.3e %s\n", err, ma, err < 1e-4 ? "PASS" : "FAIL");
+        if (err >= 1e-4) ok = false;
+        strata::hip_uma::free_gpu_buffer(d_w); strata::hip_uma::free_gpu_buffer(d_s);
+        strata::hip_uma::free_gpu_buffer(d_x); strata::hip_uma::free_gpu_buffer(d_ref);
+        strata::hip_uma::free_gpu_buffer(d_got);
+    }
+
+    {
+        const int B = 96, n_qh = 8, n_kvh = 2, D = 128, base_pos = 37, swa_w = 64, swa_r = 128, max_rel = 16;
+        const int pages_per_slot = 2;
+        std::vector<int32_t> h_slots(B, 0), h_pos(B), h_pt{0, 1};
+        for (int b = 0; b < B; ++b) h_pos[b] = base_pos + b;
+        const size_t pool_elems = static_cast<size_t>(pages_per_slot) * 64 * n_kvh * D;
+        const size_t tok_total = static_cast<size_t>(pages_per_slot) * 64;
+        std::vector<half_t> h_kp16(pool_elems), h_vp16(pool_elems);
+        std::vector<uint8_t> h_kp8(pool_elems), h_vp8(pool_elems);
+        std::vector<float> h_ks(tok_total), h_vs(tok_total);
+        for (auto& v : h_kp16) v = static_cast<half_t>(fdist(rng) * 0.5f);
+        for (auto& v : h_vp16) v = static_cast<half_t>(fdist(rng) * 0.5f);
+        for (size_t i = 0; i < pool_elems; ++i) {
+            h_kp8[i] = static_cast<uint8_t>(bdist(rng) & 0x7Eu);
+            h_vp8[i] = static_cast<uint8_t>(bdist(rng) & 0x7Eu);
+        }
+        for (size_t i = 0; i < tok_total; ++i) {
+            h_ks[i] = 0.02f + 0.01f * (i % 5);
+            h_vs[i] = 0.02f + 0.01f * (i % 7);
+        }
+        std::vector<float> h_q(static_cast<size_t>(B) * n_qh * D), h_gate(static_cast<size_t>(B) * n_qh * D);
+        std::vector<float> h_rb(static_cast<size_t>(B) * n_qh * max_rel), h_sink(static_cast<size_t>(B) * n_qh);
+        for (auto& v : h_q) v = fdist(rng) * 0.5f;
+        for (auto& v : h_gate) v = fdist(rng);
+        for (auto& v : h_rb) v = fdist(rng) * 0.3f;
+        for (auto& v : h_sink) v = fdist(rng) * 0.5f;
+
+        strata::hip_uma::GpuBuffer d_q, d_gate, d_rb, d_sink, d_slots, d_pos, d_pt, d_kp16, d_vp16, d_kp8, d_vp8, d_ks, d_vs, d_ref, d_got;
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_q, h_q.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_gate, h_gate.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_rb, h_rb.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_sink, h_sink.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_slots, h_slots.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_pos, h_pos.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_pt, h_pt.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_kp16, h_kp16.size() * sizeof(half_t), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_vp16, h_vp16.size() * sizeof(half_t), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_kp8, h_kp8.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_vp8, h_vp8.size(), is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_ks, h_ks.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_vs, h_vs.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_ref, h_q.size() * 4, is_uma));
+        INK_HCK(strata::hip_uma::alloc_gpu_buffer(d_got, h_q.size() * 4, is_uma));
+
+        INK_HCK(hipMemcpy(d_q.dev_ptr, h_q.data(), h_q.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_gate.dev_ptr, h_gate.data(), h_gate.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_rb.dev_ptr, h_rb.data(), h_rb.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_sink.dev_ptr, h_sink.data(), h_sink.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_slots.dev_ptr, h_slots.data(), h_slots.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_pos.dev_ptr, h_pos.data(), h_pos.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_pt.dev_ptr, h_pt.data(), h_pt.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_kp16.dev_ptr, h_kp16.data(), h_kp16.size() * sizeof(half_t), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_vp16.dev_ptr, h_vp16.data(), h_vp16.size() * sizeof(half_t), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_kp8.dev_ptr, h_kp8.data(), h_kp8.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_vp8.dev_ptr, h_vp8.data(), h_vp8.size(), hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_ks.dev_ptr, h_ks.data(), h_ks.size() * 4, hipMemcpyHostToDevice));
+        INK_HCK(hipMemcpy(d_vs.dev_ptr, h_vs.data(), h_vs.size() * 4, hipMemcpyHostToDevice));
+
+        std::vector<float> ref(h_q.size()), got(h_q.size());
+        k3_flash_swa_gqa<false><<<dim3((n_qh + 3) / 4, B), 128>>>(
+            reinterpret_cast<const float*>(d_q.dev_ptr), reinterpret_cast<const float*>(d_gate.dev_ptr),
+            reinterpret_cast<const float*>(d_rb.dev_ptr), reinterpret_cast<const float*>(d_sink.dev_ptr),
+            reinterpret_cast<const int32_t*>(d_slots.dev_ptr), reinterpret_cast<const int32_t*>(d_pos.dev_ptr),
+            reinterpret_cast<const int32_t*>(d_pt.dev_ptr), pages_per_slot,
+            d_kp16.dev_ptr, d_vp16.dev_ptr, nullptr, nullptr, reinterpret_cast<float*>(d_ref.dev_ptr),
+            B, n_qh, n_kvh, swa_w, swa_r, max_rel);
+        k3_flash_swa_gqa_prefill_rdna2<false><<<dim3(n_qh, (B + 31) / 32), 256>>>(
+            reinterpret_cast<const float*>(d_q.dev_ptr), reinterpret_cast<const float*>(d_gate.dev_ptr),
+            reinterpret_cast<const float*>(d_rb.dev_ptr), reinterpret_cast<const float*>(d_sink.dev_ptr),
+            0, base_pos, reinterpret_cast<const int32_t*>(d_pt.dev_ptr), pages_per_slot,
+            d_kp16.dev_ptr, d_vp16.dev_ptr, nullptr, nullptr, reinterpret_cast<float*>(d_got.dev_ptr),
+            B, n_qh, n_kvh, swa_w, swa_r, max_rel);
+        INK_HCK(hipDeviceSynchronize());
+        INK_HCK(hipMemcpy(ref.data(), d_ref.dev_ptr, ref.size() * 4, hipMemcpyDeviceToHost));
+        INK_HCK(hipMemcpy(got.data(), d_got.dev_ptr, got.size() * 4, hipMemcpyDeviceToHost));
+        double ma = 0.0;
+        const double err16 = rel_l2_err(ref, got, &ma);
+        std::printf("[rdna2-attn-f16] rel_l2=%.3e max_abs=%.3e %s\n", err16, ma, err16 < 5e-3 ? "PASS" : "FAIL");
+        if (err16 >= 5e-3) ok = false;
+
+        k3_flash_swa_gqa<true><<<dim3((n_qh + 3) / 4, B), 128>>>(
+            reinterpret_cast<const float*>(d_q.dev_ptr), reinterpret_cast<const float*>(d_gate.dev_ptr),
+            reinterpret_cast<const float*>(d_rb.dev_ptr), reinterpret_cast<const float*>(d_sink.dev_ptr),
+            reinterpret_cast<const int32_t*>(d_slots.dev_ptr), reinterpret_cast<const int32_t*>(d_pos.dev_ptr),
+            reinterpret_cast<const int32_t*>(d_pt.dev_ptr), pages_per_slot,
+            d_kp8.dev_ptr, d_vp8.dev_ptr, reinterpret_cast<const float*>(d_ks.dev_ptr),
+            reinterpret_cast<const float*>(d_vs.dev_ptr), reinterpret_cast<float*>(d_ref.dev_ptr),
+            B, n_qh, n_kvh, swa_w, swa_r, max_rel);
+        k3_flash_swa_gqa_prefill_rdna2<true><<<dim3(n_qh, (B + 31) / 32), 256>>>(
+            reinterpret_cast<const float*>(d_q.dev_ptr), reinterpret_cast<const float*>(d_gate.dev_ptr),
+            reinterpret_cast<const float*>(d_rb.dev_ptr), reinterpret_cast<const float*>(d_sink.dev_ptr),
+            0, base_pos, reinterpret_cast<const int32_t*>(d_pt.dev_ptr), pages_per_slot,
+            d_kp8.dev_ptr, d_vp8.dev_ptr, reinterpret_cast<const float*>(d_ks.dev_ptr),
+            reinterpret_cast<const float*>(d_vs.dev_ptr), reinterpret_cast<float*>(d_got.dev_ptr),
+            B, n_qh, n_kvh, swa_w, swa_r, max_rel);
+        INK_HCK(hipDeviceSynchronize());
+        INK_HCK(hipMemcpy(ref.data(), d_ref.dev_ptr, ref.size() * 4, hipMemcpyDeviceToHost));
+        INK_HCK(hipMemcpy(got.data(), d_got.dev_ptr, got.size() * 4, hipMemcpyDeviceToHost));
+        const double err8 = rel_l2_err(ref, got, &ma);
+        std::printf("[rdna2-attn-fp8] rel_l2=%.3e max_abs=%.3e %s\n", err8, ma, err8 < 1e-2 ? "PASS" : "FAIL");
+        if (err8 >= 1e-2) ok = false;
+
+        strata::hip_uma::free_gpu_buffer(d_q); strata::hip_uma::free_gpu_buffer(d_gate);
+        strata::hip_uma::free_gpu_buffer(d_rb); strata::hip_uma::free_gpu_buffer(d_sink);
+        strata::hip_uma::free_gpu_buffer(d_slots); strata::hip_uma::free_gpu_buffer(d_pos);
+        strata::hip_uma::free_gpu_buffer(d_pt); strata::hip_uma::free_gpu_buffer(d_kp16);
+        strata::hip_uma::free_gpu_buffer(d_vp16); strata::hip_uma::free_gpu_buffer(d_kp8);
+        strata::hip_uma::free_gpu_buffer(d_vp8); strata::hip_uma::free_gpu_buffer(d_ks);
+        strata::hip_uma::free_gpu_buffer(d_vs); strata::hip_uma::free_gpu_buffer(d_ref);
+        strata::hip_uma::free_gpu_buffer(d_got);
+    }
+
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -463,6 +694,7 @@ int main() {
     ok &= test_mx8(gen, is_uma);
     ok &= test_flash_swa_and_dspark(is_uma);
     ok &= test_loop_ctrl_up3_swa_race();
+    ok &= test_rdna2_optimizations(is_uma);
     bench_sf4_bw(gen, is_uma);
 
     std::printf("[ink-hip-test] OVERALL: %s\n", ok ? "PASS" : "FAIL");

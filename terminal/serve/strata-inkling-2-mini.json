@@ -5,6 +5,8 @@
     "__INK_PACKS__/UD-Q2_K_XL-raw",
     "--native",
     "__MODELS_ROOT__/inkling-2-mini/Inkling-2-Mini-UD-Q2_K_XL.gguf",
+    "--chunk",
+    "2048",
     "--max-context",
     "65536"
   ],
@@ -12,10 +14,14 @@
   "tokenizer": "tokenizer-inkling2",
   "model_name": "inkling-2-mini",
   "log": "logs/strata-inkling-2-mini-serve.log",
-  "lib_dirs": [
-    "/opt/rocm/lib"
-  ],
+  "lib_dirs": [],
   "backend": "hip",
+  "env": {
+    "STRATA_INKLING_PREFILL": "1",
+    "STRATA_HIP_NVFP4_LEAN": "1",
+    "STRATA_HIP_NVFP4_TAIL": "1",
+    "STRATA_HIP_PROMPT_F16": "1"
+  },
   "sampling": {
     "temperature": 1.0,
     "top_p": 1.0,
@@ -24,7 +30,6 @@
   },
   "think_end": "<|content_text|>",
   "reasoning_effort": 0.2,
-  "vram_elastic": true,
   "dflash2": {
     "enable": false,
     "dir": "__INK_PACKS__/dflash2-q4",

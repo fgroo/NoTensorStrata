@@ -315,9 +315,8 @@ def inspect_rocm(
     hip_rt_lib = _find_glob_in_lib_dirs(cand_prefixes, "libamdhip64.so*")
     if hip_rt_lib:
         major_path, major_num, minor_num = _detect_amdhip_version(cand_prefixes)
-        fallback_dir = (repo_root / "rocm-user-space" / "rocm-7.2.4" / "opt" / "rocm" / "lib") if repo_root else None
         is_rdna2 = any(g.startswith("gfx103") for g in gfx_arches)
-        if major_num in (None, 7) and minor_num is not None and minor_num >= 10 and is_rdna2 and not (fallback_dir and fallback_dir.is_dir()):
+        if major_num in (None, 7) and minor_num is not None and 10 <= minor_num <= 16 and is_rdna2:
             items.append(
                 CheckItem(
                     "hip_runtime_lib",
@@ -325,7 +324,7 @@ def inspect_rocm(
                     "warn",
                     "runtime",
                     major_path or str(hip_rt_lib),
-                    f"ROCm 10.x (so.7.{minor_num}) on {gfx_arches[0]} without rocm-user-space/rocm-7.2.4 fallback",
+                    f"ROCm 10.0/10.1 (so.7.{minor_num}) on {gfx_arches[0]} has known RDNA2 bugs; use pinned TheRock (therock.lock.json)",
                 )
             )
         else:

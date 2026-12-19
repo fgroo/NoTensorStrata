@@ -26,20 +26,18 @@
 #include <cuda_fp16.h>
 
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
-                           defined(__gfx1011__) || defined(__gfx1012__) || defined(__gfx906__)  || \
-                           defined(__gfx908__)  || defined(__gfx90a__)  || defined(__gfx940__)  || \
-                           defined(__gfx941__)  || defined(__gfx942__)  || defined(__gfx1100__) || \
-                           defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-                           defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || \
-                           defined(__gfx1201__) || defined(__HIP_ARCH_HAS_DOT_INSTRUCTIONS__))
+                           defined(__gfx1011__) || \
+                           (defined(__gfx1012__) && !defined(STRATA_GFX1012_PORTABLE_DOT)) || \
+                           defined(__gfx906__)  || defined(__gfx908__)  || defined(__gfx90a__)  || \
+                           defined(__gfx940__)  || defined(__gfx941__)  || defined(__gfx942__))
 #define STRATA_HIP_NATIVE_DOT 1
 #else
 #define STRATA_HIP_NATIVE_DOT 0
 #endif
 
-// v_dot2_f32_f16 (fdot2) exists on RDNA2+ and gfx906+, NOT on RDNA1 (gfx1010/gfx1011/gfx1012).
-// Keep sdot4 (STRATA_HIP_NATIVE_DOT) separate from fdot2 so gfx1012 uses sdot4 + scalar FP32 FMA for fdot2.
+// v_dot2_f32_f16 (fdot2) exists on RDNA1.1/1.2 (gfx1011/gfx1012), RDNA2+, and gfx906+, NOT on Navi 10 (gfx1010).
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+                           defined(__gfx1011__) || defined(__gfx1012__) || \
                            defined(__gfx906__)  || defined(__gfx908__)  || defined(__gfx90a__)  || \
                            defined(__gfx940__)  || defined(__gfx941__)  || defined(__gfx942__)  || \
                            defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
@@ -52,9 +50,17 @@
 
 #if STRATA_HIP_NATIVE_DOT
 __device__ __forceinline__ int strata_hip_dp4a(const int a, const int b, const int c) {
-    // Emits v_dot4_i32_i8 / v_dot4c_i32_i8 on gfx1030 (RDNA2).  (round 3's hip_compat dp4a already
-    // binds the same builtin; this is the direct, gate-explicit form the batch-13 author sent.)
+    // Emits v_dot4_i32_i8 / v_dot4c_i32_i8 on dot1-insts targets (gfx1011/1012/103x, gfx906+).
     return __builtin_amdgcn_sdot4(a, b, c, false);
+}
+#define STRATA_DP4A(a, b, c) strata_hip_dp4a((a), (b), (c))
+#elif defined(__HIPCC__) && \
+      (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+       defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)) && \
+      __has_builtin(__builtin_amdgcn_sudot4)
+__device__ __forceinline__ int strata_hip_dp4a(const int a, const int b, const int c) {
+    // RDNA3/3.5/4 lack dot1-insts (sdot4); emit v_dot4_i32_iu8 via sudot4 with both inputs signed.
+    return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
 }
 #define STRATA_DP4A(a, b, c) strata_hip_dp4a((a), (b), (c))
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 610

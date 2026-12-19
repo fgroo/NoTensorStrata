@@ -57,9 +57,7 @@
   "tokenizer": "tokenizer",
   "model_name": "qwen4-35b-a3b-512k",
   "log": "logs/strata-qwen4-512k-serve.log",
-  "lib_dirs": [
-    "/opt/rocm/lib"
-  ],
+  "lib_dirs": [],
   "vision": {
     "exe": "build-vision-hip/bin/strata-vision-hip",
     "cpu_exe": "build-vision/bin/strata-vision",
@@ -67,7 +65,7 @@
     "model": "",
     "gpu": true,
     "elastic": true,
-    "elastic_mib": 1024,
+    "elastic_mib": 1344,
     "elastic_idle_s": 180,
     "max_tokens": 300,
     "threads": "auto",
@@ -98,7 +96,7 @@
     "off": null
   },
   "no_think_switch": true,
-  "reasoning_effort": "xhigh",
+  "reasoning_effort": "high",
   "reasoning_budget_tokens": 262144,
   "sampling": {
     "temperature": 1.0,
@@ -120,5 +118,6 @@
   "content_loop_recovery": "stop",
   "answer_room": true,
   "_comment_max_context": "524288 (512K) preset: native RoPE (no YaRN) + --kv nvfp4 + --kv-resident 32768 (~2.81 GiB host K/V at the full window at 5,760 B a token; fp16 would be ~10 GiB), conversation cache auto-sized from RAM (#7044)",
+  "_comment_effort_position": "end: a request's non-default level goes in a trailing system turn right before the answer (the engine checkpoints in front of it). 19.12.: the 18.12. flip to start put the harness's xhigh at the top of a 13-54K prompt and every agent turn thought 1,000-3,500 tokens (one 10,409 at a fresh 19K prompt) where the end posture (12-09, the 256K serve on 12-18: 115 turns, median ~170) stayed brief",
   "effort_position": "end"
 }

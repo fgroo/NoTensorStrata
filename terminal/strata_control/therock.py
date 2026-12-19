@@ -42,7 +42,7 @@ def detect_host_amd_gpus(kfd_root: str | None = None) -> list[dict]:
     """The host's AMD GPUs by exact arch, both OSes: Linux reads the kernel's KFD topology directly (no ROCm needed);
     Windows falls back to strata_control.engine_component's PCI-id / name tables over the display-class registry (a
     lazy import so the module stays standalone-usable).  Returns [{"arch", "name", "discrete"}]; arch "" = unknown."""
-    if not is_windows():
+    if kfd_root is not None or not is_windows():
         base = Path(kfd_root or "/sys/class/kfd/kfd/topology/nodes")
         out: list[dict] = []
         if not base.is_dir():
@@ -543,6 +543,7 @@ def resolve_rocblas_tuning(
     *,
     geometry: str | None = "q4_lite",
     rocblas_version: str | None = None,
+    os_tag: str | None = None,
 ) -> tuple[str | None, str]:
     """Return (path_for_STRATA_ROCBLAS_TUNING, mode) without hardcoding old library builds.
 
@@ -554,7 +555,13 @@ def resolve_rocblas_tuning(
     geom_tag = _normalize_geom_tag(geometry)
     if rocblas_version and tools_hip_dir.is_dir():
         clean_ver = rocblas_version.strip().rstrip(".")
+        eff_os = (os_tag or ("windows" if is_windows() else "linux")).strip().lower()
         candidates: list[Path] = []
+        if geom_tag:
+            candidates.append(tools_hip_dir / f"{base_arch}-rocblas-{clean_ver}-{eff_os}-{geom_tag}.txt")
+            if geometry and geometry != geom_tag:
+                candidates.append(tools_hip_dir / f"{base_arch}-rocblas-{clean_ver}-{eff_os}-{geometry}.txt")
+        candidates.append(tools_hip_dir / f"{base_arch}-rocblas-{clean_ver}-{eff_os}.txt")
         if geom_tag:
             candidates.append(tools_hip_dir / f"{base_arch}-rocblas-{clean_ver}-{geom_tag}.txt")
             if geometry and geometry != geom_tag:
@@ -588,35 +595,36 @@ def audit_fallbacks(
         items.append({"code": "no_rocm_stack", "severity": "warn", "detail": "No TheRock or system ROCm installation found"})
         return items
 
-    if not win and stack.kind == "system-rocm" and stack.hip_lib_major is not None and stack.hip_lib_major >= 8:
+    if e.get("NOTENSOR_ROCM_FALLBACK"):
         items.append({
-            "code": "rocm_modern_system",
-            "severity": "info",
-            "detail": (
-                f"System libamdhip64.so.{stack.hip_lib_major}.{stack.hip_lib_minor or 0} ({stack.root}) "
-                "kept as-is (7.2.4 fallback applies to 7.10+ only)"
-            ),
+            "code": "retired_rocm_fallback_env",
+            "severity": "warn",
+            "detail": "NOTENSOR_ROCM_FALLBACK is retired; build against the pinned TheRock tree (therock.lock.json)",
         })
-    elif not win and stack.kind == "system-rocm" and stack.hip_lib_major in (None, 7) and stack.hip_lib_minor is not None and stack.hip_lib_minor >= 10:
-        fb_dir = (repo_root / "rocm-user-space" / "rocm-7.2.4" / "opt" / "rocm" / "lib") if repo_root else None
-        fb_flag = e.get("NOTENSOR_ROCM_FALLBACK", "1")
-        if fb_flag == "0":
+
+    is_broken_7x = (
+        stack.hip_lib_major in (None, 7)
+        and stack.hip_lib_minor is not None
+        and 10 <= stack.hip_lib_minor <= 16
+    )
+    if not win and stack.kind == "system-rocm":
+        if is_broken_7x:
             items.append({
-                "code": "rocm_724_fallback_disabled",
-                "severity": "info",
-                "detail": f"NOTENSOR_ROCM_FALLBACK=0 keeps system libamdhip64.so.7.{stack.hip_lib_minor} ({stack.root})",
-            })
-        elif fb_dir and fb_dir.is_dir():
-            items.append({
-                "code": "rocm_724_fallback_active",
+                "code": "rocm_10_broken_system",
                 "severity": "warn",
-                "detail": f"Launcher swaps system ROCm (minor {stack.hip_lib_minor}) back to 7.2.4 at {fb_dir}",
+                "detail": (
+                    f"System libamdhip64.so.7.{stack.hip_lib_minor} ({stack.root}) is in the known-broken "
+                    "ROCm 10.0/10.1 range; use the pinned TheRock tree (therock.lock.json)"
+                ),
             })
         else:
             items.append({
-                "code": "rocm_10_unprovisioned",
-                "severity": "warn",
-                "detail": f"System libamdhip64.so.7.{stack.hip_lib_minor} has no 7.2.4 fallback dir provisioned",
+                "code": "system_rocm_active",
+                "severity": "info",
+                "detail": (
+                    f"System ROCm ({stack.root}) active; hermetic builds bind directly to the pinned "
+                    "TheRock tree (therock.lock.json)"
+                ),
             })
 
     if tools_hip_dir is not None and not e.get("STRATA_ROCBLAS_TUNING"):
@@ -633,7 +641,19 @@ def audit_fallbacks(
                 ),
             })
 
-    if stack.kpack_dir is None and stack.rocm_version and stack.rocm_version.startswith("10."):
+    has_unpacked_rocblas = (
+        stack.kind == "system-rocm"
+        and (
+            (stack.root / "lib" / "rocblas" / "library").is_dir()
+            or (stack.root / "lib64" / "rocblas" / "library").is_dir()
+        )
+    )
+    if (
+        stack.kpack_dir is None
+        and not has_unpacked_rocblas
+        and stack.rocm_version
+        and stack.rocm_version.startswith("10.")
+    ):
         if not e.get("ROCM_KPACK_PATH"):
             items.append({
                 "code": "kpack_missing",

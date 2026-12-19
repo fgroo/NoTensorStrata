@@ -4940,18 +4940,34 @@ int main(int argc, char** argv) {
 #else
             "flash_next";
 #endif
-        const auto st = strata::core::rocm_report::collect_from_env(
+        auto st = strata::core::rocm_report::collect_from_env(
 #if defined(_WIN32)
             true,
 #else
             false,
 #endif
             strata::core::compiled_gpu_archs(), geom_name, gcn_arch.c_str(), rt_ver, drv_ver, hip_lib.c_str());
+#if defined(STRATA_HERMETIC_ROCM)
+        st.hermetic_rocm = true;
+#if defined(STRATA_THEROCK_EXPECTED_ROOT)
+        st.expected_rocm_root = STRATA_THEROCK_EXPECTED_ROOT;
+#endif
+#endif
         std::fprintf(stderr, "%s\n", strata::core::rocm_report::format_summary_line(st).c_str());
         if (std::getenv("STRATA_TRACE") != nullptr || std::getenv("STRATA_ROCM_TRACE") != nullptr)
             std::fprintf(stderr, "%s\n", strata::core::rocm_report::format_trace_line(st).c_str());
         for (const auto& fb : strata::core::rocm_report::collect_fallbacks(st))
             std::fprintf(stderr, "strata: HIP [FALLBACK]: %s\n", fb.c_str());
+        const auto violations = strata::core::rocm_report::collect_hermetic_violations(st);
+        for (const auto& v : violations)
+            std::fprintf(stderr, "strata: HIP [HERMETIC VIOLATION]: %s\n", v.c_str());
+        if (!violations.empty()) {
+            const char* strict = std::getenv("STRATA_HERMETIC_STRICT");
+            if (strict != nullptr && strict[0] == '1') {
+                std::fprintf(stderr, "strata: aborting due to STRATA_HERMETIC_STRICT=1\n");
+                return 2;
+            }
+        }
     }
 #endif
     // parking with --layer-split saves every stage (SavedConversation::stage_images)

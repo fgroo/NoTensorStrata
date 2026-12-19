@@ -6422,6 +6422,25 @@ private:
                         kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr, nullptr, nullptr,
                         aout, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
                 }
+            } else if (is_contiguous_single_slot && B >= 64 && c_.head_dim == 128 &&
+                       (mem_info_.gen == AmdGen::Rdna2 || mem_info_.gen == AmdGen::Unknown) &&
+                       []() { static const bool off = (std::getenv("STRATA_HIP_RDNA2_ATTN") && std::getenv("STRATA_HIP_RDNA2_ATTN")[0] == '0'); return !off; }()) {
+                // RDNA2 Tiled LDS FlashAttention-2 Prefill (BQ=32, BK=32, 16 KB LDS, 32x fewer KV DRAM reads)
+                const dim3 fgrid(c_.n_head, (B + 31) / 32);
+                if (is_fp8) {
+                    k3_flash_swa_gqa_prefill_rdna2<true><<<fgrid, 256, 0, stream_>>>(
+                        q, gatea, rbias, sinks, batch.slot_ids[0], batch.pos[0],
+                        reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                        kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr,
+                        reinterpret_cast<const float*>(kvp.k_scales.dev_ptr), reinterpret_cast<const float*>(kvp.v_scales.dev_ptr),
+                        aout, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
+                } else {
+                    k3_flash_swa_gqa_prefill_rdna2<false><<<fgrid, 256, 0, stream_>>>(
+                        q, gatea, rbias, sinks, batch.slot_ids[0], batch.pos[0],
+                        reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                        kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr, nullptr, nullptr,
+                        aout, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
+                }
             } else if (B <= 4 || exact_rows_) {   // #6671: the one-token kernel for every verify row
                 // 2-Stage FlashDecoding Split-KV (96 blocks x 8 waves = 768 waves at B=1 -> saturates ALL CUs!)
                 float* sp_part = reinterpret_cast<float*>(sc_splitkv_part_.dev_ptr);
@@ -6538,8 +6557,7 @@ private:
             dbg_hash(visit * 4 + 0, cur, B, D);
             dbg_hash(visit * 4 + 1, mlpin, B, D);
             pmark(5);
-            if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0 &&
-                mem_info_.gen != AmdGen::Rdna2 && mem_info_.gen != AmdGen::Unknown) {
+            if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0) {
                 launch_bf16_opt(bf16_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D);
             } else {
                 launch_f32_linear(f32_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D, stream_, mem_info_.gen);
@@ -8139,8 +8157,7 @@ private:
             dbg_hash(visit * 4 + 0, cur, B, D);
             dbg_hash(visit * 4 + 1, mlpin, B, D);
             pm(5);
-            if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0 &&
-                mem_info_.gen != AmdGen::Rdna2 && mem_info_.gen != AmdGen::Unknown) {
+            if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0) {
                 launch_bf16_opt(bf16_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D);
             } else {
                 launch_f32_linear(f32_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D, stream_, mem_info_.gen);

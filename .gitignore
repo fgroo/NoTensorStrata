@@ -138,3 +138,7 @@ node_modules/
 /data/
 # agent tool state
 /.pi/
+
+# local Windows builds & accidentally committed legacy build dir
+/build-win-*/
+/terminal/terminal/qwen4_lite_therock/

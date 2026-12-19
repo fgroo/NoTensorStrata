@@ -5571,10 +5571,7 @@ __global__ void __launch_bounds__(256) k_quant_f32_to_q8_64(
     if (blk >= n_blks64) return;
     const float4 v = *reinterpret_cast<const float4*>(src + static_cast<size_t>(blk) * 64 + sub * 4);
     float am = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
-    am = fmaxf(am, __shfl_xor(am, 1, 32));
-    am = fmaxf(am, __shfl_xor(am, 2, 32));
-    am = fmaxf(am, __shfl_xor(am, 4, 32));
-    am = fmaxf(am, __shfl_xor(am, 8, 32));
+    am = wave16_max(am);
     const float inv = (am > 0.0f) ? (127.0f / am) : 0.0f;
     *reinterpret_cast<int32_t*>(dst_q + static_cast<size_t>(blk) * 64 + sub * 4) =
         pack4_i8(clamp_i8(v.x * inv), clamp_i8(v.y * inv), clamp_i8(v.z * inv), clamp_i8(v.w * inv));
@@ -5594,10 +5591,7 @@ __global__ void __launch_bounds__(256) k_quant_f16_to_q8_64(
     h2_unpack(u.x, f0, f1);
     h2_unpack(u.y, f2, f3);
     float am = fmaxf(fmaxf(fabsf(f0), fabsf(f1)), fmaxf(fabsf(f2), fabsf(f3)));
-    am = fmaxf(am, __shfl_xor(am, 1, 32));
-    am = fmaxf(am, __shfl_xor(am, 2, 32));
-    am = fmaxf(am, __shfl_xor(am, 4, 32));
-    am = fmaxf(am, __shfl_xor(am, 8, 32));
+    am = wave16_max(am);
     const float inv = (am > 0.0f) ? (127.0f / am) : 0.0f;
     *reinterpret_cast<int32_t*>(dst_q + static_cast<size_t>(blk) * 64 + sub * 4) =
         pack4_i8(clamp_i8(f0 * inv), clamp_i8(f1 * inv), clamp_i8(f2 * inv), clamp_i8(f3 * inv));
@@ -5614,8 +5608,7 @@ __global__ void __launch_bounds__(256) k_quant_f32_to_q8_16(
     if (blk >= n_blks16) return;
     const float4 v = *reinterpret_cast<const float4*>(src + static_cast<size_t>(blk) * 16 + sub * 4);
     float am = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
-    am = fmaxf(am, __shfl_xor(am, 1, 32));
-    am = fmaxf(am, __shfl_xor(am, 2, 32));
+    am = wave4_max(am);
     const float inv = (am > 0.0f) ? (127.0f / am) : 0.0f;
     *reinterpret_cast<int32_t*>(dst_q + static_cast<size_t>(blk) * 16 + sub * 4) =
         pack4_i8(clamp_i8(v.x * inv), clamp_i8(v.y * inv), clamp_i8(v.z * inv), clamp_i8(v.w * inv));
@@ -5635,8 +5628,7 @@ __global__ void __launch_bounds__(256) k_quant_f16_to_q8_16(
     h2_unpack(u.x, f0, f1);
     h2_unpack(u.y, f2, f3);
     float am = fmaxf(fmaxf(fabsf(f0), fabsf(f1)), fmaxf(fabsf(f2), fabsf(f3)));
-    am = fmaxf(am, __shfl_xor(am, 1, 32));
-    am = fmaxf(am, __shfl_xor(am, 2, 32));
+    am = wave4_max(am);
     const float inv = (am > 0.0f) ? (127.0f / am) : 0.0f;
     *reinterpret_cast<int32_t*>(dst_q + static_cast<size_t>(blk) * 16 + sub * 4) =
         pack4_i8(clamp_i8(f0 * inv), clamp_i8(f1 * inv), clamp_i8(f2 * inv), clamp_i8(f3 * inv));
@@ -7179,6 +7171,12 @@ inline void launch_sf4_linear(
         return;
     }
     if (gen == strata::hip_uma::AmdGen::Rdna2 || gen == strata::hip_uma::AmdGen::Unknown) {
+        static const bool big_tile_off = (std::getenv("STRATA_HIP_RDNA2_GEMM") != nullptr && std::getenv("STRATA_HIP_RDNA2_GEMM")[0] == '0');
+        if (!big_tile_off && M >= 32 && N >= 64 && (K & 31) == 0) {
+            const dim3 grid((N + 63) / 64, (M + 63) / 64);
+            k_sf4_sdot4_tiled64<<<grid, 256, 0, st>>>(packed, scales, outer_scale, X, Y, M, N, K);
+            return;
+        }
         const dim3 grid((N + 31) / 32, (M + 15) / 16);
         k_sf4_sdot4_tiled<16, 32><<<grid, 128, 0, st>>>(packed, scales, outer_scale, X, Y, M, N, K);
         return;
@@ -7214,6 +7212,12 @@ inline void launch_mx8_linear(
         return;
     }
     if (gen == strata::hip_uma::AmdGen::Rdna2 || gen == strata::hip_uma::AmdGen::Unknown) {
+        static const bool big_tile_off = (std::getenv("STRATA_HIP_RDNA2_GEMM") != nullptr && std::getenv("STRATA_HIP_RDNA2_GEMM")[0] == '0');
+        if (!big_tile_off && M >= 32 && N >= 64 && (K & 31) == 0) {
+            const dim3 grid((N + 63) / 64, (M + 63) / 64);
+            k_mx8_fdot2_tiled64<<<grid, 256, 0, st>>>(weights, scales, X, Y, M, N, K);
+            return;
+        }
         const dim3 grid((N + 31) / 32, (M + 15) / 16);
         k_mx8_fdot2_tiled<16, 32><<<grid, 128, 0, st>>>(weights, scales, X, Y, M, N, K);
         return;
@@ -7443,6 +7447,12 @@ inline void launch_f32_linear(
             const dim3 grid((N + 63) / 64, (M + 63) / 64);
             k_f32_wmma_f16<64, 64><<<grid, 128, 0, st>>>(W, X, bias, Y, M, N, K);
         }
+        return;
+    }
+    static const bool big_tile_off = (std::getenv("STRATA_HIP_RDNA2_GEMM") != nullptr && std::getenv("STRATA_HIP_RDNA2_GEMM")[0] == '0');
+    if (!big_tile_off && M >= 32 && N >= 64 && (K & 31) == 0 && ((reinterpret_cast<uintptr_t>(W) | reinterpret_cast<uintptr_t>(X)) & 15u) == 0) {
+        const dim3 grid((N + 63) / 64, (M + 63) / 64);
+        k_f32_fdot2_tiled64<<<grid, 256, 0, st>>>(W, X, bias, Y, M, N, K);
         return;
     }
     const dim3 grid((N + 7) / 8, (M + 3) / 4);

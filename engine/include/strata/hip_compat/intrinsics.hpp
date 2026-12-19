@@ -10,22 +10,24 @@
 
 namespace strata::hip_compat {
 
-// RDNA2 gfx1030 native signed 4x8-bit dot product (v_dot4_i32_i8)
+// RDNA2 (gfx103x) / RDNA1.1+ (gfx1011, gfx1012) native signed 4x8-bit dot product (v_dot4_i32_i8),
+// RDNA3/4 native sudot4, Navi 10 (gfx1010) SDWA emulation or portable signed-byte fallback.
 __device__ __forceinline__ int dp4a(int a, int b, int c) {
 #if (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
      defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)) && \
     __has_builtin(__builtin_amdgcn_sudot4)
     return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
-#elif (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)) && __has_builtin(__builtin_amdgcn_sdot4)
-    // RDNA2 has no sudot4 (that is gfx11+), but it has the plain signed v_dot4_i32_i8 (dot1-insts): the same
-    // signed x signed byte products accumulated modulo 2^32, no clamp.
+#elif (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1011__) || \
+       (defined(__gfx1012__) && !defined(STRATA_GFX1012_PORTABLE_DOT))) && \
+    __has_builtin(__builtin_amdgcn_sdot4)
+    // RDNA2 (gfx1030/1031/1032) and RDNA1.1/1.2 (gfx1011/gfx1012) lack sudot4 (gfx11+), but all five implement
+    // FeatureDot1Insts (v_dot4_i32_i8 / v_dot4c_i32_i8): signed x signed byte products accumulated modulo 2^32, no clamp.
     return __builtin_amdgcn_sdot4(a, b, c, false);
-#elif (defined(__gfx1012__) || (defined(__gfx1010__) && !defined(STRATA_AMD_COMMUNITY_DOT_OFF))) && \
-    !defined(STRATA_GFX1012_PORTABLE_DOT)
-    // RDNA1 has no native signed dot4 (gfx1010 has no dot instructions at all). SDWA selects and sign-extends byte
-    // operands directly, avoiding separate shift/mask/sign-extension work.  gfx1010 takes this since #4855 (Keoian; no card here
+#elif defined(__gfx1010__) && !defined(STRATA_AMD_COMMUNITY_DOT_OFF)
+    // Navi 10 (gfx1010) has no dot instructions at all. SDWA selects and sign-extends byte operands directly,
+    // avoiding separate shift/mask/sign-extension work.  gfx1010 takes this since #4855 (Keoian; no card here
     // runs it): the community switch, cmake -DSTRATA_AMD_COMMUNITY_TUNING=OFF, defines STRATA_AMD_COMMUNITY_DOT_OFF and
-    // gfx1010 gets the portable loop again (strata/core/amd_community.hpp).
+    // gfx1010 gets the portable loop below (strata/core/amd_community.hpp).
     // Adapted from pinned llama.cpp ggml-cuda/common.cuh (MIT; see
     // third_party/ggml/LICENSE), same modulo-2^32 accumulation contract.
     int lo, hi;
@@ -38,15 +40,24 @@ __device__ __forceinline__ int dp4a(int a, int b, int c) {
         // c changes before the high-byte reads; it must not alias a or b.
         : "+&v"(c), "=&v"(lo), "=&v"(hi) : "v"(a), "v"(b));
     return c;
-
 #else
-    return __builtin_amdgcn_sdot4(a, b, c, false);
+    // Portable signed 4x8-bit dot product modulo 2^32 (used by gfx1010 with STRATA_AMD_COMMUNITY_DOT_OFF
+    // and by gfx1012 with STRATA_GFX1012_PORTABLE_DOT).
+    uint32_t sum = static_cast<uint32_t>(c);
+    const uint32_t ua = static_cast<uint32_t>(a);
+    const uint32_t ub = static_cast<uint32_t>(b);
+    for (int i = 0; i < 4; ++i) {
+        const int sa = static_cast<int8_t>((ua >> (i * 8)) & 0xffu);
+        const int sb = static_cast<int8_t>((ub >> (i * 8)) & 0xffu);
+        sum += static_cast<uint32_t>(sa * sb);
+    }
+    return static_cast<int>(sum);
 #endif
 }
 
-// RDNA2+ native v_dot2_f32_f16 (RDNA1 gfx1010/1011/1012 fall back to two FP32 FMAs)
+// RDNA1.1/1.2 (gfx1011/gfx1012) and RDNA2+ native v_dot2_f32_f16 (only Navi 10 gfx1010 lacks FeatureDot2Insts)
 __device__ __forceinline__ float fdot2(__half2 a, __half2 b, float c) {
-#if defined(__HIP_DEVICE_COMPILE__) && !(defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__))
+#if defined(__HIP_DEVICE_COMPILE__) && !defined(__gfx1010__)
     using f16x2 = _Float16 __attribute__((ext_vector_type(2)));
     union U { __half2 h2; f16x2 v2; };
     const U ua{a}, ub{b};

@@ -1,63 +1,51 @@
 #!/bin/bash
-# therock_build.sh - the engine against a TheRock tree (the newest ROCm on this card without touching the system ROCm),
-# in its own build dir, then - on request - a serve from that binary through the owner's gates.
+# therock_build.sh - build & probe the engine hermetically against the pinned TheRock tree.
 #
-#   terminal/tools/hip/therock_build.sh [THEROCK_DIR] [BUILD_DIR] [--probe [PORT]]
-#     THEROCK_DIR  an unpacked therock-dist-linux-gfx103X-all-<version> tree (flat: bin/ lib/llvm lib/cmake; default: the newest under
-#                  NOTENSOR_THEROCK_BASE); BUILD_DIR default: terminal/qwen4_lite_therock
+#   terminal/tools/hip/therock_build.sh [THEROCK_DIR] [BUILD_DIR] [--probe [PORT]] [--arch ARCHS]
+#     THEROCK_DIR  an unpacked TheRock tree (default: resolved from therock.lock.json / NOTENSOR_THEROCK_ROOT / NOTENSOR_THEROCK_BASE)
+#     BUILD_DIR    CMake build dir (default: terminal/qwen4_lite_therock)
 #     --probe      after the build: start a serve from THAT binary (NOTENSOR_QWEN4_ENGINE), run the gates, stop it
-#
-# Why: Windows runs TheRock 10.4.0a20261212; the same tree exists for Linux/gfx103X. Building the fork against it
-# answers "does everything still work on ROCm 10" on this box - an error is then ours to fix in OUR source and
-# recompile. The rocBLAS tuning table is per library version: after the build, `--target tune_rocblas` makes a new one
-# (docs/WINDOWS.md §5); until then the serve logs "version mismatch" and runs rocBLAS's default kernels.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); TERMINAL=$(cd "$HERE/../.." && pwd); ROOT=$(cd "$TERMINAL/.." && pwd)
-THEROCK=${1:-}; BUILD=${2:-}; PROBE=0; PORT=23430; ARCHS=""
+THEROCK=""; BUILD=""; PROBE=0; PORT=23430; ARCHS=""
 prev=""
+pos=()
 for a in "$@"; do
   case "$prev" in --arch) ARCHS=$a; prev=""; continue;; esac
-  case "$a" in --probe) PROBE=1;; --arch) prev=$a;; [0-9]*) PORT=$a;; esac
+  case "$a" in
+    --probe) PROBE=1;;
+    --arch) prev=$a;;
+    -*) ;;
+    *) pos+=("$a");;
+  esac
 done
-# the build follows the card in this PC, not a hardcoded gfx1030: STRATA_HIP_ARCHS / --arch (gfx1030;gfx1031;gfx1032
-# makes one binary for every discrete RDNA2 sibling); empty leaves auto-detection + unsupported-GPU refusal to --check-build
+if [ "${#pos[@]}" -ge 1 ]; then THEROCK=${pos[0]}; fi
+if [ "${#pos[@]}" -ge 2 ]; then BUILD=${pos[1]}; fi
+if [ "${#pos[@]}" -ge 3 ]; then PORT=${pos[2]}; fi
 [ -n "$ARCHS" ] || ARCHS=${STRATA_HIP_ARCHS:-}
-ARCHS=${ARCHS//,/;}
-if [ -z "$THEROCK" ] || [ "${THEROCK#-}" != "$THEROCK" ]; then
-  BASE=${NOTENSOR_THEROCK_BASE:-}
-  [ -n "$BASE" ] && THEROCK=$(ls -d "$BASE"/[0-9]*/ 2>/dev/null | sort -V | tail -1); THEROCK=${THEROCK%/}
-fi
 [ -n "$BUILD" ] || BUILD="$TERMINAL/qwen4_lite_therock"
-[ -x "$THEROCK/lib/llvm/bin/clang++" ] || { echo "no TheRock tree at $THEROCK (need <tree>/lib/llvm/bin/clang++)" >&2; exit 2; }
-CLANG="$THEROCK/lib/llvm/bin/clang++"
-VER=$(basename "$THEROCK")
-SEL=$(PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --check-build --arch "$ARCHS" --repo-root "$ROOT" --root "$THEROCK") \
-  || { echo "build refused by the GPU pre-flight (see the REFUSED lines above)" >&2; exit 2; }
-ARCHS=${SEL// /;}
-echo "therock: $THEROCK ($VER) | build: $BUILD | arch: $ARCHS"
-PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --root "$THEROCK" --arch "${ARCHS%%;*}" --repo-root "$ROOT" --audit >/dev/null || true
-cd "$TERMINAL"
-cmake -S ../engine -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER="$THEROCK/lib/llvm/bin/clang" -DCMAKE_CXX_COMPILER="$CLANG" -DCMAKE_HIP_COMPILER="$CLANG" \
-  -DROCM_HOME="$THEROCK" -DCMAKE_PREFIX_PATH="$THEROCK/lib/cmake" \
-  -DCMAKE_HIP_ARCHITECTURES="$ARCHS" -DSTRATA_ENABLE_HIP=ON -DSTRATA_GEOMETRY=q4_lite \
-  -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
-  -DSTRATA_BUILD_INKLING=ON
-# 13.12.: inkling2's recursive JSON readers (std::vector<JVal> inside JVal itself) needed their special
-# members moved out-of-line - GCC 16's hardened libstdc++ (the TheRock clang rides the system headers)
-# rejected the incomplete-type pattern the old one deferred. The fix is in the four readers; the flags
-# are back so the probe covers the full stack again.
 
-cmake --build "$BUILD" --config Release --target strata tune_rocblas -j"$(nproc)"
+BUILD_ARGS=(--repo-root "$ROOT" --build --profile q4_lite --build-dir "$BUILD" --jobs "${STRATA_BUILD_JOBS:-8}" --verify)
+[ -n "$THEROCK" ] && BUILD_ARGS+=(--root "$THEROCK")
+[ -n "$ARCHS" ] && BUILD_ARGS+=(--arch "$ARCHS")
+
+PYTHONPATH="$TERMINAL" python3 -m strata_control.build_therock "${BUILD_ARGS[@]}"
 echo "--- built: $("$BUILD/strata" --version 2>&1 | head -1) ---"
 if [ "$PROBE" = 1 ]; then
+  if [ -z "$THEROCK" ]; then
+    THEROCK=$(PYTHONPATH="$TERMINAL" python3 -m strata_control.therock --json | python3 -c "import json,sys; print(json.load(sys.stdin)['stack']['root'])")
+  fi
+  VER=$(basename "$THEROCK")
   OUT="$ROOT/docs/dev-log/benches/therock-probe/$VER"; mkdir -p "$OUT"
-  LOCK=${STRATA_GPU_LOCK:-$ROOT/.gpu-lock}   # the lock the box's other GPU probes use: STRATA_GPU_LOCK overrides
+  LOCK=${STRATA_GPU_LOCK:-$ROOT/.gpu-lock}
   [ -f "$LOCK" ] && { echo "GPU locked: $(cat "$LOCK")" >&2; exit 3; }
   echo "$(date +%H:%M) therock probe of $VER on $PORT" > "$LOCK"
-  start_serve() {   # start_serve <log> [extra env...]: the launcher with the TheRock binary; env first
+  start_serve() {   # start_serve <log> [extra env...]: hermetic binary with strict origin checks
     local log=$1; shift
-    ( cd "$TERMINAL" && env "$@" NOTENSOR_THEROCK_ROOT="$THEROCK" ROCM_HOME="$THEROCK" STRATA_ROCM_TRACE=1 STRATA_ROCBLAS_TUNING="$TERMINAL/tools/hip" NOTENSOR_QWEN4_ENGINE="$BUILD/strata" NOTENSOR_RELEASE_NOTICE=0 setsid nohup ./bin/notstrata q40 -p "$PORT" > "$log" 2>&1 & )
+    ( cd "$TERMINAL" && env -u LD_LIBRARY_PATH -u HSA_OVERRIDE_GFX_VERSION "$@" \
+      NOTENSOR_THEROCK_ROOT="$THEROCK" ROCM_HOME="$THEROCK" STRATA_ROCM_TRACE=1 STRATA_HERMETIC_STRICT=1 \
+      STRATA_ROCBLAS_TUNING="$TERMINAL/tools/hip" NOTENSOR_QWEN4_ENGINE="$BUILD/strata" NOTENSOR_RELEASE_NOTICE=0 \
+      setsid nohup ./bin/notstrata q40 -p "$PORT" > "$log" 2>&1 & )
     for i in $(seq 1 200); do curl -s --max-time 3 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null | grep -q '"id"' && return 0; sleep 3; done
     return 1
   }

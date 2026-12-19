@@ -35,19 +35,31 @@
 #define INK_RDNA2 0
 #endif
 
+#if defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__)
+#define INK_RDNA1 1
+#else
+#define INK_RDNA1 0
+#endif
+
+#if defined(__gfx1011__) || defined(__gfx1012__)
+#define INK_RDNA1_DOT 1
+#else
+#define INK_RDNA1_DOT 0
+#endif
+
 #if INK_GFX12 || INK_GFX11
 #define INK_HAS_WMMA 1
 #else
 #define INK_HAS_WMMA 0
 #endif
 
-#if INK_RDNA2 || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__)
+#if INK_RDNA2 || INK_RDNA1_DOT || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__)
 #define INK_HAS_SDOT4 1
 #else
 #define INK_HAS_SDOT4 0
 #endif
 
-#if INK_RDNA2 || INK_GFX11 || INK_GFX12 || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__)
+#if INK_RDNA2 || INK_RDNA1_DOT || INK_GFX11 || INK_GFX12 || defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__)
 #define INK_HAS_FDOT2 1
 #else
 #define INK_HAS_FDOT2 0
@@ -85,9 +97,9 @@ __device__ __forceinline__ void sync_lds() {
 #endif
 }
 
-// ---- Wave32 DPP reductions (single-cycle intra-wave ALU shuffles on RDNA2/3/3.5/4, zero LDS) ----
+// ---- Wave32 DPP reductions (single-cycle intra-wave ALU shuffles on RDNA1/2/3/3.5/4, zero LDS) ----
 __device__ __forceinline__ float wave32_sum(float v) {
-#if defined(__HIP_DEVICE_COMPILE__) && (INK_GFX12 || INK_GFX11 || INK_RDNA2)
+#if defined(__HIP_DEVICE_COMPILE__) && (INK_GFX12 || INK_GFX11 || INK_RDNA2 || INK_RDNA1)
     v += __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0xB1, 0xf, 0xf, true));
     v += __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0x4E, 0xf, 0xf, true));
     v += __shfl_xor(v, 4, 32);
@@ -105,7 +117,7 @@ __device__ __forceinline__ float wave32_sum(float v) {
 }
 
 __device__ __forceinline__ float wave32_max(float v) {
-#if defined(__HIP_DEVICE_COMPILE__) && (INK_GFX12 || INK_GFX11 || INK_RDNA2)
+#if defined(__HIP_DEVICE_COMPILE__) && (INK_GFX12 || INK_GFX11 || INK_RDNA2 || INK_RDNA1)
     v = fmaxf(v, __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0xB1, 0xf, 0xf, true)));
     v = fmaxf(v, __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0x4E, 0xf, 0xf, true)));
     v = fmaxf(v, __shfl_xor(v, 4, 32));
@@ -120,6 +132,25 @@ __device__ __forceinline__ float wave32_max(float v) {
     v = fmaxf(v, __shfl_xor(v, 16, 32));
     return v;
 #endif
+}
+
+__device__ __forceinline__ float wave4_max(float v) {
+#if defined(__HIP_DEVICE_COMPILE__) && (INK_GFX12 || INK_GFX11 || INK_RDNA2 || INK_RDNA1)
+    v = fmaxf(v, __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0xB1, 0xf, 0xf, true)));
+    v = fmaxf(v, __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), 0x4E, 0xf, 0xf, true)));
+    return v;
+#else
+    v = fmaxf(v, __shfl_xor(v, 1, 32));
+    v = fmaxf(v, __shfl_xor(v, 2, 32));
+    return v;
+#endif
+}
+
+__device__ __forceinline__ float wave16_max(float v) {
+    v = wave4_max(v);
+    v = fmaxf(v, __shfl_xor(v, 4, 32));
+    v = fmaxf(v, __shfl_xor(v, 8, 32));
+    return v;
 }
 
 // ---- Packed FP16 / BF16 / INT8 dot primitives ----

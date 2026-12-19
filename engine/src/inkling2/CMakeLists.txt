@@ -183,6 +183,10 @@ if(COMMAND strata_utf8_manifest)
   strata_utf8_manifest(strata-inkling)
 endif()
 
+if(COMMAND strata_stage_therock_windows_dlls)
+  strata_stage_therock_windows_dlls(strata-inkling)
+endif()
+
 # The host S_K row kernels (ink_host_avx2.cpp) against a scalar reference, bit for bit (no GPU; skips itself on a CPU without AVX2)
 if(STRATA_BUILD_TESTS)
   add_executable(ink_host_sk_test ${_ink_engine_root}/tests/core/ink_host_sk_test.cpp)

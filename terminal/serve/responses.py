@@ -659,9 +659,14 @@ def template_kwargs(req: dict, shared: dict) -> dict:
     if effort is None:
         effort = shared.get("reasoning_effort")      # the Chat settings shared with apps, as on the chat path
     try:
-        return effort_kwargs(effort)
+        out = effort_kwargs(effort)
     except ValueError as e:
         raise ResponsesError(str(e), "reasoning.effort") from None
+    try:
+        out.update(frontend.template_flags(req))     # the template's own flags (Qwen4 Sharp's terse, ...) from chat_template_kwargs, as on the
+    except ValueError as e:                          # chat route, which this route never read; the level keys in it stay reasoning.effort's
+        raise ResponsesError(str(e), "chat_template_kwargs") from None
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ output

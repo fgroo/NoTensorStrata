@@ -61,6 +61,12 @@
 #   notstrata uninstall [--dry-run|--purge-state|--purge-models]  remove the install footprint - the wrappers,
 #                                the --add-path PATH line, the venv + bundled runtime, the setup state; keeps the
 #                                models + data.  --purge-models deletes the fork's model subdir (never the root)
+#   notstrata tune [--plan|--run|--list|--diff A B] [options]  adaptive rule-guided flag tuner
+#                                 (delegates to strata_control.autotune_flags; defaults --cache-dir to
+#                                 ${NOTENSOR_STATE_DIR:-~/.notensor}/autotune and --server-py to terminal/serve/server.py)
+#   notstrata migrate [--check|--apply|--apply-recommended|--json]  backup-safe config migration
+#                                 (upgrades stale 5.8.0 tuning tables, elastic_mib < 1344, /opt/rocm/lib, retired env,
+#                                 and stamps schema v2; never overwrites intentional overrides without --apply-recommended)
 #   notstrata doctor             verify every path/tool the launch needs; print what's missing
 #   notstrata select <DIR>       remember the models root
 #   notstrata stop               stop this repo's engine/server/vision processes
@@ -106,14 +112,7 @@ fi
 if [ -d "$_here/../../engine" ] && [ -d "$_here/../serve" ]; then cd "$_here/../.."; SERVE_RUN_DIR=terminal; TERMINAL=terminal
 else cd "$_here/.."; SERVE_RUN_DIR=.; TERMINAL=.; fi
 REPO_ROOT=$PWD
-# ROCm 10.x + RDNA2 (gfx103x): the 10.x runtime's pinned-copy path segfaults the engine during load
-# (use-after-free inside libamdhip64; upstream rocm-systems#14258 family + our crash, see
-# experiments/rocmten/FINDINGS.md).  Setup provisions a known-good ROCm 7.2.4 user-space runtime into
-# <repo>/rocm-user-space/rocm-7.2.4; the serve runs the engine on its libs first.  NOTENSOR_ROCM_FALLBACK=0
-# keeps the system ROCm; =1 forces the fallback.  The lib-minor threshold (10) is the packaging line where
-# libamdhip64 went 7.16 (= rocm 10.1, crashes) vs 7.2 (= rocm 7.2.4, known-good).
-ROCM_FALLBACK_LIBS="$REPO_ROOT/rocm-user-space/rocm-7.2.4/opt/rocm/lib"
-ROCM_FALLBACK_LIB_MINOR_MIN=10
+# ROCm runtime isolation is handled hermetically at build time via STRATA_HERMETIC_ROCM (DT_RPATH / therock.lock.json).
 
 if [ -n "${STRATA_PYTHON:-}" ] && [ -x "$STRATA_PYTHON" ]; then
   PY_BIN=$STRATA_PYTHON
@@ -165,31 +164,6 @@ build_vision_hip() {  # the same tower for the AMD card (build-vision-hip/bin/st
   fi
   cmake -S tools/vision -B build-vision-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_VISION_HIP=ON -DSTRATA_VISION_HIP_ARCHS=gfx1030 || return 1
   cmake --build build-vision-hip --config Release --target strata-vision -j"$(nproc)"
-}
-
-rocm_fallback_needed() {  # gfx103x RDNA2 + a system libamdhip64 at/after the broken line + the provisioned libs present
-  [ -d "$ROCM_FALLBACK_LIBS" ] || return 1
-  if [ -n "${NOTENSOR_THEROCK_ROOT:-}" ] || [ -n "${ROCM_HOME:-}" ]; then
-    echo "[rocm] active TheRock tree (${NOTENSOR_THEROCK_ROOT:-${ROCM_HOME}}); skipping 7.2.4 fallback" >&2
-    return 1
-  fi
-  if [ -n "${NOTENSOR_QWEN4_ENGINE:-}" ] && [ -n "${LD_LIBRARY_PATH:-}" ] && [[ "$LD_LIBRARY_PATH" == *"therock"* ]]; then
-    echo "[rocm] LD_LIBRARY_PATH targets a TheRock tree; skipping 7.2.4 fallback" >&2
-    return 1
-  fi
-  local gfx minor
-  gfx=$(rocminfo 2>/dev/null | grep -om1 'gfx[0-9a-z]*')
-  case "$gfx" in gfx1030|gfx1031|gfx1032|gfx1034|gfx1035|gfx1036) ;; *) return 1;; esac
-  # the fallback gate: the /opt/rocm runtime must be the ROCm 7 series (libamdhip64.so.7.*)
-  # for the 7.2.4 swap to apply - a 10.x system runtime is kept as-is (version-agnostic since 14.12.)
-  minor=$(ls /opt/rocm/lib/libamdhip64.so.7.* 2>/dev/null | sed -En 's/.*\.so\.7\.([0-9]+)\..*/\1/p' | head -1)
-  case "$minor" in ''|*[!0-9]*) return 1;; esac
-  [ "$minor" -ge "$ROCM_FALLBACK_LIB_MINOR_MIN" ] || return 1
-  if [ "${NOTENSOR_ROCM_FALLBACK:-1}" != "1" ]; then
-    echo "[rocm] FALLBACK disabled (NOTENSOR_ROCM_FALLBACK=0): keeping /opt/rocm libamdhip64.so.7.$minor on $gfx" >&2
-    return 1
-  fi
-  return 0
 }
 
 # pick_model <root> [dir] -> candidate dir on stdout (empty when ambiguous)
@@ -656,10 +630,11 @@ MODELS_APPLY=""
 # it down) - a newer upstream fetches quietly and prints the shipped notes; it never blocks the command
 # (a background subshell with hard timeouts; offline or slow it just stays silent).
 if [ "${NOTENSOR_UPDATE_ALERT:-1}" != "0" ] && command -v git >/dev/null 2>&1 && [ -d "$REPO_ROOT/.git" ]; then
-  _NOW=$(date +%s); _STAMP="$HOME/.notensor/update-alert-check"
+  # the stamp lives under THIS install's state dir (the dev tree's is ~/.notensor-dev; the public default ~/.notensor)
+  _NOW=$(date +%s); _STAMP="${NOTENSOR_STATE_DIR:-$HOME/.notensor}/update-alert-check"
   _LAST=$(cat "$_STAMP" 2>/dev/null || echo 0)
   if [ $(( _NOW - _LAST )) -ge 3600 ]; then
-    mkdir -p "$HOME/.notensor"; echo "$_NOW" > "$_STAMP"
+    mkdir -p "${NOTENSOR_STATE_DIR:-$HOME/.notensor}"; echo "$_NOW" > "$_STAMP"
     (
       cd "$REPO_ROOT" || exit 0
       _R=""; _UP=""
@@ -714,6 +689,8 @@ while [ $# -gt 0 ]; do
     select) MODE=select; SELECT_DIR=$2; shift 2;;
     config) MODE=config; shift; break;;   # the control screen: paths, reserve, engram, drafter - one ASCII view; --set edits the saved state
     panel) MODE=panel; shift; break;;     # the graphical control panel (alternate screen, keyboard-driven; degrades to `config` without a TTY)
+    tune) MODE=tune; shift; break;;       # rule-guided adaptive flag autotuner (strata_control.autotune_flags)
+    migrate) MODE=migrate; shift; break;; # backup-safe config migration (strata_control.config_migrate)
     ram) MODE=ram; RAM_SUB=${2:-status}; shift 2
          while [ $# -gt 0 ]; do
            case "$1" in
@@ -750,7 +727,7 @@ while [ $# -gt 0 ]; do
     --vram-reserve-mib=*) Q4_RESERVE_ARG=${1#*=}; shift;;
     --engram) Q4_ENGRAM_ARG=$2; shift 2;;   # this serve's n-gram table: a path, a precision word (q8|bf16|iq4), or a folder to search - wins over the setup's saved one
     --engram=*) Q4_ENGRAM_ARG=${1#*=}; shift;;
-    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-qwen4|build-q4|build-vision|build-all|pack|setup|uninstall|doctor|models|use ARG|select DIR|stop|heal|ram] [vision|--vision|no-vision|--no-vision|video[=native|frames|auto]|--video[=native|frames|auto]|no-video|--no-video] [-p|--port PORT] [--host HOST] [-k|--api-key APIKEY] [--ctx N] [--quant NAME] [--engram PATH|q8|bf16|iq4] [--vram-reserve-mib N] [--models DIR] [-h|--help] | -q|--ask PROMPT";;
+    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-qwen4|build-q4|build-vision|build-all|pack|setup|tune|migrate|uninstall|doctor|models|use ARG|select DIR|stop|heal|ram] [vision|--vision|no-vision|--no-vision|video[=native|frames|auto]|--video[=native|frames|auto]|no-video|--no-video] [-p|--port PORT] [--host HOST] [-k|--api-key APIKEY] [--ctx N] [--quant NAME] [--engram PATH|q8|bf16|iq4] [--vram-reserve-mib N] [--models DIR] [-h|--help] | -q|--ask PROMPT";;
   esac
 done
 case "${Q4_DRAFTER_ARG,,}" in ""|dflash2|mtp|none|both) Q4_DRAFTER_ARG=${Q4_DRAFTER_ARG,,};; *) die "--drafter is dflash2, mtp or none (got '$Q4_DRAFTER_ARG')";; esac
@@ -769,6 +746,27 @@ case $MODE in
   use)    cmd_use "${USE_ARG:-}"; exit 0;;
   config) cd "$TERMINAL" || exit 1; PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.config_view "$@"; exit $?;;
   panel)  cd "$TERMINAL" || exit 1; PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.control_panel "$@"; exit $?;;
+  tune)
+    cd "$TERMINAL" || exit 1
+    _TUNE_EXTRA=()
+    _HAS_CACHE=0; _HAS_SRV=0; _HAS_HELP=0
+    for _a in "$@"; do
+      case "$_a" in
+        --cache-dir|--cache-dir=*) _HAS_CACHE=1;;
+        --server-py|--server-py=*) _HAS_SRV=1;;
+        -h|--help) _HAS_HELP=1;;
+      esac
+    done
+    if [ "$_HAS_HELP" = 0 ]; then
+      [ "$_HAS_CACHE" = 0 ] && _TUNE_EXTRA+=(--cache-dir "${NOTENSOR_STATE_DIR:-$HOME/.notensor}/autotune")
+      [ "$_HAS_SRV" = 0 ] && _TUNE_EXTRA+=(--server-py "$TERMINAL/serve/server.py")
+    fi
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.autotune_flags "${_TUNE_EXTRA[@]}" "$@"
+    exit $?;;
+  migrate)
+    cd "$TERMINAL" || exit 1
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.config_migrate --tools-hip-dir "$REPO_ROOT/$TERMINAL/tools/hip" "$@"
+    exit $?;;
   ask)    cmd_ask "$ASK_PROMPT"; exit $?;;
   doctor) cmd_doctor "$DOCTOR_MODEL"; exit $?;;
   stop)   cmd_stop; exit $?;;
@@ -1062,10 +1060,10 @@ if ctx_max > 0:
     args.extend(["--max-context", str(ctx_max)])
 if os.environ.get("NOTENSOR_Q4_KEEP_CFG_KV") != "1":
     kv_fmt = prefs.get("kv_format")
-    # The plan's default for the card is no choice of the person's (fp16 on RDNA2 before 08.12., fp8 on RDNA4): the config's
-    # --kv stands, and the shipped q40 config says nvfp4 since 08.12.  A saved value that differs from that default was asked
-    # for (setup --kv ...), and wins.
-    card_default = "fp8" if (prefs.get("hardware") or {}).get("gpu_family") == "rdna4" else "fp16"
+    # In v2+ setup files, an explicit kv_format (even fp16) is a deliberate choice and wins.
+    # For pre-v2 files, fp16 was the old pre-08.12 default, so keep the shipped template's nvfp4.
+    is_v2 = int(prefs.get("schema_version") or 0) >= 2
+    card_default = "fp8" if (prefs.get("hardware") or {}).get("gpu_family") == "rdna4" else ("nvfp4" if is_v2 else "fp16")
     if kv_fmt in ("fp16", "fp8", "int8", "q4_0", "k8v4", "nvfp4") and kv_fmt != card_default:
         args = drop_flag(args, "--kv")
         args.extend(["--kv", kv_fmt])
@@ -1161,14 +1159,6 @@ if [ -n "${STRATA_LOOP_ADAPTER:-}" ]; then
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
   warn "loop adapter on: $LOOP (T=${STRATA_LOOP_PASSES:-2}), context capped at 32K"
 fi
-# ROCm 10.x + RDNA2 (gfx103x): the provisioned known-good 7.2.4 user-space libs go FIRST in lib_dirs,
-# so the engine loads them before any system path (rocm-systems#14258 family; FINDINGS.md has the story).
-if rocm_fallback_needed; then
-  jq --arg d "$ROCM_FALLBACK_LIBS" '.lib_dirs = ([$d] + [(.lib_dirs // [])[] | select(. != $d)])' \
-     "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED" && \
-     echo "[rocm] gfx103x on ROCm 10.x: the engine runs on the provisioned ROCm 7.2.4 user-space libs (disable: NOTENSOR_ROCM_FALLBACK=0)"
-fi
-
 if [ "$MODE" = ink ]; then
   # upstream's engine reads the GGUF itself (no pack); the serve routes a config that names it (arch inkling2_loop) to it
   INKBIN=$TERMINAL/qwen38-flash-next/src/inkling2/strata-inkling   # the config's exe is made absolute against the same base
@@ -1216,7 +1206,7 @@ if [ "$want_vision" = 1 ]; then
     HIP=0; [ -x "$HIPV" ] && HIP=1
     jq --arg mm "$MM" --arg vexe "$REPO_ROOT/$TERMINAL/build-vision/bin/strata-vision" --arg vhip "$HIPV" --arg hip "$HIP" \
        --arg entry "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].entry' <<<"$JSON")" \
-       'if .vision == null then .vision = ((if $hip == "1" then {"exe": $vhip, "cpu_exe": $vexe, "gpu": true, "elastic": true, "elastic_mib": 1024,
+       'if .vision == null then .vision = ((if $hip == "1" then {"exe": $vhip, "cpu_exe": $vexe, "gpu": true, "elastic": true, "elastic_mib": 1344,
                                                                  "elastic_idle_s": 180, "max_tokens": 300}
                                           else {"exe": $vexe} end) + {"mmproj": $mm, "model": $entry, "threads": 8}) else . end' \
        "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
@@ -1268,11 +1258,6 @@ if [ -n "$VIDEO_MODE" ]; then
 fi
 
 # the measured environment posture (reference box; AGENTS.md canonical posture)
-# ROCm 10.x + RDNA2: when the fallback is engaged, the engine's loader sees the provisioned 7.2.4 libs
-# first (same effect as the lib_dirs entry above, for anything this server spawns besides the engine).
-if rocm_fallback_needed; then
-  export LD_LIBRARY_PATH="$ROCM_FALLBACK_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
 export GPU_PINNED_MIN_XFER_SIZE=1048576
 # glibc allocation posture (climb R6, 29.11.2026, docs/dev-log/climb-gate/R6-hunt-report.md 5.2): every prompt
 # allocates and frees a 112 MiB host buffer; glibc's 32 MiB mmap cap makes that an mmap/munmap per prompt, and with THP=always

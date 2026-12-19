@@ -19,6 +19,12 @@ inline bool gfx_arch_is(const char* gcn, const char* name) {
     return std::strncmp(gcn, name, n) == 0 && (gcn[n] == '\0' || gcn[n] == ':');
 }
 
+/// Discrete RDNA1 RX 5000 desktop / mobile / workstation GPUs (RX 5700 / 5600 = gfx1010,
+/// Pro 5600M / V520 = gfx1011, RX 5500 / W5500 / Pro 5300 = gfx1012).
+inline bool gfx_arch_is_discrete_rdna1(const char* gcn) {
+    return gfx_arch_is(gcn, "gfx1010") || gfx_arch_is(gcn, "gfx1011") || gfx_arch_is(gcn, "gfx1012");
+}
+
 /// Discrete RDNA2 RX 6000 desktop / mobile GPUs (RX 6800 / 6900 = gfx1030,
 /// RX 6700 XT / 6800M = gfx1031, RX 6600 / 6600M = gfx1032).
 inline bool gfx_arch_is_discrete_rdna2(const char* gcn) {

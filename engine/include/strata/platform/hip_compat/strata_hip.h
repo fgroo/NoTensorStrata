@@ -231,14 +231,28 @@ static __device__ __forceinline__ void strata_nanosleep(unsigned int ns) {
 #define __nanosleep(ns) strata_nanosleep(ns)
 #define __trap() __builtin_trap()
 
-// __dp4a(a, b, c): signed 8-bit dot product plus accumulator; gfx906 has v_dot4_i32_i8.
+// __dp4a(a, b, c): signed 8-bit dot product plus accumulator; RDNA3/4 use sudot4, RDNA1.1+/RDNA2/CDNA use sdot4.
 static __device__ __forceinline__ int strata_dp4a(int a, int b, int c) {
-#if defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__) || defined(__GFX11__) || defined(__GFX12__)
+#if (defined(__GFX11__) || defined(__GFX12__) || \
+     defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+     defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)) && \
+    __has_builtin(__builtin_amdgcn_sudot4)
+    return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
+#elif (defined(__gfx906__) || defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__) || \
+       defined(__gfx1011__) || defined(__gfx1012__) || \
+       defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)) && \
+      __has_builtin(__builtin_amdgcn_sdot4)
     return __builtin_amdgcn_sdot4(a, b, c, false);
 #else
-    const int8_t* va = reinterpret_cast<const int8_t*>(&a);
-    const int8_t* vb = reinterpret_cast<const int8_t*>(&b);
-    return c + va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2] + va[3] * vb[3];
+    const uint32_t ua = static_cast<uint32_t>(a);
+    const uint32_t ub = static_cast<uint32_t>(b);
+    uint32_t sum = static_cast<uint32_t>(c);
+    for (int i = 0; i < 4; ++i) {
+        const int sa = static_cast<int8_t>((ua >> (i * 8)) & 0xffu);
+        const int sb = static_cast<int8_t>((ub >> (i * 8)) & 0xffu);
+        sum += static_cast<uint32_t>(sa * sb);
+    }
+    return static_cast<int>(sum);
 #endif
 }
 static __device__ __forceinline__ unsigned int strata_dp4a(unsigned int a, unsigned int b, unsigned int c) {

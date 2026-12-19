@@ -1,10 +1,10 @@
 # engine/src/inkling2/hip/CMakeLists.txt - Multi-Gen AMD ROCm/HIP Backend plugin for strata-inkling
 # Supports RDNA4 (gfx1200/1201), RDNA3/3.5 (gfx1100/1101/1102, gfx1103 780M, gfx1150 890M, gfx1151 Strix Halo),
-# and RDNA2 (gfx1030/1031/1032, zero WMMA intrinsics).
+# RDNA2 (gfx1030/1031/1032, zero WMMA intrinsics), and RDNA1 (gfx1010/1011/1012, zero WMMA intrinsics).
 # MIT License - Copyright (c) 2026 Niko1221 and the Strata contributors.
 
 if(NOT DEFINED STRATA_HIP_ARCHS OR "${STRATA_HIP_ARCHS}" STREQUAL "")
-  set(STRATA_HIP_ARCHS "gfx1200;gfx1201;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1172;gfx1250;gfx1030;gfx1031;gfx1032")
+  set(STRATA_HIP_ARCHS "gfx1200;gfx1201;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1172;gfx1250;gfx1030;gfx1031;gfx1032;gfx1010;gfx1011;gfx1012")
 endif()
 
 # Locate hipcc / AMD clang++ if not already configured by top-level hip_backend.cmake
@@ -42,7 +42,11 @@ set(_ink_hip_inc
 
 set(_ink_hip_extra_flags "")
 set(_ink_rocm_root "")
-if(DEFINED STRATA_ROCM_PATH AND NOT "${STRATA_ROCM_PATH}" STREQUAL "")
+if(STRATA_HERMETIC_ROCM AND DEFINED STRATA_THEROCK_ROOT AND NOT "${STRATA_THEROCK_ROOT}" STREQUAL "")
+  set(_ink_rocm_root "${STRATA_THEROCK_ROOT}")
+elseif(STRATA_HERMETIC_ROCM AND DEFINED ROCM_HOME AND NOT "${ROCM_HOME}" STREQUAL "")
+  set(_ink_rocm_root "${ROCM_HOME}")
+elseif(DEFINED STRATA_ROCM_PATH AND NOT "${STRATA_ROCM_PATH}" STREQUAL "")
   set(_ink_rocm_root "${STRATA_ROCM_PATH}")
 elseif(DEFINED CMAKE_HIP_COMPILER_ROCM_ROOT AND NOT "${CMAKE_HIP_COMPILER_ROCM_ROOT}" STREQUAL "")
   set(_ink_rocm_root "${CMAKE_HIP_COMPILER_ROCM_ROOT}")
@@ -60,6 +64,11 @@ if(DEFINED STRATA_ROCM_BITCODE_PATH AND NOT "${STRATA_ROCM_BITCODE_PATH}" STREQU
   list(APPEND _ink_hip_extra_flags "--rocm-device-lib-path=${STRATA_ROCM_BITCODE_PATH}")
 elseif(NOT "${_ink_rocm_root}" STREQUAL "" AND EXISTS "${_ink_rocm_root}/lib/llvm/amdgcn/bitcode")
   list(APPEND _ink_hip_extra_flags "--rocm-device-lib-path=${_ink_rocm_root}/lib/llvm/amdgcn/bitcode")
+endif()
+if(UNIX)
+  # add_custom_command bypasses CMAKE_POSITION_INDEPENDENT_CODE; PIE linkers (Ubuntu 24.04 / ROCm containers)
+  # reject non-PIC R_X86_64_32 relocations in ink_hip_backend.o when linking strata-inkling.
+  list(APPEND _ink_hip_extra_flags "-fPIC")
 endif()
 if(WIN32)
   list(APPEND _ink_hip_extra_flags "-D_CRT_SECURE_NO_WARNINGS" "-DWIN32_LEAN_AND_MEAN" "-DNOMINMAX")
@@ -115,8 +124,13 @@ if(DEFINED STRATA_HIP_RUNTIME_LIB AND NOT "${STRATA_HIP_RUNTIME_LIB}" STREQUAL "
 elseif(TARGET hip::host)
   target_link_libraries(strata_inkling_hip PUBLIC hip::host)
 else()
-  find_library(_ink_amdhip64 NAMES amdhip64 amdhip64_7 amdhip64_6 HINTS
-    "${_ink_rocm_root}/lib" "$ENV{ROCM_PATH}/lib" "/opt/rocm/lib")
+  if(STRATA_HERMETIC_ROCM AND NOT "${_ink_rocm_root}" STREQUAL "")
+    find_library(_ink_amdhip64 NAMES amdhip64 amdhip64_7 amdhip64_6
+      PATHS "${_ink_rocm_root}/lib" NO_DEFAULT_PATH)
+  else()
+    find_library(_ink_amdhip64 NAMES amdhip64 amdhip64_7 amdhip64_6 HINTS
+      "${_ink_rocm_root}/lib" "$ENV{ROCM_PATH}/lib" "/opt/rocm/lib")
+  endif()
   if(_ink_amdhip64)
     target_link_libraries(strata_inkling_hip PUBLIC "${_ink_amdhip64}")
   endif()
@@ -124,6 +138,11 @@ endif()
 
 if(UNIX)
   target_link_libraries(strata_inkling_hip PUBLIC ${CMAKE_DL_LIBS})
+  if(NOT APPLE AND STRATA_HERMETIC_ROCM)
+    target_link_options(strata_inkling_hip PUBLIC
+      "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
+      "LINKER:--disable-new-dtags")
+  endif()
 endif()
 
 target_compile_definitions(strata-inkling PRIVATE INKLING_ENABLE_HIP=1)

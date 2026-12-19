@@ -3676,10 +3676,16 @@ class Vision:
         # the GPU reader is resident, the reader unloads NOW instead of waiting out elastic_idle_s - the desktop's
         # compositor dies first when the card runs out (kwin's 5.2 MiB / 2 MiB-aligned buffer failed at ~1 GiB
         # free).  The next picture reloads the reader.  0 = off; the default prices one reader's room of headroom.
+        raw_shed = cfg.get("shed_free_mib")
         try:
-            self.shed_free_mib = int(cfg.get("shed_free_mib") or 1200)
+            self.shed_free_mib = 1200 if raw_shed is None or raw_shed == "" else max(0, int(raw_shed))
         except (TypeError, ValueError):
             self.shed_free_mib = 1200
+        raw_promote = cfg.get("promote_free_mib")
+        try:
+            self.promote_free_mib = 0 if raw_promote is None or raw_promote == "" else max(0, int(raw_promote))
+        except (TypeError, ValueError):
+            self.promote_free_mib = 0
         if not lazy and not self.elastic:
             try:
                 self._start()
@@ -5012,6 +5018,7 @@ class Service:
         # #458 (opt-in, the config's "effort_position": "end"): a non-default reasoning effort goes in a short system
         # turn before the answer instead of the top of the prompt, so switching it keeps the cached conversation
         self.effort_end = False
+        self.chat_template_defaults: dict = {}         # default kwargs merged under per-request chat_template_kwargs
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.config_path = None                         # #564: the run config the web page's Settings view edits
         self.config_lock = threading.Lock()
@@ -5643,25 +5650,46 @@ class Service:
         try:
             v.restart()
         except Exception as e:      # a 503 as for a non-elastic encoder at a load, not a dropped connection
+            if self.vision_held and self.loaded():
+                if getattr(self, "vision_pad_out", False) and hasattr(self.engine, "elastic_arm"):
+                    try:
+                        self.engine.elastic_arm()
+                        self.vision_pad_out = False
+                        self.vision_held = False
+                    except ValueError as arm_err:
+                        print(f"[strata] images: the picture reader's pad did not come back after start failure ({arm_err})", flush=True)
+                elif hasattr(self.engine, "vram"):
+                    try:
+                        self.engine.vram(self._engine_reserve())
+                        self.vision_held = False
+                    except ValueError as vram_err:
+                        print(f"[strata] images: the expert cache did not grow back after start failure ({vram_err})", flush=True)
             raise EngineDied(f"the image encoder failed to start: {e}") from e
         free1 = self.free_vram_mib()
         took = f", {free0 - free1} MiB of VRAM" if free0 is not None and free1 is not None else ""
         on_cpu = getattr(v, "on_cpu", False)
         print(f"[strata] images: the image encoder started in {time.time() - t0:.1f} s{', on the CPU' if on_cpu else took}", flush=True)
         if on_cpu and self.vision_held and self.loaded():
-            # the CPU reader needs no VRAM: the room goes back (the pad armed again, or the cache's growth back)
+            # the CPU reader needs no VRAM: the room goes back (the pad armed again, or the cache's growth back).
+            # Keep vision_held=True on ValueError so _vision_idle_down retries on the janitor tick.
+            rearmed = False
             if getattr(self, "vision_pad_out", False) and hasattr(self.engine, "elastic_arm"):
                 try:
                     self.engine.elastic_arm()
                     self.vision_pad_out = False
+                    rearmed = True
                 except ValueError as e:
                     print(f"[strata] images: the picture reader's pad did not come back ({e})", flush=True)
             elif hasattr(self.engine, "vram"):
                 try:
                     self.engine.vram(self._engine_reserve())
+                    rearmed = True
                 except ValueError as e:
                     print(f"[strata] images: the expert cache did not grow back ({e})", flush=True)
-            self.vision_held = False
+            else:
+                rearmed = True
+            if rearmed:
+                self.vision_held = False
 
     def _vision_room_check(self, v, note: str):
         """The expert cache cannot make room: the GPU reader goes into the VRAM that is free, if that is READER_NEEDS_MIB, else the
@@ -5700,9 +5728,13 @@ class Service:
                         # tick retries within 30 s
                         back = f"; the pad did not come back ({e})"
                 elif hasattr(self.engine, "vram"):
-                    out = self.engine.vram(self._engine_reserve())
-                    back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
-                            f"{out.get('expert_cache_full_mib')} MiB)")
+                    try:
+                        out = self.engine.vram(self._engine_reserve())
+                        back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
+                                f"{out.get('expert_cache_full_mib')} MiB)")
+                    except ValueError as e:
+                        # keep vision_held so the janitor tick retries (matches the elastic_arm branch above)
+                        back = f"; the expert cache did not come back ({e})"
             # also when the cache never made room (a layer split, an engine without --vram-elastic): the stop happened
             print(f"[strata] images: the image encoder stopped after {v.elastic_idle_s:g} s without a picture{back}",
                   flush=True)
@@ -6696,6 +6728,9 @@ class Service:
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
         keeps it - and its effort follows in a short system turn right before the answer (thinking off: the template's
         empty thinking block).  The engine (--tail-role-token) checkpoints in front of that turn."""
+        defaults = getattr(self, "chat_template_defaults", None)
+        if defaults:
+            kwargs = {**defaults, **kwargs}
         if self.hy4:                                   # Hy4's template reads reasoning_effort no_think | high | max (serve/hy4_dialect.py)
             return self.template.render(messages, tools=tools, **hy4_dialect.template_kwargs(kwargs))
         if self.inkling:                               # Inkling-2-Mini: the request's thinking level reaches the template; level 0 skips the thinking turn at the prompt boundary (#6612, #6620, #6627)
@@ -6712,7 +6747,9 @@ class Service:
             return inkling_dialect.finish_prompt(rendered + tail, has_tools=bool(tools), thinking=on)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
-        if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
+        is_qwen4 = getattr(self.template, "_is_qwen4", False)
+        default_efforts = (None, "", "high") if is_qwen4 else (None, "", "xhigh", "high")
+        if not self.effort_end or (not off and effort in default_efforts):
             return self.template.render(messages, tools=tools, **kwargs)
         base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
         history = self.template.render(messages, tools=tools, add_generation_prompt=False, **base)
@@ -6720,7 +6757,11 @@ class Service:
         mine = self.template.render(messages, tools=tools, add_generation_prompt=False, **kwargs)
         if not full.startswith(mine):                  # a template this cannot take apart: rendered as asked
             return full
-        tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
+        if is_qwen4:
+            eff_norm = str(effort or "high").strip().lower()
+            tail = "" if off else EFFORT_TURN.format(f"Reasoning effort is set to {eff_norm}.")
+        else:
+            tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
         return history + tail + full[len(mine):]
 
     def encode_prompt(self, messages, tools, kwargs, store: bool = True) -> list[int]:
@@ -11053,14 +11094,29 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             "Thinking about it.</think>\n\nHello from the mock engine."],
             cycle=getattr(a, "script_cycle", False),
             delay_s=getattr(a, "script_delay", 0.0) or 0.0), None, {}
-    # the model's own chat template (exported with its tokenizer), else the original model's
-    tpl = tpath / "chat_template.jinja"
-    svc = Service(engine, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja"),
+    # the model's own chat template (transparently upgrading stock Qwen4 packs to Sharp v1.0.0 unless opted out)
+    from serve.frontend import is_think_reduced_qwen4_finetune, resolve_qwen4_chat_template
+    tpl_path, tpl_origin = resolve_qwen4_chat_template(tpath, cfg, ROOT)
+    svc = Service(engine, tok, ChatTemplate(tpl_path),
                   model_name=default_model_name(cfg), vision=vision,
                   sampling_defaults=sampling_defaults,
                   sampling_defaults_off=sampling_off_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False),
                   video=video_cfg)
+    ct_defaults = dict(cfg.get("chat_template_defaults") or {})
+    if getattr(svc.template, "_supports_terse", False) and "terse" not in ct_defaults:
+        if isinstance(cfg.get("sharp_terse"), bool):
+            ct_defaults["terse"] = cfg["sharp_terse"]
+        else:
+            raw_args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+            model_hints = [str(x) for x in (cfg.get("tokenizer"), *raw_args) if isinstance(x, str)]
+            think_reduced = is_think_reduced_qwen4_finetune(svc.model, model_hints)
+            ct_defaults["terse"] = not think_reduced
+    svc.chat_template_defaults = ct_defaults
+    if getattr(svc.template, "_is_qwen4", False):
+        terse_flag = ct_defaults.get("terse")
+        terse_note = "unknown" if terse_flag is None else ("on" if terse_flag else "off (think-reduced / configured)")
+        print(f"[strata] chat template: Qwen4 ({tpl_origin}: {tpl_path.name}), terse={terse_note}", flush=True)
     # the native conversion: video parts are kept as video items only when the config asks for the native path
     # (an auto serve whose live check says frames swaps them for v1's frame parts in prepare()); frames is the v1
     # state exactly; "off" refuses them at the API edge

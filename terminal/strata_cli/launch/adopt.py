@@ -15,6 +15,8 @@ import json
 import re
 from pathlib import Path
 
+from strata_control.model_state import load_model_prefs
+
 SHARD = re.compile(r"^(?P<stem>.+)-(?P<i>\d{5})-of-(?P<n>\d{5})\.gguf$")
 FAMILIES = ("qwen", "swift", "coder", "gyro", "unsloth", "inkling-2-mini", "hy4-flash")      # the catalog offers Gyro-S / Gyro-M on an Arc card too (round 8, N11); Unsloth's sets since round 0214; Inkling-2-Mini & Hy4-Flash local .strata/.gguf/.safetensors since 0.2.20
 _INKLING_AUX = re.compile(r"^(?:mmproj|dspark|imatrix|mtp[-_]).*\.gguf$", re.I)
@@ -264,7 +266,19 @@ def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path,
     if family != "unsloth" and not feed and (len(shards) > 1 or family == "gyro"):            # Gyro's one file holds the n-gram table too
         # Swift's n-gram table is in shard 1 (with layers 0-12), as setup.py finds it by tensor name; the last shard made the
         # engine stop with "per_layer_token_embd.weight is not in ...". The other two-file sets keep it in shard 2.
-        args += ["--ple-gguf", str(shards[0] if family == "swift" else shards[-1])]      # (Unsloth's 3-6 shards: the engine finds the n-gram table by its tensor name, as setup.py writes the config; it is shard 2, 3 or the last one by set)
+        # The setup's engram pick (setup_cli.py writes engram={choice,path}: "the launch reads this table") WINS when
+        # the file exists — a dedicated BF16 table beats the last shard's quantized one (the PLE precision is where the
+        # thinking quality lives; the quantized shard-2 table behind it made the model loop in its reasoning).
+        engram_path = None
+        try:
+            prefs = (load_model_prefs(model_name) or {})
+            engram_path = ((prefs.get("engram") or {}).get("path") or "").strip()
+        except Exception:
+            engram_path = None
+        if engram_path and Path(engram_path).is_file():
+            args += ["--ple-gguf", engram_path]
+        else:
+            args += ["--ple-gguf", str(shards[0] if family == "swift" else shards[-1])]      # (Unsloth's 3-6 shards: the engine finds the n-gram table by its tensor name, as setup.py writes the config; it is shard 2, 3 or the last one by set)
     if backend == "metal":
         # a Mac: the Metal defaults metal/setup_mac.py writes for a model that streams from the SSD (one token per step, no draft layer, the GGUF mapped in place)
         args += ["--expert-profile", str(profile), "--expert-cache", "64", "--prefill", "auto", "--spec", "2", "--suffix-draft", "0",

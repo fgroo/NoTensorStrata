@@ -1,6 +1,6 @@
 # AGENTS.md — what matters when working on this engine
 
-**If you want to update this repository (or the running serve): read [docs/UPDATE.md](docs/UPDATE.md) first — the no-strand update sequence: build and verify before the cutover, then swap, verify, roll back.**
+**If you want to update this repository (or the running serve): read [docs/UPDATE.md](docs/UPDATE.md) first — the no-strand update sequence: build and migrate configs before the cutover, then swap, verify, roll back. Run `notstrata migrate --check` (or `--apply` for backup-safe upgrades) after pulling and `notstrata doctor` to check runtime, V2 tuning tables, shims, and schema state.**
 
 ## Maintenance model (read before proposing anything)
 
@@ -35,10 +35,10 @@ that:
    ("Set up") end to end before touching any code. Do not propose
    changes to a tree you have not served.
 2. **Check the hardware.** Read
-   [SUPPORTED-HARDWARE.md](SUPPORTED-HARDWARE.md). The author has
-   **exactly one** hardware setup (the reference box: RX 6800 16 GB,
-   ROCm/HIP gfx1030) and every number in this repository was measured
-   on it.
+   [SUPPORTED-HARDWARE.md](SUPPORTED-HARDWARE.md). It lists **4 tested PC setups**:
+   one dual-boot reference box (RX 6800 16 GB, `gfx1030`, Linux + Windows 11)
+   verified on the current hermetic TheRock `10.4.0` build, plus three community/issue
+   setups tested on older builds (explicitly marked).
 3. **Hardware differs? Think until it runs.** If your setup does not
    match the reference box, work through it — build, adapt, measure —
    until the model runs on your hardware **and** the documented metrics
@@ -84,9 +84,9 @@ that:
 ## The convicted list (never re-enable without a scored run)
 
 `STRATA_SPEC_PROB` · `STRATA_FUSE_WAIT` · `STRATA_POOL_L1_QUANT` ·
-`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · a lossy KV cache made a *default* without a scored
-run (int8 was reversed from the `q40-512k` / `q40-1m` presets on 08.12.; the KV cache is nvfp4 on every
-preset since — lossy by the same rule, and it ships only with its scored run in the release notes) ·
+`STRATA_DOORBELL_STORE` · `STRATA_ROUTE_RESIDENT_MTP` · `NOTENSOR_ROCM_FALLBACK` / `rocm-7.2.4`
+fallback (retired in favor of pinned hermetic TheRock `10.4.0` `DT_RPATH` / side-by-side DLLs) ·
+`STRATA_SH_STREAM=1` on Windows discrete RDNA2 (defaults `0` on Windows, `1` on Linux) ·
 frequency_penalty > 0 on coding workloads.
 
 Mechanisms, for the record: stale L2 over non-coherent PCIe (FUSE_WAIT),
@@ -105,17 +105,22 @@ top-85 oracle) · planar tANS (1.029× ceiling) · compressed blobs
 
 ## The canonical posture
 
-Everything in the README's Highlights benchmark rows and the shipped
-serve configs is the baseline. A change is a delta against that
-posture, measured on the same box state, interleaved A/B, median
-against the spread.
+- **Recommended Qwen 4 defaults:** `--kv nvfp4` (`fp8` on RDNA4; `--kv fp16` restores the exact cache),
+  `--kv-resident 32768` (discrete GPUs, >32K context), DFlash2, `2048 MiB` reserve, `256K` context, and
+  **elastic GPU vision on by default** (`1,344 MiB` HIP pad, CPU fallback; `no-vision` turns it off).
+- **Runtime & tooling:** Pinned hermetic `ROCm/TheRock 10.4.0` (`7202007ee`, 6-arch `gfx1010..1012;gfx1030..1032`),
+  V2 content-addressed `rocBLAS 5.10.0` tables (`os` + `lib` SHA-256[:16]), `STRATA_SH_STREAM=1` on Linux / `0` on
+  Windows, `notstrata migrate`, `notstrata tune`, and `notstrata doctor`.
+- Everything in the README's Highlights benchmark rows and the shipped serve configs is the baseline. A change
+  is a delta against that posture, measured on the same box state, interleaved A/B, median against the spread.
 
 ## Owed (the honest ledger)
 
-- 30-turn instrument run on the final stack (2.3B mask on/off) — the 0/30
-  belongs to the pre-round-13 stack.
-- Wall-clock throughput measurement alongside the counter-derived figure.
-- The nvfp4 KV cache's quality score: the four-posture gate run (fp16 / int8 /
-  q4_0 / nvfp4 on the shipped config) is in this release's notes; live-by-feel
-  reports of long-context memory on nvfp4 are the owner's, and stand in the
-  notes as such.
+- Only `gfx1030` (RX 6800) is silicon-verified on TheRock `10.4.0`; `gfx1010..1012` and `gfx1031..1032` are
+  compile- & fatbin-verified only, and the three community/issue setups in `SUPPORTED-HARDWARE.md` ran older builds.
+- Linux prebuilt runtime bundle was built on a `glibc 2.44` rolling toolchain (older distros may need a source
+  build or older-glibc container).
+- Qwen3.8-Flash-Next (`q38`) remains on `--kv fp16` until `nvfp4` KV is silicon-verified there; Inkling-2-Mini
+  `--kv nvfp4` and upstream `strata tune` forwarding remain follow-ups.
+- 30-turn instrument run on the final stack and Windows `pytest` follow-ups (`therock.py` `kfd_root`,
+  `build_therock.py` separator, `test_verify_fatbin_arches` `.exe`) remain open.

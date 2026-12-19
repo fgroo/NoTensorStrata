@@ -285,7 +285,7 @@ bool fits(int t, int64_t w_rows) {
         // w_rows 2304 (the fused gate/up [2*n_ff, n_embd] and the down [n_embd, n_ff]); w_cols
         // 2304/1152 is checked at the dispatch, which is the only caller that sees it
         const auto& dev = ggml_cuda_info().devices[ggml_cuda_get_device()];
-        if (dev.cc != GGML_CUDA_CC_RDNA2 && dev.cc != GGML_CUDA_CC_RDNA2 + 1) return false;
+        if (dev.cc < GGML_CUDA_CC_RDNA2 || dev.cc > GGML_CUDA_CC_RDNA2 + 2) return false;
         if (dev.warp_size != 32 || w_rows != 2304) return false;
     }
 #endif

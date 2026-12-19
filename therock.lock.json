@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "pin_id": "10.4.0-strata-rdna12-7202007ee",
+  "source": {
+    "repo": "https://github.com/ROCm/TheRock",
+    "commit": "7202007ee",
+    "rocm_libraries_commit": "cd3e9b1",
+    "profile": "strata-minimal"
+  },
+  "target_families": {
+    "active": [
+      "gfx101X-dgpu",
+      "gfx103X-dgpu"
+    ],
+    "planned_rdna12": [
+      "gfx101X-dgpu",
+      "gfx103X-dgpu"
+    ]
+  },
+  "expected_arches": [
+    "gfx1010",
+    "gfx1011",
+    "gfx1012",
+    "gfx1030",
+    "gfx1031",
+    "gfx1032"
+  ],
+  "expected_versions": {
+    "rocm": "10.4.0",
+    "rocblas": "5.10.0.cd3e9b12c61-dirty"
+  },
+  "platforms": {
+    "linux": {
+      "local_env_var": "NOTENSOR_THEROCK_ROOT",
+      "local_base_env_var": "NOTENSOR_THEROCK_BASE",
+      "artifact_url": "",
+      "sha256": "",
+      "lib_rel_dirs": [
+        "lib",
+        "lib/rocm_sysdeps/lib",
+        "lib/rocm_sysdeps"
+      ],
+      "kpack_rel_dir": ".kpack",
+      "required_libs": [
+        "libamdhip64.so",
+        "libhsa-runtime64.so",
+        "librocblas.so",
+        "libhipblas.so",
+        "libamd_comgr.so"
+      ]
+    },
+    "windows": {
+      "local_env_var": "NOTENSOR_THEROCK_ROOT",
+      "local_base_env_var": "NOTENSOR_THEROCK_BASE",
+      "artifact_url": "",
+      "sha256": "",
+      "lib_rel_dirs": [
+        "bin",
+        "lib"
+      ],
+      "kpack_rel_dir": ".kpack",
+      "required_libs": [
+        "amdhip64*.dll",
+        "rocblas.dll",
+        "hipblas.dll",
+        "amd_comgr*.dll"
+      ]
+    }
+  },
+  "build_profiles": {
+    "q4_lite": {
+      "source_dir": "engine",
+      "geometry": "q4_lite",
+      "cmake_defines": {
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_HERMETIC_ROCM": "ON",
+        "STRATA_GEOMETRY": "q4_lite",
+        "STRATA_INKLING2": "ON",
+        "STRATA_MMQ": "ON",
+        "STRATA_MMQ_TAB": "ON",
+        "STRATA_PREFILL_MMQ": "ON",
+        "STRATA_ORCA_Q4KS_MMQ": "ON",
+        "STRATA_BUILD_INKLING": "ON"
+      },
+      "targets": [
+        "strata",
+        "tune_rocblas"
+      ]
+    },
+    "flash_next": {
+      "source_dir": "engine",
+      "geometry": "flash_next",
+      "cmake_defines": {
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_HERMETIC_ROCM": "ON",
+        "STRATA_INKLING2": "ON",
+        "STRATA_MMQ": "ON",
+        "STRATA_MMQ_TAB": "ON",
+        "STRATA_PREFILL_MMQ": "ON",
+        "STRATA_ORCA_Q4KS_MMQ": "ON",
+        "STRATA_BUILD_INKLING": "ON"
+      },
+      "targets": [
+        "strata",
+        "strata-inkling",
+        "tune_rocblas"
+      ]
+    },
+    "vision_hip": {
+      "source_dir": "terminal/tools/vision",
+      "geometry": "",
+      "cmake_defines": {
+        "STRATA_VISION_HIP": "ON",
+        "STRATA_HERMETIC_ROCM": "ON"
+      },
+      "targets": [
+        "strata-vision"
+      ]
+    }
+  }
+}

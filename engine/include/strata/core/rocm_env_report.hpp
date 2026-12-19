@@ -29,8 +29,9 @@ struct HipStackInfo {
     std::string pinned_min_xfer;
     std::string dynamic_queues;
     std::string win_hip_risky;
-    std::string notensor_fallback;
     std::string hsa_override_gfx;   // HSA_OVERRIDE_GFX_VERSION: the driver presents the card as this arch
+    bool hermetic_rocm = false;
+    std::string expected_rocm_root;
 };
 
 inline std::string to_lower_copy(std::string s) {
@@ -55,15 +56,9 @@ inline std::vector<std::string> collect_fallbacks(const HipStackInfo& info) {
     const bool is_rdna2 = arch_low.rfind("gfx103", 0) == 0;
 
     if (!lib_low.empty()) {
-        if (lib_low.find("rocm-7.2.4") != std::string::npos || lib_low.find("rocm-user-space") != std::string::npos) {
-            out.push_back("loaded HIP runtime from 7.2.4 fallback path (" + info.hip_lib_path + ")");
-        }
         if (info.is_windows && lib_low.find("\\system32\\") != std::string::npos) {
             out.push_back("loaded Windows System32 HIP DLL instead of bundled/TheRock runtime (" + info.hip_lib_path + ")");
         }
-    }
-    if (!info.notensor_fallback.empty() && info.notensor_fallback == "0" && is_rdna2) {
-        out.push_back("NOTENSOR_ROCM_FALLBACK=0 forces native/system ROCm on RDNA2");
     }
     if (info.hsa_enable_sdma == "0") {
         out.push_back("HSA_ENABLE_SDMA=0 disables SDMA copy engine");
@@ -111,6 +106,39 @@ inline std::vector<std::string> collect_fallbacks(const HipStackInfo& info) {
     return out;
 }
 
+inline std::vector<std::string> collect_hermetic_violations(const HipStackInfo& info) {
+    std::vector<std::string> out;
+    if (!info.hermetic_rocm) return out;
+    if (info.hip_lib_path.empty()) {
+        out.push_back("hermetic build could not resolve loaded HIP runtime path");
+        return out;
+    }
+    if (!info.is_windows) {
+        const auto starts_with_dir = [](const std::string& p, const std::string& dir) -> bool {
+            if (dir.empty()) return false;
+            std::string d = dir;
+            while (d.size() > 1 && d.back() == '/') d.pop_back();
+            return p == d || (p.size() > d.size() && p.compare(0, d.size(), d) == 0 && p[d.size()] == '/');
+        };
+        if (starts_with_dir(info.hip_lib_path, "/opt/rocm") ||
+            starts_with_dir(info.hip_lib_path, "/usr/lib") ||
+            starts_with_dir(info.hip_lib_path, "/usr/lib64")) {
+            out.push_back("system ROCm library leaked into hermetic build (" + info.hip_lib_path + ")");
+        } else if (!info.expected_rocm_root.empty() && info.expected_rocm_root.rfind("$ORIGIN", 0) != 0 &&
+                   !starts_with_dir(info.hip_lib_path, info.expected_rocm_root)) {
+            out.push_back("loaded HIP runtime (" + info.hip_lib_path +
+                          ") is outside pinned TheRock root (" + info.expected_rocm_root + ")");
+        }
+    } else {
+        std::string norm = to_lower_copy(info.hip_lib_path);
+        std::replace(norm.begin(), norm.end(), '\\', '/');
+        if (norm.find("/system32/") != std::string::npos || norm.find("/syswow64/") != std::string::npos) {
+            out.push_back("Windows System32 HIP DLL shadowed hermetic runtime (" + info.hip_lib_path + ")");
+        }
+    }
+    return out;
+}
+
 inline std::string format_summary_line(const HipStackInfo& info) {
     std::ostringstream os;
     os << "strata: HIP stack: arch=" << (info.gcn_arch.empty() ? "unknown" : info.gcn_arch)
@@ -153,7 +181,6 @@ inline HipStackInfo collect_from_env(bool is_windows, const char* compiled_archs
     info.pinned_min_xfer = env_str("GPU_PINNED_MIN_XFER_SIZE");
     info.dynamic_queues = env_str("DEBUG_HIP_DYNAMIC_QUEUES");
     info.win_hip_risky = env_str("STRATA_WIN_HIP_RISKY");
-    info.notensor_fallback = env_str("NOTENSOR_ROCM_FALLBACK");
     info.hsa_override_gfx = env_str("HSA_OVERRIDE_GFX_VERSION");
     return info;
 }

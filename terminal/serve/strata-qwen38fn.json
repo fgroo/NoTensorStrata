@@ -33,12 +33,10 @@
     "data/draft_vocab_latin.bin"
   ],
   "cwd": ".",
-  "tokenizer": "tokenizer-sharp",
+  "tokenizer": "tokenizer-sharp-q38fn",
   "model_name": "swift-ud31-strata",
   "log": "logs/strata-ud31-serve.log",
-  "lib_dirs": [
-    "/opt/rocm/lib"
-  ],
+  "lib_dirs": [],
   "video": {
     "enabled": true,
     "mode": "auto",

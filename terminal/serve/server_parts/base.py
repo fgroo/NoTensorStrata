@@ -145,6 +145,12 @@ HIGH_EFFORT = EFFORT_TEXT["xhigh"]
 
 
 LOW_EFFORT = EFFORT_TEXT["low"]
+#: every effort sentence a template writes in a system turn of the prompt: the fork's own long ones (EFFORT_TEXT, chat_template.jinja)
+#: and the Qwen4 templates' short ones ("Reasoning effort is set to X.": the stock and Sharp alike).  19.12.: only the xhigh long one
+#: was looked for, so a Qwen4 prompt - whose first turn says "Reasoning effort is set to high." and nothing else of the kind - never
+#: matched, and the recovery could not start on any Qwen4 serve whatever the coverage (rec=0 on every logged row, 12-09 and 12-19).
+EFFORT_SENTENCES = (HIGH_EFFORT, EFFORT_TEXT["medium"],
+                    *(f"Reasoning effort is set to {level}." for level in ("xhigh", "high", "low")))
 
 
 LOOP_CHECK_EVERY = 512           # output tokens between two looks at the reasoning (at a clean parser boundary)
@@ -190,21 +196,41 @@ def reasoning_repeat_coverage(text):
 
 
 def focused_recovery_prompt(tok, ids, generated):
-    """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
-    every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
-    `</think>` or vision marker in it (#537, #554) stays what it was.  None when the sentence is not there as whole
-    tokens in the first system message (a user's text never counts).  No answer or end-of-thinking is inserted."""
+    """The prompt's ids with the effort sentence of the request's level replaced by the low one, then every token
+    generated so far.  The sentence is looked for where the templates write it: anywhere in the FIRST system turn
+    (the level at the top, beside the tools), or as a system turn of its own further down - the trailing effort turn
+    of "effort_position": "end" (#458), which is the request's own level and the turn the engine checkpoints in front
+    of (--tail-role-token), so the cached conversation survives the splice; of two, the later one is the request's.
+    A splice of token ids: the prompt is never decoded and encoded again, so a literal `</think>` or vision marker
+    in it (#537, #554) stays what it was.  None when no such sentence is there as whole tokens (a user's text never
+    counts).  No answer or end-of-thinking is inserted."""
     end = tok.encode(IM_END, parse_special=True)
     if len(end) != 1 or end[0] not in ids:
         return None
-    head = ids[:ids.index(end[0])]
-    if not tok.decode(head).startswith("<|im_start|>system\n"):
+    first_turn = ids.index(end[0])
+    first_is_system = tok.decode(ids[:first_turn]).startswith("<|im_start|>system\n")
+    best = None
+    for sentence in EFFORT_SENTENCES:
+        enc = tok.encode(sentence, parse_special=False)
+        if not enc:
+            continue
+        for i in _positions(ids, enc):
+            after = i + len(enc)
+            in_first_turn = first_is_system and after <= first_turn
+            own_turn = tok.decode(ids[max(0, i - 8):i]).endswith("<|im_start|>system\n") and after < len(ids) and ids[after] == end[0]
+            if (in_first_turn or own_turn) and (best is None or i > best[0]):
+                best = (i, enc)
+    if best is None:
         return None
-    old, new = tok.encode(HIGH_EFFORT, parse_special=False), tok.encode(LOW_EFFORT, parse_special=False)
-    for i in range(len(head) - len(old) + 1):
-        if head[i:i + len(old)] == old:
-            return ids[:i] + new + ids[i + len(old):] + list(generated)
-    return None
+    i, old = best
+    new = tok.encode(LOW_EFFORT, parse_special=False)
+    return ids[:i] + new + ids[i + len(old):] + list(generated)
+
+
+def _positions(ids, needle):
+    """The positions of `needle` (a list of token ids) in `ids`."""
+    first, width = needle[0], len(needle)
+    return [i for i in range(len(ids) - width + 1) if ids[i] == first and ids[i:i + width] == needle]
 
 
 LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")

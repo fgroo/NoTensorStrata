@@ -20,6 +20,7 @@
 #if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/hip_unsloth_wmma.hpp"
 #include "strata/kernels/hip_unsloth_dp4a.hpp"
+#include "strata/hip_compat/intrinsics.hpp"
 #endif
 
 namespace strata::kernels {
@@ -65,12 +66,7 @@ __device__ __forceinline__ uint32_t ld32u(const uint8_t* p) {
 }
 
 __device__ __forceinline__ int dot4_s8(int w, int a, int acc) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-    return __builtin_amdgcn_sudot4(true, w, true, a, acc, false);
-#else
-    return __builtin_amdgcn_sdot4(w, a, acc, false);
-#endif
+    return ::strata::hip_compat::dp4a(w, a, acc);
 }
 
 __device__ __forceinline__ int dot2(int w0, int w1, const int* q, int acc) {

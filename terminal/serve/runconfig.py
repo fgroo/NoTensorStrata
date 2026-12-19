@@ -35,6 +35,8 @@ EDITABLE = [
      "Anthropic requests that do not ask for thinking: think as the model does (model) or not (on_request)"),
     ("effort_position", ("enum", ["start", "end"]),
      "Where a non-default reasoning effort goes: start (the default) or end (keeps the cache when it changes)"),
+    ("sharp_terse", "bool",
+     "Qwen4 Sharp terseness block (on by default for base Qwen4, off for Swift/ThinkingCap think-reduced finetunes)"),
     ("system_one_timeout_s", "num>0",
      "System One Mode (reasoning_effort \"system-one\"): the mode ends when no request arrives for this many seconds (default 60)"),
     ("aliases", "names", "Other model names the server lists and answers to (comma-separated)"),

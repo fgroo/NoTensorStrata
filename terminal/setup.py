@@ -5150,6 +5150,12 @@ _WIN_AMD_DID = {0x744C: "gfx1100", 0x7448: "gfx1100", 0x745E: "gfx1100",        
                 0x73C3: "gfx1031",                                                  # bare Navi 22 (the 6700 XT family)
                 0x73E1: "gfx1032",                                                  # Navi 23: Pro W6600M
                 0x73F0: "gfx1102", 0x7483: "gfx1102", 0x7489: "gfx1102",            # Navi 33: RX 7600M XT / 7600M / Pro W7500
+                # discrete RDNA1 (Navi 10 / 12 / 14; verified against /usr/share/hwdata/pci.ids)
+                0x7310: "gfx1010", 0x7312: "gfx1010", 0x7319: "gfx1010",            # Navi 10: Pro W5700X / W5700 / Pro 5700 XT
+                0x731B: "gfx1010", 0x731F: "gfx1010",                               # Navi 10: Pro 5700 / RX 5700 / 5600
+                0x7360: "gfx1011", 0x7362: "gfx1011",                               # Navi 12: Pro 5600M / V520 / V540
+                0x7340: "gfx1012", 0x7341: "gfx1012", 0x7347: "gfx1012",            # Navi 14: RX 5500(M) / Pro 5300 / W5500(M)
+                0x734F: "gfx1012",                                                  # Navi 14: Pro W5300M
                 **AMD_IGPU_PCI}                                                     # Ryzen APUs: 0x1586 = Strix Halo (gfx1151)
 # Cards an exact arch is known for but no Strata build exists: a rejected card is named by what it is, never
 # "unknown (PCI 7421)" (the notebook-issue follow-up; the same table in strata_control/engine_component.py as
@@ -5163,6 +5169,9 @@ _WIN_AMD_NAME = ((re.compile(r"\b80[456]0S\b", re.I), "gfx1151"),               
                  (re.compile(r"\bRX\s*67[05]0(?:\s*XT)?\b", re.I), "gfx1031"),   # RX 6700 / 6700 XT / 6750 XT
                  (re.compile(r"\bRX\s*66[0-9]{2}M\b|\bRX\s*6[678]00S\b", re.I), "gfx1032"),  # RX 6600M / 6650M / 6600S / 6700S / 6800S
                  (re.compile(r"\bRX\s*76[0-9]{2}[MS]\b|\bRX\s*7700S\b|\bW\s?7500\b", re.I), "gfx1102"),  # RX 7600M / 7600S / 7700S - never gfx1101
+                 (re.compile(r"\bPRO\s*5600M\b|\b(?:PRO\s*)?V5[24]0\b", re.I), "gfx1011"),  # Pro 5600M / V520 / V540 (Navi 12) - never gfx1010
+                 (re.compile(r"\bRX\s*55\d\d[MS]?\b|\bPRO\s*5[35]\d\dM?\b|\bW\s?5[35]00M?\b", re.I), "gfx1012"),  # RX 5500 / Pro 5300 / W5500 (Navi 14)
+                 (re.compile(r"\bRX\s*5[67]\d\d\b|\bW\s?5700X?\b|\bPRO\s*5700\b", re.I), "gfx1010"),  # RX 5700 / 5600 / W5700 (Navi 10)
                  (re.compile(r"\bRX\s*6[45][0-9]{2}[MS]?\b|\bRX\s*6300M\b|\bW\s?6[345]00M?\b", re.I), "gfx1034"),  # Navi 24 - unsupported, named exactly
                  (re.compile(r"\b680M\b|\b660M\b", re.I), "gfx1035"),
                  (re.compile(r"\b610M\b", re.I), "gfx1036"),

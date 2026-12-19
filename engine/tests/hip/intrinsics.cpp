@@ -1,7 +1,9 @@
 // Numerical parity for the CUDA intrinsics supplied by the HIP compatibility layer.
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 #include "strata/hip_compat/intrinsics.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -69,6 +71,17 @@ __global__ void intrinsic_probe(int* integer_results, float* float_shuffle, doub
 // on every sign and overflow combination (the compare's second operand keeps two lanes of the first).
 constexpr int kPermCases = 1024;
 constexpr int kPermResults = 4;
+constexpr int kFdot2Cases = 16;
+
+struct Fdot2Case {
+    float ax, ay, bx, by, c;
+};
+
+__global__ void fdot2_probe(const __half2* a, const __half2* b, const float* c, float* out, int n) {
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n) out[i] = ::strata::hip_compat::fdot2(a[i], b[i], c[i]);
+}
+
 __global__ void byte_perm_probe(const uint32_t* inputs, uint32_t* results) {
     const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (i >= kPermCases) return;
@@ -222,6 +235,69 @@ int main() {
     CHECK(hipFree(device_perm_results));
     CHECK(hipFree(device_perm_inputs));
 
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const Fdot2Case fdot2_cases[kFdot2Cases] = {
+        { 0.0f,    0.0f,    0.0f,    0.0f,    0.0f},
+        {-0.0f,    0.0f,    1.0f,   -1.0f,   -0.0f},
+        { 1.0f,    2.0f,    3.0f,    4.0f,    5.0f},
+        {-1.5f,    2.25f,   4.0f,   -3.0f,    0.75f},
+        { 0.5f,   -0.5f,   10.0f,   10.0f,    0.0f},
+        { 3.14f,  -2.71f,  -1.41f,   1.73f,   0.125f},
+        { 65504.0f, 0.0f,   1.0f,    0.0f,    0.0f},
+        {-65504.0f, 65504.0f, 1.0f,  1.0f,    0.0f},
+        { 65504.0f, 65504.0f, 2.0f,  2.0f,   -100.0f},
+        { 65504.0f, 65504.0f, 65504.0f, 65504.0f, 0.0f},
+        {-65504.0f, -65504.0f, 65504.0f, 65504.0f, 0.0f},
+        { 65504.0f, 0.0f,   65504.0f, 0.0f,  -inf},
+        { 1e-4f,  -1e-4f,   1e-3f,   1e-3f,   1.0f},
+        { 1.0f,    qnan,    1.0f,    1.0f,    0.0f},
+        { qnan,    1.0f,    0.0f,    1.0f,    2.0f},
+        { 1.0f,    2.0f,    3.0f,    4.0f,    qnan},
+    };
+    __half2 h_a[kFdot2Cases]{}, h_b[kFdot2Cases]{};
+    float h_c[kFdot2Cases]{}, h_out[kFdot2Cases]{};
+    for (int i = 0; i < kFdot2Cases; ++i) {
+        h_a[i] = __floats2half2_rn(fdot2_cases[i].ax, fdot2_cases[i].ay);
+        h_b[i] = __floats2half2_rn(fdot2_cases[i].bx, fdot2_cases[i].by);
+        h_c[i] = fdot2_cases[i].c;
+    }
+    __half2 *d_a = nullptr, *d_b = nullptr;
+    float *d_c = nullptr, *d_out = nullptr;
+    CHECK(hipMalloc(reinterpret_cast<void**>(&d_a), sizeof(h_a)));
+    CHECK(hipMalloc(reinterpret_cast<void**>(&d_b), sizeof(h_b)));
+    CHECK(hipMalloc(reinterpret_cast<void**>(&d_c), sizeof(h_c)));
+    CHECK(hipMalloc(reinterpret_cast<void**>(&d_out), sizeof(h_out)));
+    CHECK(hipMemcpy(d_a, h_a, sizeof(h_a), hipMemcpyHostToDevice));
+    CHECK(hipMemcpy(d_b, h_b, sizeof(h_b), hipMemcpyHostToDevice));
+    CHECK(hipMemcpy(d_c, h_c, sizeof(h_c), hipMemcpyHostToDevice));
+    hipLaunchKernelGGL(fdot2_probe, dim3(1), dim3(kFdot2Cases), 0, 0, d_a, d_b, d_c, d_out, kFdot2Cases);
+    CHECK(hipDeviceSynchronize());
+    CHECK(hipMemcpy(h_out, d_out, sizeof(h_out), hipMemcpyDeviceToHost));
+    CHECK(hipFree(d_out));
+    CHECK(hipFree(d_c));
+    CHECK(hipFree(d_b));
+    CHECK(hipFree(d_a));
+    for (int i = 0; i < kFdot2Cases; ++i) {
+        const float2 af = __half22float2(h_a[i]);
+        const float2 bf = __half22float2(h_b[i]);
+        const float ref = std::fmaf(af.x, bf.x, std::fmaf(af.y, bf.y, h_c[i]));
+        const float got = h_out[i];
+        bool case_ok = false;
+        if (std::isnan(ref)) {
+            case_ok = std::isnan(got);
+        } else if (std::isinf(ref)) {
+            case_ok = std::isinf(got) && (std::signbit(got) == std::signbit(ref));
+        } else if (std::isfinite(ref)) {
+            const float tol = 1e-6f + 1e-5f * std::fabs(ref);
+            case_ok = std::isfinite(got) && std::fabs(got - ref) <= tol;
+        }
+        if (!case_ok) {
+            std::fprintf(stderr, "fdot2 case %d mismatch: got=%g ref=%g\n", i, got, ref);
+            ok = false;
+        }
+    }
+
     CHECK(hipFree(device_ballot));
     CHECK(hipFree(device_dot_inputs));
     CHECK(hipFree(device_double_shuffle));
@@ -231,6 +307,6 @@ int main() {
         std::fprintf(stderr, "HIP intrinsic parity failed (ballot 0x%08x)\n", ballot);
         return 1;
     }
-    std::puts("HIP intrinsics parity OK: dynamic signed dot4/overflow, byte permute, packed integer boundaries, wave32 shuffles, shared-memory exchange, ballot and sleep");
+    std::puts("HIP intrinsics parity OK: dynamic signed dot4/overflow, fdot2 boundaries/NaN/overflow, byte permute, packed integer boundaries, wave32 shuffles, shared-memory exchange, ballot and sleep");
     return 0;
 }

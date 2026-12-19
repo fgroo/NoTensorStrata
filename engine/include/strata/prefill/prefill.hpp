@@ -251,6 +251,24 @@ public:
     bool reserve_taps(const std::vector<int>& layers, int64_t cap_rows, int64_t n_embd, std::string& err, bool block_input = false);
     std::function<bool(const float* taps, int64_t rows, int64_t pos0, std::string& err)> on_taps;
 
+    // Per-MoE-layer router tap (EXTERNAL-ANSWER-22; cloned from on_taps; invoked right
+    // after route() when !fork_).  Null (default) = one null-check branch per MoE layer
+    // (~0 overhead).  layer_idx is the GLOBAL trunk layer; d_selected_ids is the device
+    // T x n_expert_used top-k the router just wrote (readable until the stream syncs).
+    // d_hidden_mixed (m4 capture): the device T x n_embd FP32 post-residual-mix hidden
+    // state entering the MoE gate (m.mixed), alive right before route(); n_embd its row width.
+    std::function<bool(
+        int64_t layer_idx,
+        const float* d_hidden_mixed,
+        const float* d_router_logits,
+        const int32_t* d_selected_ids,
+        int64_t T,
+        int64_t n_embd,
+        int64_t n_expert,
+        int64_t n_used,
+        void* stream,
+        std::string& err)> on_router_layer;
+
     /// Layer split: called by every stage when it has read a chunk, with the position reached, while its own state
     /// is still at that chunk's end (its stream synchronized; the last stage calls it just before `on_chunk`).  An
     /// earlier stage is a chunk or more ahead of the last one by the time `on_chunk` runs, so this is where a
@@ -346,6 +364,39 @@ public:
     /// when the layer-major walk does not apply (then nothing was read; the caller reads the prompts one by one).
     bool run_multi(const std::vector<Seg>& segs, std::string& err);
 
+    /// Single-call parallel-fork cross-encoder (Build B): evaluate `branches.size()` candidate suffix sequences
+    /// starting at `prefix_pos0` against the prefix state already held in `ss` (`[0, prefix_pos0)`), without
+    /// mutating persistent prefix state (GDN recurrent/conv state, QSA indexer state, PLE history, or streamed host
+    /// KV).  Copies each branch's final multi-stream residual row (`hc * n_embd` floats) into `d_branch_R` (device,
+    /// `[branches.size()][hc * n_embd]`).  If `stop_layer > 0`, stops after `[0, stop_layer)`.
+    struct ForkBranch {
+        const int64_t* tokens = nullptr;
+        int64_t n = 0;
+    };
+    bool run_fork(const std::vector<ForkBranch>& branches, int64_t prefix_pos0, float* d_branch_R,
+                  int64_t stop_layer, std::string& err);
+
+    /// Out-of-band runs (EXTERNAL-ANSWER-23 guardrails): the UDS fork server driving a SERVE's
+    /// Prefill between its requests, under the engine mutex. The serve loop's request-scoped hooks
+    /// are not such a run's: on_chunk (the MTP drafter indexes the REQUEST's token cursor and
+    /// segfaults on another thread — crash 2026-12-17 13:17), on_taps, on_stage_chunk, on_routes,
+    /// should_stop, stop_at_chunk and embd_rows are READ as null for the duration (nothing is
+    /// written: the hooks stay the serve's); on_router_layer stays live (the fork binding's own
+    /// StagedRouterTap reads the tick's routing) except inside run_fork. Set through OutOfBandScope,
+    /// so every early-return error path restores it. run_fork_out_of_band also puts the fork
+    /// planning state (force_chunk_ / force_single_ / force_planned_) back as it found it: the
+    /// serve's own run_fork callers keep their behaviour unchanged.
+    // m4a: `oob_embd_rows` (host FP32 rows indexed by ABSOLUTE position, like `embd_rows`) are
+    // the excursion's own image cells — never the serve's request rows, which stay shadowed.
+    // oob_last_R (m4 capture, 0 VRAM): when set, the run's FINAL residual row (m.R + (T-1)*D
+    // of the last chunk) is copied D2D there at the end of the run - ss.block.R is not
+    // touched (the serve's on_chunk hand-off is shadowed out-of-band). Null = inert.
+    bool run_out_of_band(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err,
+                         const float* const* oob_embd_rows = nullptr, float* oob_last_R = nullptr);
+    bool run_fork_out_of_band(const std::vector<ForkBranch>& branches, int64_t prefix_pos0, float* d_branch_R,
+                              int64_t stop_layer, std::string& err);
+    bool out_of_band() const { return out_of_band_; }
+
     bool layer_major_mid() const {
         const Prefill* p = this;
         while (p->next_ != nullptr) p = p->next_;
@@ -392,6 +443,30 @@ private:
     bool pipe_chunked_ = false;         ///< a later stage: the chunks came from a --prefill-pipe plan (set likewise)
     int64_t force_chunk_ = 0;           ///< force_chunk, for the next run (0: none)
     bool force_single_ = false, force_planned_ = false;
+    bool out_of_band_ = false;          ///< see run_out_of_band(): the serve's request hooks are not this run's
+    const float* const* oob_embd_rows_ = nullptr;   ///< m4a: the excursion's image rows (absolute index)
+    float* oob_last_R_ = nullptr;                   ///< m4 capture: the final-residual landing buffer
+    // The rows THIS run embeds from: the excursion's when out-of-band (nullptr = text-only
+    // tick), the serve's request rows otherwise. Every reader of `embd_rows` inside a run
+    // goes through this (lm_prepare's layer-major decline included — BRIEF-23 HIGH-1b).
+    const float* const* effective_embd_rows() const noexcept {
+        return out_of_band_ ? oob_embd_rows_ : embd_rows;
+    }
+    struct OutOfBandScope {             ///< RAII: set on entry, restored on EVERY exit (error paths included)
+        Prefill& pf;
+        bool prev;
+        const float* const* prev_embd;
+        float* prev_last_R;
+        explicit OutOfBandScope(Prefill& p, const float* const* embd = nullptr, float* last_R = nullptr)
+            : pf(p), prev(p.out_of_band_), prev_embd(p.oob_embd_rows_), prev_last_R(p.oob_last_R_) {
+            pf.out_of_band_ = true;
+            pf.oob_embd_rows_ = embd;
+            pf.oob_last_R_ = last_R;
+        }
+        ~OutOfBandScope() { pf.out_of_band_ = prev; pf.oob_embd_rows_ = prev_embd; pf.oob_last_R_ = prev_last_R; }
+        OutOfBandScope(const OutOfBandScope&) = delete;
+        OutOfBandScope& operator=(const OutOfBandScope&) = delete;
+    };
     bool bind_stage_helper(int64_t T);  // binds the helper's buffers for a one-chunk prompt of T tokens
     const float* hand_in_ = nullptr;    ///< the previous stage's rows of the chunk being read (host, pinned)
     /// STRATA_HANDOFF_PIPE: the previous stage's per-piece "landed in hand_in_" events (cudaEvent_t[hand_pieces_],
@@ -405,6 +480,8 @@ private:
 
     bool carve(std::size_t T, void* alloc);   // the device buffers of a chunk (prefill.cpp's Alloc)
     void release();                          // the destructor's cleanup (also `reset`'s)
+    struct ForkSpec;
+    const ForkSpec* fork_ = nullptr;   ///< active inside run_fork(): isolates GDN/QSA/PLE per branch while batching projections and MoE
     struct Impl;
     std::unique_ptr<Impl> impl_;
     PrefillStats stats_;

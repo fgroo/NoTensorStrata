@@ -273,7 +273,7 @@ def classify_gpu(
             family = "rdna2"
             has_wmma = False
             supports_fp8 = False
-            sh_stream_safe = True
+            sh_stream_safe = (os.name != "nt")   # Windows WDDM: SH_STREAM=1 regresses decode & bloats graph capture
             max_spec = 6
         elif arch_l.startswith("gfx11"):
             family = "rdna3"
@@ -341,7 +341,13 @@ def _sysfs_amd_vram_mib() -> tuple[int, int]:
     return 0, 0
 
 
-def _detect_rocblas_version(lib_dir: Path = Path("/opt/rocm/lib")) -> str | None:
+def _detect_rocblas_version(lib_dir: Path | None = None) -> str | None:
+    if lib_dir is None:
+        from strata_control import therock
+        stack = therock.discover_therock()
+        if stack and stack.rocblas_version:
+            return stack.rocblas_version
+        lib_dir = Path("/opt/rocm/lib")
     if not lib_dir.is_dir():
         return None
     for p in sorted(lib_dir.glob("librocblas.so.*")):
@@ -621,7 +627,7 @@ def plan_q4_setup(
 ) -> SetupPlan:
     """Build hardware- and quant-tailored recommendation plan for Qwen4-35B-A3B.
 
-    `kv_format`: what the person asked for (KV_FORMATS); None is the card's rule (fp8 on RDNA4, fp16 elsewhere)."""
+    `kv_format`: what the person asked for (KV_FORMATS); None is the card's rule (fp8 on RDNA4, nvfp4 elsewhere — recommended)."""
     if not quants:
         raise ValueError("No Qwen4 pack-* directories found under models root.")
     quant = next((q for q in quants if q.tag == selected_quant_tag), None) or quants[0]
@@ -726,7 +732,7 @@ def plan_q4_setup(
     if gpu.family == "rdna2":
         env.update({
             "STRATA_HIP_PROMPT_F16": "1",
-            "STRATA_SH_STREAM": "1",
+            "STRATA_SH_STREAM": "1" if gpu.sh_stream_safe else "0",
             "STRATA_SPEC_PCUM": "1",
             "STRATA_SPEC_PCUM_S1": "0.20",
             "STRATA_LOOKUP_CAP_T": "3",
@@ -1090,6 +1096,7 @@ def save_prefs(
     reserve_mib_override: int | None = None,
     context_override: int | None = None,
     engram: dict[str, Any] | None = None,
+    vision: str = "gpu",
 ) -> dict[str, Any]:
     """Persist user-chosen defaults to JSON without touching repo configs."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1101,6 +1108,7 @@ def save_prefs(
     else:
         kvr = 0
     payload = {
+        "schema_version": 2,
         "quant_tag": plan.quant.tag,
         "pack_dir": str(plan.quant.pack_dir),
         "trunk_gguf": str(plan.quant.trunk_gguf) if plan.quant.trunk_gguf else None,
@@ -1108,6 +1116,7 @@ def save_prefs(
         "reserve_mib": res_mib,
         "kv_format": plan.kv_format,
         "kv_resident": kvr,
+        "vision": vision,
         # the n-gram table the person chose and where it was found: the launch reads this path (the link)
         "engram": engram,
         "drafter": "dflash2" if (use_dflash2 and plan.recommend_drafter == "dflash2") else "mtp",

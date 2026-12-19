@@ -48,7 +48,7 @@ python3 tools/convert/inkling2_gguf_to_pack.py \
 
 The launcher looks the pack up under `STRATA_INKLING_PACKS` (one `<quant>-raw` or `<quant>` directory per
 quant) and needs the Inkling tokenizer exported beside the repo — when it is missing, the launcher prints
-the exact command (`terminal/tools/strata_tokenizer.py --gguf … --out tokenizer-inkling2`; the inkling2
+the exact command (`terminal/tools/strata_tokenizer.py --gguf … --out tokenizer-inkling2-mini`; the inkling2
 pre-tokenizer, not Qwen's).
 
 ## Run

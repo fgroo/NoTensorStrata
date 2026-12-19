@@ -66,8 +66,13 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     failures = 0
 
     lines.append("rocm / hip:")
+    from strata_control import config_migrate, therock
+    tr_stack = therock.discover_therock()
     rc = rocm_check.inspect_rocm(probe_rocminfo=False)
-    if rc["runtime_ok"] and rc["build_ok"]:
+    if tr_stack is not None and tr_stack.kind != "system-rocm":
+        ver = tr_stack.rocblas_version or "unknown"
+        lines.append(f"  [ok] hermetic TheRock stack: {tr_stack.root} (rocBLAS {ver})")
+    elif rc["runtime_ok"] and rc["build_ok"]:
         lines.append("  [ok] ROCm / HIP runtime and build packages present")
     else:
         failures += 1
@@ -86,6 +91,8 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     else:
         lines.append("  [warn] the notstrata wrapper is not installed - run ./setup.sh (or any notstrata setup <model>)")
         next_cmds.append("./setup.sh")
+    for shim_warn in config_migrate.check_stale_shims(repo_root):
+        lines.append(f"  [warn] {shim_warn}")
 
     lines.append("host memory:")
     hp = _read_nr_hugepages()
@@ -105,12 +112,34 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     except (OSError, ValueError):
         pass
 
-    # the rocBLAS table the launch reads when it is there (a gfx1030 file; absent elsewhere, said nothing - as before)
-    for t in (terminal_dir / "tools" / "hip" / n for n in (
-            "gfx1030-rocblas-7.2.4.txt", "gfx1030-rocblas-5.6.0.8d1ae90e.txt", "gfx1030-rocblas-5.2.0.dabb6df2b98-dirty.txt")):
-        if t.is_file():
-            lines.append(f"  [ok] rocBLAS table {t}")
-            break
+    # the rocBLAS table resolved dynamically against the active TheRock/ROCm stack (prefers V2 5.10.0)
+    hip_dir = terminal_dir / "tools" / "hip"
+    tbl, tbl_mode = therock.resolve_rocblas_tuning(
+        hip_dir, "gfx1030", geometry="q4_lite",
+        rocblas_version=(tr_stack.rocblas_version if tr_stack else None),
+    )
+    if tbl and tbl_mode == "exact":
+        lines.append(f"  [ok] rocBLAS table {tbl}")
+    elif tbl and tbl_mode == "dir-auto-missing":
+        lines.append(f"  [warn] no exact rocBLAS table for {tr_stack.rocblas_version if tr_stack else '?'} in {hip_dir} (engine will auto-scan/use defaults)")
+    elif tbl:
+        lines.append(f"  [ok] rocBLAS tuning dir {tbl} (auto-scan)")
+
+    lines.append("config migration:")
+    mig_reports = config_migrate.scan_state_dir(tools_hip_dir=hip_dir, apply=False)
+    mig_pending = sum(len(r.changes) for r in mig_reports)
+    mig_recs = sum(len(r.recommendations) for r in mig_reports)
+    if not mig_reports:
+        lines.append("  [ok] no saved configs to migrate")
+    elif mig_pending > 0:
+        lines.append(f"  [warn] {mig_pending} config migration(s) pending — run: notstrata migrate --apply")
+        for r in mig_reports:
+            for c in r.changes:
+                lines.append(f"         {Path(r.path).name}: {c.field} ({c.old!r} -> {c.new!r})")
+        next_cmds.append("notstrata migrate --apply")
+    else:
+        suffix = f" ({mig_recs} recommendation(s); see: notstrata migrate --check)" if mig_recs else ""
+        lines.append(f"  [ok] all {len(mig_reports)} saved config file(s) at schema v{config_migrate.SCHEMA_VERSION}{suffix}")
 
     vis = terminal_dir / "build-vision" / "bin" / "strata-vision"
     if vis.is_file() and os.access(vis, os.X_OK):

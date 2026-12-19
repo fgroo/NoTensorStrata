@@ -5,9 +5,10 @@ the agent's harness connects to `serve.server`, and the update swaps only the EN
 detects it and respawns the engine from the new binary; requests that arrive during the ~7 s respawn
 wait and complete.
 
-**You fill in four things:** `--mode` (what you serve: q40/q38/q40-512k/q40-1m/ink), `--port` (the port
+**You fill in four things:** `--mode` (what you serve: `q40`/`q38`/`q40-512k`/`q40-1m`/`ink`/`ink-fast`), `--port` (the port
 you serve on — the default is **23420**, say which, always), `--ref` (the target: a release tag or
 `origin/main`), `--extra` (any launcher flags you were already running, quoted; leave out if none).
+Pass `--remote <name>` if you fetch from a remote other than `origin`.
 
 ## The update
 
@@ -24,15 +25,37 @@ notstrata doctor                      # ROCm, pack, PATH, setup state - all [ok]
 
 ## What the script does (in order)
 
-fetch + checkout the target (the running serve keeps its in-memory code; nothing breaks) → **build**
-(the serve keeps answering; on build failure the tree rolls back and your serve was never touched) →
-**the serve-layer check**: if the update changes `serve/*.py`, the script REFUSES without
-`--allow-serve-restart` (a python change needs a full serve restart = a short outage; your harness
-reconnects on the next request) → **the agent-update-alert sync**: the tree's own `PATCH-NOTES.md` becomes the
-operator's alert (only when its `release:` tag differs from the current one; a seen tag never
-re-delivers, your own live message survives until the shipped tag changes) → **wait for idle** (an
-in-flight reply finishes, up to 45 s) → **swap the engine child** → a 1-token smoke through the respawn
-→ report.
+fetch + checkout the target (the running serve keeps its in-memory code; nothing breaks) →
+**the serve-layer check**: if the update changes `terminal/serve/**/*.py`, the script REFUSES without
+`--allow-serve-restart` (note: `--allow-serve-restart` only bypasses the refusal and still swaps only
+the engine child — run `notstrata stop && notstrata <mode> -p <port>` afterwards to load the new Python
+files) → **build** (the serve keeps answering; on build failure the tree rolls back and your serve was
+never touched; logs & swap stamp live under `${NOTENSOR_STATE_DIR:-~/.notensor}`) → **wait for idle**
+(an in-flight reply finishes, up to 45 s) → **swap the engine child** → a 1-token smoke through the
+respawn → report.
+
+## Upgrading to hermetic TheRock (`10.4.0` / `DT_RPATH`)
+
+- **No `rocm-7.2.4` fallback or `HSA_OVERRIDE_GFX_VERSION`:** The old `rocm-user-space` / `NOTENSOR_ROCM_FALLBACK`
+  swap and `HSA_OVERRIDE_GFX_VERSION=10.3.0` workarounds are retired. Hermetic binaries carry `DT_RPATH`
+  (`$ORIGIN/rocm/lib` with `--bundle-rpath`); set `STRATA_HERMETIC_STRICT=1` to fail closed if anything
+  resolves outside the pinned TheRock dist.
+- **Prebuilt dist archive:** `python3 -m strata_control.build_therock --fetch-archive ...` pulls and
+  SHA-256-verifies the pinned RDNA1+2 TheRock dist without installing distro `/opt/rocm` packages.
+- **Auto-migrate stale keys in existing `~/.notensor/*.json` configs** (templates are updated; run
+  `notstrata migrate --check` to preview or `notstrata migrate --apply` to upgrade in place with a timestamped
+  `.bak-migrate-*` backup — `update-serve.sh` and `notstrata setup` also run it automatically):
+  - Updates `STRATA_ROCBLAS_TUNING` from retired `5.8.0` / cross-tree paths to V2 `5.10.0.cd3e9b12c61-dirty{,-windows}{,-q4lite}.txt`
+    (or `terminal/tools/hip` auto-scan if versions differ).
+  - Bumps `"elastic_mib": 1024` to `1344` in Qwen 4 configs (`strata-vision-hip` measured `+1,244 MiB` on RX 6800).
+  - Removes obsolete `"lib_dirs": ["/opt/rocm/lib"]`, retired `NOTENSOR_ROCM_FALLBACK` / `HSA_OVERRIDE_GFX_VERSION=10.3.0`,
+    and unused `"vram_elastic": true` from Inkling configs.
+  - Defaults missing `vision` to `"gpu"`, missing `kv_format` to `"nvfp4"` (`"fp8"` on RDNA4), and missing
+    `kv_resident` to `32768` (discrete GPUs, >32K context); explicit overrides stay untouched unless you pass
+    `--apply-recommended`.
+  - On Windows discrete RDNA2, sets `STRATA_SH_STREAM=0` (+47% Qwen4 TG, avoids 333 MiB graph bloat); Linux keeps `1`.
+- **Restart `serve.server` after this upgrade:** Python files (`terminal/serve/server.py`, `vision_reader.py`)
+  and JSON templates changed, so after swapping/rebuilding run `notstrata stop && notstrata <mode> -p <port>`.
 
 ## The facts
 

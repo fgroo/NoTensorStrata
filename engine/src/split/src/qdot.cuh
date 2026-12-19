@@ -42,10 +42,11 @@ namespace fnx {
 // ggml common.cuh ggml_cuda_dp4a: four signed byte products added to c
 static __device__ __forceinline__ int qd_dp4a(const int a, const int b, int c) {
 #if FNX_HIP
-#if defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) || defined(__gfx906__) || defined(__gfx1030__) || \
+#if defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) || defined(__gfx906__) || \
+    defined(__gfx1011__) || defined(__gfx1012__) || defined(__gfx1030__) || \
     defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__) || \
     defined(__gfx1037__)
-    c = __builtin_amdgcn_sdot4(a, b, c, false);   // CDNA, RDNA2, gfx906
+    c = __builtin_amdgcn_sdot4(a, b, c, false);   // CDNA, RDNA1.1+/RDNA2, gfx906
 #elif defined(__GFX11__) || defined(__GFX12__)
     c = __builtin_amdgcn_sudot4( true, a, true, b, c, false);   // RDNA3, RDNA4
 #else

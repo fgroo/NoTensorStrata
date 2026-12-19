@@ -10,6 +10,7 @@
 #include "strata/kernels/q8_1_finite.hpp"
 #include "strata/kernels/rdna3_wddm_guard.hpp"
 #include "strata/kernels/verify_kernels.hpp"
+#include "strata/hip_compat/intrinsics.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -85,13 +86,7 @@ __device__ __forceinline__ void quant4(float4 x, uint32_t* q, float* d, bool fir
 }
 
 __device__ __forceinline__ int dot8i(uint2 w, uint2 a) {
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
-    return __builtin_amdgcn_sudot4(true, (int) w.y, true, (int) a.y,
-                                   __builtin_amdgcn_sudot4(true, (int) w.x, true, (int) a.x, 0, false), false);
-#else
-    return __builtin_amdgcn_sdot4((int) w.y, (int) a.y, __builtin_amdgcn_sdot4((int) w.x, (int) a.x, 0, false), false);
-#endif
+    return ::strata::hip_compat::dp4a((int) w.y, (int) a.y, ::strata::hip_compat::dp4a((int) w.x, (int) a.x, 0));
 }
 
 __device__ __forceinline__ float dot8(const uint4 w, const float4 x0, const float4 x1, float acc) {

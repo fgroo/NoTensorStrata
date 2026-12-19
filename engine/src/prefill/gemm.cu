@@ -68,6 +68,7 @@
 #endif
 #if defined(__HIPCC__) && defined(STRATA_ROCBLAS_AVAILABLE)
 #include "rocblas_tuning.hpp"
+#include "strata/core/rocblas_lib_hash.hpp"
 #include "strata/core/amd_community.hpp"
 #include <hip/hip_runtime_api.h>
 #include <rocblas/rocblas.h>
@@ -620,21 +621,33 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
         std::string tag(version);
         while (!tag.empty() && tag.back() == '.') tag.pop_back();
         const std::filesystem::path dir = file;
+        const std::string os_tag = strata::core::rocblas_fp::current_os_tag();
+        std::filesystem::path chosen;
 #if defined(STRATA_GEOMETRY_NAME)
         std::string geom = STRATA_GEOMETRY_NAME;
         std::string geom_compact;
         for (char ch : geom) if (ch != '_') geom_compact.push_back(ch);
         if (!geom_compact.empty() && geom != "flash_next") {
-            const auto g1 = dir / (arch + "-rocblas-" + tag + "-" + geom_compact + ".txt");
-            const auto g2 = dir / (arch + "-rocblas-" + tag + "-" + geom + ".txt");
-            if (std::filesystem::is_regular_file(g1, ec)) file = g1;
-            else if (std::filesystem::is_regular_file(g2, ec)) file = g2;
-            else file = dir / (arch + "-rocblas-" + tag + ".txt");
+            for (const auto& cand : {
+                     dir / (arch + "-rocblas-" + tag + "-" + os_tag + "-" + geom_compact + ".txt"),
+                     dir / (arch + "-rocblas-" + tag + "-" + os_tag + "-" + geom + ".txt"),
+                     dir / (arch + "-rocblas-" + tag + "-" + os_tag + ".txt"),
+                     dir / (arch + "-rocblas-" + tag + "-" + geom_compact + ".txt"),
+                     dir / (arch + "-rocblas-" + tag + "-" + geom + ".txt"),
+                 }) {
+                if (std::filesystem::is_regular_file(cand, ec)) { chosen = cand; break; }
+            }
         } else
 #endif
         {
-            file = dir / (arch + "-rocblas-" + tag + ".txt");
+            for (const auto& cand : {
+                     dir / (arch + "-rocblas-" + tag + "-" + os_tag + ".txt"),
+                     dir / (arch + "-rocblas-" + tag + ".txt"),
+                 }) {
+                if (std::filesystem::is_regular_file(cand, ec)) { chosen = cand; break; }
+            }
         }
+        file = chosen.empty() ? (dir / (arch + "-rocblas-" + tag + "-" + os_tag + ".txt")) : chosen;
     }
     // The community-made tables (strata/core/amd_community.hpp) load only with STRATA_AMD_COMMUNITY_TUNING on (the default).
     if (!strata::amd_community::rocblas_table_allowed(arch, version)) {
@@ -642,11 +655,19 @@ std::unique_ptr<RocBlasState> create_rocblas_state(void* stream) {
                              "rocBLAS's default kernels run\n", arch.c_str(), version);
         return nullptr;
     }
+    const std::string os_tag = strata::core::rocblas_fp::current_os_tag();
+    const std::string lib_hash = strata::core::rocblas_fp::rocblas_lib_sha256_16(reinterpret_cast<const void*>(&rocblas_get_version_string));
+    const char* allow_v1_env = std::getenv("STRATA_ALLOW_V1_TUNING_WINDOWS");
+    const bool allow_v1_win = allow_v1_env && allow_v1_env[0] == '1';
     std::string error;
-    if (!state->table.load(file.string(), arch, version, error)) {
-        std::fprintf(stderr, "prefill gemm: [FALLBACK] %s (%s, runtime=%s); rocBLAS's default kernels run\n",
-                     error.c_str(), file.string().c_str(), version);
+    if (!state->table.load(file.string(), arch, version, os_tag, lib_hash, allow_v1_win, error)) {
+        std::fprintf(stderr, "prefill gemm: [FALLBACK] %s (%s, runtime=%s os=%s lib=%s); rocBLAS's default kernels run\n",
+                     error.c_str(), file.string().c_str(), version, os_tag.c_str(), lib_hash.c_str());
         return nullptr;
+    }
+    if (state->table.mp() > 0 && properties.multiProcessorCount > 0 && state->table.mp() != properties.multiProcessorCount) {
+        std::fprintf(stderr, "prefill gemm: [INFO] rocBLAS table tuned on mp=%d, running on mp=%d; recalibrate for peak speed\n",
+                     state->table.mp(), properties.multiProcessorCount);
     }
     // rocBLAS loads its kernel library on the first product through a handle; a solution-index call before that
     // fails (rocblas_status_internal_error) although the index is valid.  One tiny default product opens it.

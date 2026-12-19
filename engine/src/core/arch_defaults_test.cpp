@@ -347,23 +347,34 @@ int main() {
     // upstream-era "gfx1030 sets nothing" expectation predates it - assert the exact shipped set instead
     const char* g1030[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP", "STRATA_GDN_CONVL2", "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",
                            "STRATA_FUSE_HITS", "STRATA_HC_PERSIST", "STRATA_ROUTE_WIN", "STRATA_SMALL_UNR", "STRATA_GDN_SPLIT", "STRATA_RDNA_KQ_ALL"};
+#if defined(_WIN32)
+    constexpr size_t kG103xCount = 12;   // + explicit STRATA_SH_STREAM=0 on Windows RDNA2
+#else
+    constexpr size_t kG103xCount = 11;
+#endif
     for (const char* k : g1030) unset(k);
+    unset("STRATA_SH_STREAM");
     {
         const auto g1030set = apply_arch_defaults("gfx1030", false);
-        CHECK(g1030set.size() == 11);
+        CHECK(g1030set.size() == kG103xCount);
         for (const char* k : g1030) {
             CHECK(std::getenv(k) != nullptr);
             const bool pp = std::strcmp(k, "STRATA_GDN_PP") == 0, unr = std::strcmp(k, "STRATA_SMALL_UNR") == 0;
             CHECK(std::string(std::getenv(k)) == (pp ? "2" : unr ? "3" : "1"));
         }
+#if defined(_WIN32)
+        CHECK(std::getenv("STRATA_SH_STREAM") != nullptr && std::string(std::getenv("STRATA_SH_STREAM")) == "0");
+#endif
         put("STRATA_GFX1030_DEFAULTS", "0");
         for (const char* k : g1030) unset(k);
+        unset("STRATA_SH_STREAM");
         CHECK(apply_arch_defaults("gfx1030", false).empty());   // the table's own opt-out
         unset("STRATA_GFX1030_DEFAULTS");
-        // Discrete RDNA2 siblings (gfx1031, gfx1032) share the exact same 11-switch defaults; Navi 24 / iGPUs / RDNA1 stay empty
+        // Discrete RDNA2 siblings (gfx1031, gfx1032) share the exact same defaults; Navi 24 / iGPUs / RDNA1 stay empty
         for (const char* a : {"gfx1031", "gfx1032", "gfx1031:xnack-"}) {
             for (const char* k : g1030) unset(k);
-            CHECK(apply_arch_defaults(a, false).size() == 11);
+            unset("STRATA_SH_STREAM");
+            CHECK(apply_arch_defaults(a, false).size() == kG103xCount);
         }
         put("STRATA_GFX103X_DEFAULTS", "0");
         for (const char* k : g1030) unset(k);

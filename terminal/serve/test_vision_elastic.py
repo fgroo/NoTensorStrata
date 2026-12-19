@@ -112,9 +112,10 @@ class Elastic(unittest.TestCase):
         with self.assertRaises(EngineDied) as e:            # the handlers answer EngineDied with a 503
             self.picture()
         self.assertIn("the image encoder failed to start", str(e.exception))
+        self.assertFalse(self.svc.vision_held)
+        self.assertEqual(self.engine.calls, [2048, 0])      # the share made for it goes back immediately
         self.svc.last_image_at = 0
-        self.assertEqual(self.svc._vision_idle_down(), "down")
-        self.assertEqual(self.engine.calls, [2048, 0])      # the share made for it goes back
+        self.assertEqual(self.svc._vision_idle_down(), "nothing")
 
     def test_the_stop_is_logged_when_the_cache_never_made_room(self):
         self.engine.elastic = False                         # a layer split: the engine refuses --vram-elastic

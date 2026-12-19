@@ -62,6 +62,9 @@ if(STRATA_ISA_FLOOR)
   message(STATUS "strata-vision: the own tower's reference for the floor ${STRATA_ISA_FLOOR} (an older-CPU test build)")
 endif()
 if(STRATA_VISION_HIP)
+  option(STRATA_HERMETIC_ROCM "Bind strata-vision-hip hermetically to STRATA_THEROCK_ROOT" OFF)
+  set(STRATA_THEROCK_ROOT "" CACHE PATH "Pinned TheRock root directory for hermetic RPATH and Windows DLL staging")
+  option(STRATA_HERMETIC_BUNDLE_RPATH "Use relocatable $ORIGIN/rocm/lib RPATH instead of absolute STRATA_THEROCK_ROOT/lib" OFF)
   # the GPU languages are enabled here, in the program's own directory, before the tower's subdirectory compiles its one CUDA / HIP source
   set(CMAKE_HIP_ARCHITECTURES "${STRATA_VISION_HIP_ARCHS}")
   # #3359: a Linux toolchain links a PIE; the HIP objects must be position independent (the engine's HIP build says the same in cmake/hip_backend.cmake)
@@ -104,9 +107,61 @@ if(WIN32 AND STRATA_VISION_HIP)
   target_link_options(strata-vision PRIVATE -Wl,/delayload:hipblas.dll)
 endif()
 if(UNIX AND NOT APPLE)
-  # the libraries it needs are the ones in its own folder (a component folder is relocatable): RUNPATH $ORIGIN
-  set_target_properties(strata-vision PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
-  target_link_options(strata-vision PRIVATE -Wl,--enable-new-dtags)
+  if(STRATA_VISION_HIP AND STRATA_HERMETIC_ROCM)
+    set(_vision_therock_root "")
+    if(NOT "${STRATA_THEROCK_ROOT}" STREQUAL "")
+      set(_vision_therock_root "${STRATA_THEROCK_ROOT}")
+    elseif(DEFINED ROCM_HOME AND NOT "${ROCM_HOME}" STREQUAL "")
+      set(_vision_therock_root "${ROCM_HOME}")
+    elseif(DEFINED ENV{ROCM_HOME} AND NOT "$ENV{ROCM_HOME}" STREQUAL "")
+      set(_vision_therock_root "$ENV{ROCM_HOME}")
+    endif()
+    if("${_vision_therock_root}" STREQUAL "" OR NOT EXISTS "${_vision_therock_root}")
+      message(FATAL_ERROR "strata-vision-hip: STRATA_HERMETIC_ROCM=ON requires STRATA_THEROCK_ROOT or ROCM_HOME")
+    endif()
+    file(REAL_PATH "${_vision_therock_root}" _vision_therock_root)
+    set(_vision_rpaths "$ORIGIN" "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps")
+    if(NOT STRATA_HERMETIC_BUNDLE_RPATH)
+      set(_vision_build_rpaths "$ORIGIN")
+      foreach(_rel IN ITEMS "lib" "lib/rocm_sysdeps/lib" "lib/rocm_sysdeps" "lib/llvm/lib")
+        if(EXISTS "${_vision_therock_root}/${_rel}")
+          list(APPEND _vision_build_rpaths "${_vision_therock_root}/${_rel}")
+        endif()
+      endforeach()
+      set_target_properties(strata-vision PROPERTIES
+        BUILD_RPATH "${_vision_build_rpaths}"
+        INSTALL_RPATH "${_vision_rpaths}")
+    else()
+      set_target_properties(strata-vision PROPERTIES
+        BUILD_WITH_INSTALL_RPATH ON
+        BUILD_RPATH "${_vision_rpaths}"
+        INSTALL_RPATH "${_vision_rpaths}")
+    endif()
+    target_link_options(strata-vision PRIVATE
+      "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
+      -Wl,--disable-new-dtags)
+  else()
+    # the libraries it needs are the ones in its own folder (a component folder is relocatable): RUNPATH $ORIGIN
+    set_target_properties(strata-vision PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
+    target_link_options(strata-vision PRIVATE -Wl,--enable-new-dtags)
+  endif()
+endif()
+if(WIN32 AND STRATA_VISION_HIP AND STRATA_HERMETIC_ROCM)
+  set(_vision_therock_root "${STRATA_THEROCK_ROOT}")
+  if("${_vision_therock_root}" STREQUAL "" AND DEFINED ROCM_HOME)
+    set(_vision_therock_root "${ROCM_HOME}")
+  endif()
+  set(_vision_stage_script "${CMAKE_CURRENT_SOURCE_DIR}/../../../engine/cmake/stage_therock_win.cmake")
+  if(EXISTS "${_vision_stage_script}")
+    add_custom_command(TARGET strata-vision POST_BUILD
+      COMMAND "${CMAKE_COMMAND}"
+        "-DTHEROCK_ROOT=${_vision_therock_root}"
+        "-DDEST_DIR=$<TARGET_FILE_DIR:strata-vision>"
+        "-P" "${_vision_stage_script}"
+      COMMENT "Staging hermetic TheRock Windows DLLs beside strata-vision-hip"
+      VERBATIM
+    )
+  endif()
 endif()
 if(STRATA_VISION_SYCL AND UNIX AND NOT APPLE)
   # libsycl and the OpenMP runtime live in the oneAPI compiler's lib folder, which only a sourced setvars.sh puts on the search path:

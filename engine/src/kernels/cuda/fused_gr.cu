@@ -5121,6 +5121,7 @@ struct DevState {
     unsigned* bar = nullptr;
     int max_t = 0;      // 0: off on this card
     bool tried = false;
+    int poison_events = 0;   // bar[48] poison clears (one default-read tick each, then the persist resumes)
 };
 DevState g_dev[64];
 using KFn = void (*)(PArgs);
@@ -5185,6 +5186,22 @@ void fused_gr_persist_init() {
                              "timeout (written and measured for gfx1030; an R9700 saw no gain from it, #2226)\n", dev);
         return;
     }
+#endif
+#if defined(__clang_major__) && __clang_major__ >= 24
+    // 14.12.: Clang 24 inflates persist_kernel VGPRs (83 -> 152 at T=6 per llvm-readelf --notes; Clang 22: 83),
+    // which breaks the all-NB-blocks-resident barrier contract and iced every later launch into a stale-output
+    // abort (the gibberish collapses on ROCm 10.2.0; the runtime itself is fine on a Clang-22 binary, 9/9 cycles).
+    // Default OFF on Clang >= 24 until the kernel is re-tuned for that register allocator; force with
+    // STRATA_HC_PERSIST_FORCE=1 for tuning runs (STRATA_HC_PERSIST_VGPR_DATA for the numbers).
+    const char* force = std::getenv("STRATA_HC_PERSIST_FORCE");
+    if (!(force != nullptr && force[0] == '1')) {
+        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: Clang %d inflates persist_kernel VGPRs "
+                             "(83 -> 152 at T=6), breaking the all-blocks-resident barrier (the 14.12. gibberish collapses); "
+                             "force with STRATA_HC_PERSIST_FORCE=1 for tuning\n", dev, __clang_major__);
+        return;
+    }
+    std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 forced on Clang %d (tuning: expect the VGPR-inflated barrier risk)\n",
+                 dev, __clang_major__);
 #endif
     const int mp = prop.multiProcessorCount;   // only for the confirmation line (WGPs on RDNA)
     bool ok = cudaMalloc((void**) &st.part, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(float)) == cudaSuccess &&
@@ -5311,8 +5328,25 @@ bool fused_gr_read_persist(const FusedGrArgs* a, int n_tok, void* stream) {
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) return false;
-    const hcp::DevState& st = hcp::g_dev[dev];
+    hcp::DevState& st = hcp::g_dev[dev];
     if (n_tok > st.max_t) return false;
+    // the poison self-heal (14.12.): a barrier timeout sets bar[48]=1 and per the design the words stay
+    // set "until the host clears them" - but the run path never did, so ONE timed-out barrier iced every
+    // later launch into a stale-output abort (the Clang-24 gibberish collapses, K>=2-fork class sibling).
+    // A 4-byte D2H probe per decode step (~5 us against 10-30 ms steps): poisoned -> clear the words on
+    // the spot and run the default read THIS tick; the persist read resumes clean on the next one.
+    unsigned abort_word = 0;
+    if (st.bar != nullptr) {
+        if (cudaMemcpy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost) != cudaSuccess) abort_word = 0;
+        if (abort_word != 0u) {
+            cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
+            st.poison_events++;
+            if (st.poison_events == 1 || (st.poison_events & 63) == 0)
+                std::fprintf(stderr, "strata hc: dev %d: cleared a poisoned hyper-connection barrier (event %d); "
+                                     "this tick runs the default read\n", dev, st.poison_events);
+            return false;   // this tick: the default read; the persist read resumes clean next call
+        }
+    }
     if (a[0].q8_down != nullptr || a[0].q8_up != nullptr) return false;    // STRATA_HC_Q8: the default read
     if (a[0].s_down != nullptr || a[0].s_up != nullptr) return false;      // #5560 STRATA_HC_REQ8: int8 rows + scales, the default read (it knows them)
     for (int t = 0; t < n_tok; ++t)

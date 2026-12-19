@@ -33,6 +33,10 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_SMALL_UNR", "3"},   // Unroll constant-trip router BF16 + GDN a/b reads
         {"STRATA_GDN_SPLIT", "1"},   // GDN step split over 4 blocks per head (bitwise exact, 128 blocks vs 32)
         {"STRATA_RDNA_KQ_ALL", "1"}, // Enable RDNA KQ across all NCOLS shapes
+#if defined(_WIN32)
+        // Explicit off on Windows RDNA2 (verify.cpp already defaults HIP off; prevents accidental fork overhead & graph bloat)
+        {"STRATA_SH_STREAM", "0"},
+#endif
         };
     }
     return arch_default_env(gcn_arch, strata::qwen_defaults_026());

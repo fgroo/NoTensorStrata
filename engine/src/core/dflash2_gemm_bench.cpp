@@ -14,6 +14,9 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+    // Dec 15 crash (coredump archive): an uncaught throw escaped main -> terminate -> SIGABRT.
+    // Every failure path below reports through exceptions; catch and print instead of aborting.
+    try {
     const int iters = argc > 1 ? std::atoi(argv[1]) : 50;
     const bool q4 = argc > 2 && std::strcmp(argv[2], "q4") == 0;
     const int ncols = argc > 3 ? std::atoi(argv[3]) : 8;
@@ -100,4 +103,11 @@ int main(int argc, char** argv) {
         cudaFree(xq); cudaFree(xd); cudaFree(y);
     }
     return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "dflash2_gemm_bench: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "dflash2_gemm_bench: unknown error\n");
+        return 1;
+    }
 }

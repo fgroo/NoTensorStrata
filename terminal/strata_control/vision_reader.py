@@ -154,10 +154,10 @@ def choose(folder: Path | str, asked: str, *, windows: bool, gpu_arch: str = "",
 
 
 #: The AMD reader on demand (the run config's "elastic", 08.12.): it starts with the first picture or video and stops after
-#: HIP_ELASTIC_IDLE_S without one, into the VRAM that is free, and takes nothing while idle.  HIP_ELASTIC_MIB is what it needs (measured
-#: on the reference box: 913 MiB at 300 image tokens, 958 at 1,024) and what the server's room check asks for: a card with less
-#: free reads on the CPU.  The engine's own lending (--vram-elastic) is NVIDIA-only, so on an AMD card the reader never makes room.
-HIP_ELASTIC_MIB = 1024
+#: HIP_ELASTIC_IDLE_S without one, using the engine's plain cudaMalloc/cudaFree pad (--vision-elastic-mib), and takes nothing while idle.
+#: Measured on RX 6800 (TheRock 10.4.0, sysfs delta): 1,244 MiB total at 289 image tokens (913 MiB weights/buffers + ~331 MiB HIP/rocBLAS
+#: context); +45 MiB at 1,024 tokens (~1,289 MiB). The old 1,024 MiB pad was ~220 MiB undersized; 1,344 MiB (21 x 64 MiB) covers both.
+HIP_ELASTIC_MIB = 1344
 HIP_ELASTIC_IDLE_S = 180
 
 

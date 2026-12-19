@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Callable
 
-from strata_control import artifact_runner, folder_dialog, hf_fetch, inkling_family, model_state, q4_setup, rocm_check
+from strata_control import artifact_runner, config_migrate, folder_dialog, hf_fetch, inkling_family, model_state, q4_setup, rocm_check
 from strata_control.manifests import q40 as q40_manifest
 
 
@@ -197,6 +197,7 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             reserve_mib_override=reserve_mib,
             context_override=ctx,
             engram={"choice": "pulled", "path": ""},
+            vision=vision_choice,
         )
         print(f"Saved setup state to {save_target}")
         hint = install_path_wrapper(Path(__file__).resolve().parent.parent.parent)
@@ -468,7 +469,13 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         reserve_mib_override=reserve_mib,
         context_override=ctx,
         engram={"choice": ple_choice, "path": str(res.ple_path)},   # the link: the launch reads this table
+        vision=vision_choice,
     )
+    mig_reports = config_migrate.scan_state_dir(
+        state_dir=save_target.parent, tools_hip_dir=hip_dir, apply=True
+    )
+    if any(r.applied for r in mig_reports):
+        print(config_migrate.format_reports_human([r for r in mig_reports if r.applied]))
 
     if gpu.backend == "hip":
         rc_rep = rocm_check.inspect_rocm(probe_rocminfo=False)
@@ -494,6 +501,7 @@ def _setup_q38(args: argparse.Namespace) -> int:
     print(f"  Hardware : {gpu.name} ({gpu.backend}:{gpu.arch}, {gpu.vram_total_mib} MiB VRAM) | RAM {mem.ram_total_gib:.1f} GiB")
     print("  Estimates: ~66-92 GB NVMe disk (UD-IQ1_S + engram + pack), ~31 GiB expert arena")
     payload = {
+        "schema_version": config_migrate.SCHEMA_VERSION,
         "model": "q38",
         "models_root": str(models_root),
         "context": args.ctx if args.ctx != q4_setup.DEFAULT_CONTEXT else 140_000,
@@ -518,6 +526,7 @@ def _setup_ink(args: argparse.Namespace) -> int:
     models_root = q4_setup.resolve_models_root(args.models)
     print("=== Inkling-2-Mini (ink) Setup ===")
     payload = {
+        "schema_version": config_migrate.SCHEMA_VERSION,
         "model": "ink",
         "models_root": str(models_root),
         "context": args.ctx if args.ctx != q4_setup.DEFAULT_CONTEXT else 32_768,
@@ -587,14 +596,16 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     ap.add_argument("--vision", default="gpu", choices=("cpu", "gpu", "off"),
                     help="Vision encoder placement (default: gpu - on the card while a picture or a video is read, the CPU otherwise)")
     ap.add_argument("--kv", default=None, choices=q4_setup.KV_FORMATS,
-                    help="KV cache format (default: the card's rule - fp16 on RDNA2). int8 halves the KV VRAM of fp16 on the "
-                         "native int8 dot path; q4_0 is the fork's rotated 4-bit (a quarter); k8v4 int8 K with rotated q4_0 V")
+                    help="KV cache format (default: nvfp4 recommended on RDNA1/2/3/CUDA, fp8 on RDNA4). "
+                         "nvfp4 cuts host KV RAM ~3.5x and is fastest on decode; int8 halves fp16; "
+                         "q4_0 is rotated 4-bit; k8v4 int8 K with rotated q4_0 V; fp16 restores exact cache")
     ap.add_argument("--offline", action="store_true", help="Verify local files against pins without network")
     ap.add_argument("--local-dir", action="append", default=[], help="Extra local directory to adopt files from")
     ap.add_argument("--base-url", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--ctx", type=int, default=q4_setup.DEFAULT_CONTEXT, help="Target max context window")
     ap.add_argument("--reserve-mib", type=int, default=q4_setup.DEFAULT_VRAM_RESERVE_MIB, help="GPU VRAM reserve in MiB")
-    ap.add_argument("--kv-resident", type=int, default=None, help="VRAM-resident KV cell window (0 = full VRAM)")
+    ap.add_argument("--kv-resident", type=int, default=None,
+                    help="VRAM-resident KV cell window (default: 32768 recommended on discrete GPUs with >32K context; 0 = full VRAM)")
     ap.add_argument("-i", "--interactive", action="store_true", help="Interactive §5b setup wizard")
     ap.add_argument("--plan", action="store_true", help="Print plan without downloading or saving")
     ap.add_argument("--pull", action="store_true",

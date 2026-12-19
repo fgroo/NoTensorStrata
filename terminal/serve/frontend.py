@@ -50,6 +50,56 @@ class TemplateRequestError(jinja2.exceptions.TemplateError, ValueError):
     client gets a 400 with the template's message instead of a dropped connection (#365)."""
 
 
+_THINK_REDUCED_FINETUNE_RE = re.compile(r"\b(?:swift|thinkingcap)\b", re.IGNORECASE)
+
+
+def is_qwen4_template(source: str) -> bool:
+    """True when `source` is a Qwen4-style template (stock or Sharp) rather than Qwen3.x/Flash-Next."""
+    return (
+        "'Reasoning effort is set to ' + effort" in source
+        or "Supported efforts are xhigh, high, low and off" in source
+    )
+
+
+def is_think_reduced_qwen4_finetune(model_name: str = "", paths: tuple[str, ...] | list[str] = ()) -> bool:
+    """True when model metadata/paths identify a think-reduced Qwen4 finetune (Swift / ThinkingCap)."""
+    parts = [model_name, *paths]
+    for raw in parts:
+        if not raw:
+            continue
+        normalized = re.sub(r"[-_/\\.:]+", " ", str(raw))
+        if _THINK_REDUCED_FINETUNE_RE.search(normalized):
+            return True
+    return False
+
+
+def resolve_qwen4_chat_template(tpath: Path, cfg: dict, root: Path) -> tuple[Path, str]:
+    """Select the active chat template, transparently upgrading stock Qwen4 packs to Sharp v1.0.0."""
+    custom = cfg.get("chat_template")
+    if isinstance(custom, str) and custom.strip():
+        cand = Path(custom.strip())
+        if not cand.is_absolute():
+            cwd = Path(cfg.get("cwd") or ".")
+            if (cwd / cand).is_file():
+                cand = cwd / cand
+            elif (root / cand).is_file():
+                cand = root / cand
+        return cand, "config"
+
+    tpl = tpath / "chat_template.jinja"
+    sharp = root / "serve" / "chat_template_qwen4_sharp.jinja"
+    if tpl.is_file():
+        if cfg.get("use_stock_chat_template") is not True and sharp.is_file():
+            try:
+                src = tpl.read_text(encoding="utf-8")
+            except OSError:
+                src = ""
+            if is_qwen4_template(src) and "terse_text" not in src:
+                return sharp, "qwen4-sharp-upgrade"
+        return tpl, "tokenizer"
+    return root / "serve" / "chat_template.jinja", "default"
+
+
 class ChatTemplate:
     """The model's chat template, rendered with the same Jinja settings as transformers' apply_chat_template."""
 
@@ -67,6 +117,8 @@ class ChatTemplate:
         self.source = Path(path).read_text(encoding="utf-8")
         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
         self._is_inkling2 = "<|content_invoke_tool_json|>" in self.source or "tool_declare<|content_xml|>" in self.source
+        self._is_qwen4 = is_qwen4_template(self.source)
+        self._supports_terse = "terse_text" in self.source
         self.template = env.from_string(self.source)
         self.caps = self._detect_caps()
 
@@ -287,6 +339,38 @@ def budget_effort(tokens) -> dict:
     word = "low" if n < 2048 else "medium" if n < 8192 else "high"
     level = _template_level(word)                   # the config's reasoning_effort_map first (04.12.), then the family's table
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
+
+
+#: the chat_template_kwargs keys the frontends translate into the thinking level (effort_kwargs; enable_thinking: false = the thinking off).
+#: Every other key is the template's own flag - Qwen4 Sharp's `terse` and `preserve_thinking`, whatever a later template reads - and
+#: reaches the template as given, the vLLM / llama.cpp convention the field is named after: the template decides what it reads (a name
+#: it does not know is an inert Jinja variable; a wrong type is its own raise_exception, a 400).  19.12.: a whitelist in
+#: openai_to_messages kept four names and dropped the rest without a word, and the Anthropic and Responses routes never read the
+#: object, so a request's `terse: false` never reached the Sharp template: its terseness block sat on every system prompt and
+#: prompt_tokens did not move - one leg of the owner's "instruction ignoring" A/B (AGENT-COORDINATION 19.12. 04:38).
+THINKING_TEMPLATE_KWARGS = frozenset({"enable_thinking", "reasoning_effort", "thinking_mode"})
+#: names chat_template_kwargs may not set: ChatTemplate.render's own parameters (a **kw of that name is a TypeError at render) and
+#: every global of the template environment (a passed variable shadows a global: raise_exception is the templates' validator,
+#: namespace the Sharp template's own state)
+RESERVED_TEMPLATE_KWARGS = frozenset({"messages", "tools", "add_generation_prompt", "raise_exception", "tojson"}
+                                     | set(jinja2.Environment().globals))
+
+
+def template_flags(req: dict) -> dict:
+    """A request's chat_template_kwargs without the thinking-level keys: the template's own flags, as given, for any route's kwargs
+    ({} when the field is absent or falsy).  A truthy non-object is a ValueError naming the field, a 400 on every route, as the chat
+    route already answered; a reserved name is one naming the key."""
+    ctk = req.get("chat_template_kwargs") or {}
+    if not isinstance(ctk, dict):
+        raise ValueError("chat_template_kwargs must be an object")
+    out = {}
+    for k, v in ctk.items():
+        if k in THINKING_TEMPLATE_KWARGS:
+            continue
+        if k in RESERVED_TEMPLATE_KWARGS:
+            raise ValueError(f"chat_template_kwargs.{k} is a reserved name")
+        out[k] = v
+    return out
 
 
 def _has_image(content) -> bool:
@@ -878,11 +962,12 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         raise ValueError("chat_template_kwargs must be an object")
     for k, v in ctk.items():
         if k == "enable_thinking" and not v:
-            kwargs = {"enable_thinking": False}
+            kwargs = {"enable_thinking": False}      # the thinking off, whatever level was given (it drops the level read above too)
         elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
-        elif k == "preserve_thinking" and isinstance(v, bool):
-            kwargs["preserve_thinking"] = v      # 04.12.: Qwen4's template keeps earlier turns' reasoning by default; a client may say otherwise
+    # every other key is the template's own flag (Qwen4 Sharp's terse, preserve_thinking, ...): it reaches the template as given, under a
+    # thinking-off level too - read after the loop, so the reset above cannot take it away (19.12.: a whitelist here dropped it silently)
+    kwargs.update(template_flags(req))
     return _env_to_user(_late_system_to_user(messages)), tools, kwargs
 
 
@@ -1101,6 +1186,9 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[d
         # A config's reasoning_effort still applies: Service.with_shared sets output_config before this runs.  A
         # request that gives its own reasoning_budget_tokens (#123) asks for thinking, so it thinks as before.
         kwargs["enable_thinking"] = False
+    # the template's own flags (Qwen4 Sharp's terse, ...) from chat_template_kwargs, as on the chat route; the level keys in that
+    # object are not read here - Anthropic's thinking / output_config fields decide the level (19.12.)
+    kwargs.update(template_flags(req))
     return _env_to_user(_late_system_to_user(messages)), tools, kwargs
 
 

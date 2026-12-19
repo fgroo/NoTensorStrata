@@ -31,14 +31,15 @@ New in this fork:
 
 - **RDNA2 kernels** — EXPDEC expert kernels, the IQ1/IQ2 expert family, the Wave32 DFlash2 Q4 GEMM; every change
   verified bitwise identical before it ships — the per-quant coverage: [docs/OPTIMIZED-QUANTS.md](docs/OPTIMIZED-QUANTS.md)
+- **Recommended defaults (`q40`)** — **NVFP4 KV cache** (`--kv nvfp4`: fastest on decode and ~3.5× smaller host KV RAM than `fp16`), **RAM KV streaming** (`--kv-resident 32768` on discrete GPUs with >32K context so more experts fit in VRAM), and **elastic GPU vision on by default** (`1,344 MiB` HIP pad, unloaded when idle with CPU fallback; `no-vision` disables it for one boot)
+- **Hermetic TheRock 10.4.0 stack** — self-contained RDNA1+2 runtime bundles (`gfx1010..1012;gfx1030..1032`) with `DT_RPATH` / side-by-side DLLs (no `/opt/rocm` or `rocm-7.2.4` fallback needed), V2 content-addressed `rocBLAS` tuning tables, and `notstrata tune` for adaptive flag sweeps
 - **DFlash2 speculative decoding** (lossless by construction: the verifier decides every token) and **256K
-  context by default** for q40 (`q40-512k` / `q40-1m` presets) — the KV cache is nvfp4 on every preset, a lossy
-  4-bit format ([docs/Q40.md](docs/Q40.md) has the numbers); `--kv fp16` restores the exact cache
+  context by default** for q40 (`q40-512k` / `q40-1m` presets) — `--kv fp16` restores the exact cache
 - **Video and image input on by default** — videos as temporal pairs (the model sees frame order), `file://` or
   base64, no flags; `video=frames` / `no-vision` to change it. The picture reader runs on the GPU where ROCm's
   build packages built it, unloaded after an idle spell; the CPU reader is the fallback
-- **A new, simpler file structure** — templated configs, per-model manifests and docs, setup state isolated per
-  model in `~/.notensor/`
+- **A cleaner setup & upgrade flow** — templated configs, per-model manifests and state isolated in `~/.notensor/`,
+  and backup-safe config migration (`notstrata migrate --check` / `--apply`) so upgrades refresh stale keys automatically
 
 ## Set up
 
@@ -54,9 +55,11 @@ way); `notstrata doctor q38` reports exactly what is on disk and what is missing
 
 ```sh
 ./setup.sh --check        # ROCm/HIP packages - names what is missing, with install hints
-notstrata setup q40 -i    # the interactive setup: ask, download, build, write the config
+notstrata setup q40 -i    # interactive setup: defaults to nvfp4 KV, --kv-resident 32768, elastic GPU vision
 notstrata q40             # serve on http://127.0.0.1:23420/v1 (OpenAI-compatible) - video and images on
-notstrata doctor          # any time: the all-model summary; per model: notstrata doctor q40
+notstrata migrate --check # after updating: preview config migrations (use --apply for backup-safe upgrades)
+notstrata tune --plan     # adaptive per-machine flag tuning plan (--run to benchmark)
+notstrata doctor          # any time: runtime, V2 tuning tables, stale shims, config migrations, model state
 ```
 
 Each model's page has the full instructions:

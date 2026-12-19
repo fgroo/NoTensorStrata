@@ -143,7 +143,7 @@ def render(state: dict | None, state_path: Path, models_root: Path, section: int
 
 
 def run(models_root: Path, state_dir: str | None = None) -> int:
-    if not sys.stdin.isatty() or not shutil.which("sh"):
+    if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get("TERM", "") in ("", "dumb") or not shutil.which("sh"):
         from strata_control import config_view
         state, _ = _read_state(state_dir)
         for line in config_view.build(state, models_root):
