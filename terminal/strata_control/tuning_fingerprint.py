@@ -216,6 +216,10 @@ def normalize_quant_profile(
         model_family = "qwen38fn"
     elif "inkling" in blob or geometry == "inkling2":
         model_family = "inkling2"
+    elif "glimmer15" in blob or "glimmer" in blob or geometry in ("glimmer15", "glimmer"):
+        model_family = "glimmer15"
+    elif "nemochonk" in blob or re.search(r"(^|[^a-z0-9])ncx([^a-z0-9]|$)", blob) or geometry in ("nemochonk", "ncx"):
+        model_family = "nemochonk"
     else:
         model_family = model_name.lower().split("-", 1)[0] or "unknown"
 
@@ -304,7 +308,8 @@ def validate_tuning_header(
         if expected_os and hdr.os_tag != expected_os:
             errors.append(f"os mismatch: file={hdr.os_tag} runtime={expected_os}")
         if expected_lib_hash and expected_lib_hash != "unknown" and hdr.lib_hash != "unknown":
-            if hdr.lib_hash != expected_lib_hash:
+            allowed_hashes = {h.strip() for h in hdr.lib_hash.split(",") if h.strip()}
+            if expected_lib_hash not in allowed_hashes:
                 errors.append(f"lib_hash mismatch: file={hdr.lib_hash} runtime={expected_lib_hash}")
     if hdr.mp > 0 and expected_mp > 0 and hdr.mp != expected_mp:
         warnings.append(f"CU/WGP count changed (tuned mp={hdr.mp}, runtime mp={expected_mp}); consider re-tuning")

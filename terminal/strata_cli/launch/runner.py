@@ -1200,8 +1200,12 @@ class Runner:
 
     def model_shape(self) -> str | None:
         """The model shape whose own engine runs the chosen model (a feed model of a shape other than Flash-Next's: setup's FAMILIES entry has "shape"), or None."""
-        from strata_control import hy4_family, inkling_family
-        if getattr(self.s, "family", None) == hy4_family.FAMILY:     # Tencent Hy4-Flash: its engine is the component strata-hy4 (shape "hy4", strata_control/shape_engine.py)
+        from strata_control import inkling_family
+        try:
+            from strata_control import hy4_family                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+        except ImportError:
+            hy4_family = None
+        if hy4_family is not None and getattr(self.s, "family", None) == hy4_family.FAMILY:     # Tencent Hy4-Flash: its engine is the component strata-hy4 (shape "hy4", strata_control/shape_engine.py)
             return hy4_family.SHAPE
         if getattr(self.s, "family", None) == inkling_family.FAMILY: # Thinking Machines Inkling-2-Mini: its engine is strata-inkling (shape "inkling2")
             return inkling_family.SHAPE
@@ -1214,7 +1218,10 @@ class Runner:
 
     def is_hy4(self) -> bool:
         """The chosen model is Tencent Hy4-Flash: no drafter, no tuning, no slots, no split engine; its own engine program (serve/hy4_kind.py)."""
-        from strata_control import hy4_family
+        try:
+            from strata_control import hy4_family                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+        except ImportError:
+            return False
         return self.s.family == hy4_family.FAMILY
 
     def is_inkling(self) -> bool:

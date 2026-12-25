@@ -67,10 +67,18 @@ const char* name_of(int t) {
         case 13: return "Q5_K";
         case 7: return "Q5_1";
         case 8: return "Q8_0";
+        case 144: return "TQ2_T";
+        case 145: return "TQK6";
+        case 146: return "TQK7";
+        case 147: return "TQP5";
+        case 148: return "TQP6";
+        case 149: return "TQP7";
         default: return "?";
     }
 }
-int block_values(int t) { return (t == 20 || t == 7 || t == 8) ? 32 : t == 42 ? 64 : 256; }
+// 20.12.: the APR trellis blocks (144-149) hold 128 values - before this the trellis types took the 256 default and the
+// finite fp16 scale landed every SECOND block (a 26-byte TQK6 block every 52 bytes): random inf/NaN scales in the others
+int block_values(int t) { return (t == 20 || t == 7 || t == 8) ? 32 : t == 42 ? 64 : (t >= 144 && t <= 149) ? 128 : 256; }
 
 // `rows` rows of `n` values of format t: random bytes, then a finite fp16 scale in every block
 std::vector<uint8_t> random_rows(int t, int64_t rows, int64_t n, std::mt19937& rng) {
@@ -534,6 +542,11 @@ int main(int argc, char** argv) {
     check_grouped_modes(19, 19, 2048, 512, s, rng19);
     check_grouped_modes(19, 20, 2048, 512, s, rng19);
     check_grouped_modes(29, 20, 2048, 512, s, rng19);
+    // 20.12.: TQK6 (145) as a DOWN (STRATA_D_FMTS gained X(145) - the trellis family's one gap): under its own family's
+    // gate/up (TQ2 144) and under the IQ gate/ups an Inkling-class pack would pair it with, at Qwen4-35B-A3B's geometry
+    std::mt19937 rng145(145);
+    check_grouped(144, 145, 2048, 512, s, rng145);
+    for (int gu : {16, 21, 23}) check_grouped(gu, 145, 2048, 512, s, rng145);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);
     cudaStreamDestroy(s);

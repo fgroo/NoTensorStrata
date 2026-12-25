@@ -120,7 +120,7 @@ if(UNIX AND NOT APPLE)
       message(FATAL_ERROR "strata-vision-hip: STRATA_HERMETIC_ROCM=ON requires STRATA_THEROCK_ROOT or ROCM_HOME")
     endif()
     file(REAL_PATH "${_vision_therock_root}" _vision_therock_root)
-    set(_vision_rpaths "$ORIGIN" "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps")
+    set(_vision_rpaths "$ORIGIN" "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps" "$ORIGIN/rocm/lib/llvm/lib")
     if(NOT STRATA_HERMETIC_BUNDLE_RPATH)
       set(_vision_build_rpaths "$ORIGIN")
       foreach(_rel IN ITEMS "lib" "lib/rocm_sysdeps/lib" "lib/rocm_sysdeps" "lib/llvm/lib")
@@ -139,7 +139,7 @@ if(UNIX AND NOT APPLE)
     endif()
     target_link_options(strata-vision PRIVATE
       "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
-      -Wl,--disable-new-dtags)
+      "LINKER:--disable-new-dtags")
   else()
     # the libraries it needs are the ones in its own folder (a component folder is relocatable): RUNPATH $ORIGIN
     set_target_properties(strata-vision PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")

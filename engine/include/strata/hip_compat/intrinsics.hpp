@@ -17,7 +17,8 @@ __device__ __forceinline__ int dp4a(int a, int b, int c) {
      defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)) && \
     __has_builtin(__builtin_amdgcn_sudot4)
     return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
-#elif (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1011__) || \
+#elif (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1035__) || \
+       defined(__gfx1011__) || \
        (defined(__gfx1012__) && !defined(STRATA_GFX1012_PORTABLE_DOT))) && \
     __has_builtin(__builtin_amdgcn_sdot4)
     // RDNA2 (gfx1030/1031/1032) and RDNA1.1/1.2 (gfx1011/gfx1012) lack sudot4 (gfx11+), but all five implement

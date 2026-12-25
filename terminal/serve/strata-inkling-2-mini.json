@@ -11,11 +11,12 @@
     "65536"
   ],
   "cwd": ".",
-  "tokenizer": "tokenizer-inkling2",
+  "tokenizer": "tokenizer-inkling2-mini",
   "model_name": "inkling-2-mini",
   "log": "logs/strata-inkling-2-mini-serve.log",
   "lib_dirs": [],
   "backend": "hip",
+  "port": 23420,
   "env": {
     "STRATA_INKLING_PREFILL": "1",
     "STRATA_HIP_NVFP4_LEAN": "1",
@@ -36,5 +37,6 @@
     "temp": 1.0,
     "survival_thresh": 0.15,
     "auto_solo": true
-  }
+  },
+  "_comment_tokenizer": "23.12.: the shipped export is tokenizer-inkling2-mini/ (the presets said tokenizer-inkling2/ - both the dev and the 19.12. release ink serve died \"the model's tokenizer is missing\", abrel F12)"
 }

@@ -83,6 +83,7 @@
     "tokens_per_pair": 256
   },
   "backend": "hip",
+  "port": 23420,
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "reasoning_effort_map": {

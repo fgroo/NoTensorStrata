@@ -177,7 +177,10 @@ def _is_inkling_drafting(a) -> bool:
 
 
 def _is_hy4_drafting(a) -> bool:
-    from serve import hy4_kind
+    try:
+        from serve import hy4_kind                                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+    except ImportError:
+        hy4_kind = None
     fam = str(getattr(a, "family", "") or "").strip().lower()
     if fam == "hy4-flash":
         return True
@@ -195,7 +198,7 @@ def _is_hy4_drafting(a) -> bool:
     if a.config:
         try:
             cfg = json.loads(Path(a.config).read_text(encoding="utf-8-sig"))
-            if hy4_kind.is_hy4(cfg):
+            if hy4_kind is not None and hy4_kind.is_hy4(cfg):
                 return True
         except (OSError, ValueError):
             pass

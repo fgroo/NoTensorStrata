@@ -4,7 +4,7 @@
     "--pack",
     "./pack/qwen38fn-ud31",
     "--native",
-    "__MODELS_ROOT__/unsloth-ud31/UD-IQ1_S/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
+    "__MODELS_ROOT__/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
     "--prefill",
     "auto",
     "--mtp",
@@ -29,6 +29,7 @@
     "6144",
     "--conversation-cache-min-tokens",
     "1024",
+    "--conversation-spill-persist",
     "--mtp-draft-vocab",
     "data/draft_vocab_latin.bin"
   ],
@@ -44,7 +45,8 @@
     "max_pairs": 64,
     "tokens_per_pair": 256
   },
-"backend": "hip",
+  "backend": "hip",
+  "port": 23420,
   "reasoning_loop_recovery": "recover",
   "reasoning_close_retry": true,
   "sampling": {
@@ -57,7 +59,7 @@
   },
   "sampling_off": {
     "temperature": 0.7,
-    "top_p": 0.80,
+    "top_p": 0.8,
     "top_k": 20,
     "min_p": 0.0,
     "presence_penalty": 1.5,
@@ -71,5 +73,6 @@
     "STRATA_LOOKUP_CAP_T": "3",
     "STRATA_B6_MMVQ_ROWS": "1",
     "STRATA_PREFILL_EQUAL": "0"
-  }
+  },
+  "_comment_native": "23.12.: for the q38 family the launcher substitutes __MODELS_ROOT__ with the FAMILY dir (models/qwen3.8-flash-next) - so the preset names only the shard (abrel F1/F4: the old unsloth-ud31 path, then a doubled family segment, both dead at startup)"
 }

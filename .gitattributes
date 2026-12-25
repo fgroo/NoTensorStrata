@@ -40,3 +40,7 @@ engine/third_party/strata-llama/** text eol=lf
 terminal/tools/image/gate/data/** -text
 
 tokenizer-qwen4/** -text
+
+# TheRock source patches are SHA-256 verified and must stay LF-only everywhere
+*.patch text eol=lf
+terminal/tools/hip/therock-patches/** -text

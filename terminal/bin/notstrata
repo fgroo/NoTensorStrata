@@ -34,6 +34,26 @@
 #                                substring, else the mainline UD-Q2_K_XL), text only - build-vision has no
 #                                inkling2v reader yet.  Refuses, naming what is missing, until the engine
 #                                build runs the family (docs/dev-log/serve-integration-spec.md).
+#   notstrata glimmer15        serve Muse Glimmer 1.5 30B (fq4) on its own engine (terminal/glimmer/strata-glimmer, or
+#                                 NOTENSOR_GLIMMER_ENGINE=<strata-glimmer>): the config terminal/serve/strata-glimmer15.json, context
+#                                 32K; glimmer15-128k = 128K (131072) - glimmer15-512k / -1m are REFUSED: every KV cell stays in VRAM
+#                                 (no RAM streaming), ~128K is the ceiling on a 16 GB card.  Drafter (--draft) and vision (in-process:
+#                                 --mmproj, the CPU encoder, 0 VRAM) are ON by default; --no-draft / --no-vision drop them for one
+#                                 serve, --kv fp16|q8_0|q5_0|q4_0 (q4_0) overrides the cache format.  The model files come from
+#                                 glimmer15-setup.json ('notstrata setup glimmer15') when it exists, else the template's defaults.
+#                                 Default port 23420 (from the config's "port"; -p / --port overrides).
+#   notstrata nemochonk         serve Mistral 5 NemoChonk-Nano 95B-A7B (Ultra) on the ncx runtime (terminal/nemochonk/strata-nemochonk
+#                                 or NOTENSOR_NEMOCHONK_ENGINE=<path>): the
+#                                 config terminal/serve/strata-nemochonk.json, context 128K; nemochonk-512k = 512K, nemochonk-1m = 1M
+#                                 (the trained maximum).  Drafter (--dmtp5) and vision (in-process, the CPU encoder) are ON by default;
+#                                 --no-draft / --no-vision drop them; NOTENSOR_NEMOCHONK_RAM_GIB / _VRAM_GIB become --ram-gib / --vram-gib.
+#                                 KV q8_0 (NCX_KV_TYPE; the pack was trained with an 8-bit KV cache - bf16 buys nothing);
+#                                 --kv q8_0 | q4_0 | bf16.  The engine fills a
+#                                 47 GiB expert store before READY - the startup takes minutes.  nemochonk-setup.json as above.
+#                                 Default port 23420 (from the config's "port"; -p / --port overrides).
+#   ... --no-draft              start without the drafter (glimmer15 / nemochonk) - a modifier on those modes
+#   ... --kv FMT                the KV cache format of one serve (glimmer15: fp16 | q8_0 | q5_0 | q4_0;
+#                                nemochonk: q8_0 | q4_0 | bf16) - a modifier on that mode
 #   notstrata q38 | q38fn        serve Qwen3.8 Flash-Next: the measured posture of the default serve, the model picked by
 #                                 its own name (whatever `use` selected); NOTENSOR_Q38_MODEL = a path substring
 #   notstrata q40mid             the same serve (a synonym, like q38fn for q38)
@@ -53,6 +73,8 @@
 #                                 NOTENSOR_Q4_TREE=<tree with the q4 branch> runs that tree's serve package and engine
 #                                 until the branch is in this one
 #   notstrata build-qwen4 (alias build-q4)           the q4_lite engine into terminal/qwen4_lite (notstrata build's options + the geometry)
+#   notstrata build-glimmer     the Muse Glimmer 1.5 engine into terminal/glimmer (engine/ with -DSTRATA_BUILD_MUSE_GLIMMER=ON)
+#   notstrata build-nemochonk   the NemoChonk ncx runtime into terminal/nemochonk (the standalone HIP build of engine/src/nemochonk/hip)
 #   notstrata build              the verified HIP build (internet at configure time)
 #   notstrata pack               build pack/qwen38fn-ud31 from the selected shards
 #   notstrata setup [--plan|--yes|--quant TAG|--ctx N|--json]
@@ -77,7 +99,9 @@
 #   notstrata heal               full remediation: stop, kill orphans, free the port,
 #                                wait for VRAM+RAM drain, print state.  NEVER starts
 #                                a session - start explicitly afterwards.
-#   notstrata -p|--port PORT     listen port (default 23420)
+#   notstrata -p|--port PORT     listen port (default: config "port", 23420)
+#   NOTENSOR_ALLOW_GPU_SHARE=1   glimmer15 / nemochonk refuse while another engine process holds the GPU (any family's --serve) -
+#                                 this stands it down (the q40 / q38 / ink modes keep their own posture)
 #   NOTENSOR_DRY_RUN=1           print the derived launch config (exe, model, args) and exit: no engine is started
 #   notstrata -h | --help        this usage
 #
@@ -127,8 +151,8 @@ else
   [ -x "$REPO_ROOT/$TERMINAL/.venv/bin/python" ] && echo "notstrata: note: $TERMINAL/.venv cannot import the serve's packages (jinja2, numpy, PIL, psutil) - using $PY_BIN; ./setup.sh completes it" >&2
 fi
 
-STATE="$HOME/.notensor/models-dir"        # models root (shared with notllama)
-MODEL_STATE="$HOME/.notensor/model"       # selected model dir (shared with notllama)
+STATE="${NOTENSOR_STATE_DIR:-$HOME/.notensor}/models-dir"        # models root pointer (shared with notllama; 24.12.: honors NOTENSOR_STATE_DIR so a dev launcher no longer writes the live install's pointer)
+MODEL_STATE="${NOTENSOR_STATE_DIR:-$HOME/.notensor}/model"       # selected model dir (same rule)
 SCAN="$TERMINAL"/bin/shard_scan.py
 
 die() { echo "notstrata: $*" >&2; exit 1; }
@@ -157,12 +181,275 @@ check_rocm_build() {
   fi
 }
 
+therock_root() {  # -> the pinned TheRock runtime's root on stdout ("" when only the system ROCm is there) - the resolver the
+  # hermetic builds use (strata_control.therock: NOTENSOR_THEROCK_ROOT, the rocm-sdk, NOTENSOR_THEROCK_BASE/<version>)
+  PYTHONPATH="$TERMINAL" "$PY_BIN" - <<'PYTR' 2>/dev/null || true
+from strata_control import therock
+s = therock.discover_therock()
+print(s.root if s is not None and s.kind != "system-rocm" else "")
+PYTR
+}
+
+hermetic_cmake_flags() {  # <engine|ncx> <root> -> the cmake defines binding a build to the pinned TheRock, one a line (none for
+  # an empty root: the system ROCm then, said so); the engine's names (STRATA_HERMETIC_ROCM / STRATA_THEROCK_ROOT / the
+  # relocatable BUNDLE_RPATH of the canonical posture) or the ncx runtime's one (STRATA_HERMETIC_ROCM_DIR)
+  [ -n "${2:-}" ] || { echo "notstrata: no pinned TheRock resolved (NOTENSOR_THEROCK_ROOT, the rocm-sdk, NOTENSOR_THEROCK_BASE) - building against the system ROCm" >&2; return 0; }
+  local -a _cc=()
+  if [ -x "$2/lib/llvm/bin/clang" ] && [ -x "$2/lib/llvm/bin/clang++" ]; then
+    _cc=(
+      "-DCMAKE_C_COMPILER=$2/lib/llvm/bin/clang"
+      "-DCMAKE_CXX_COMPILER=$2/lib/llvm/bin/clang++"
+      "-DCMAKE_HIP_COMPILER=$2/lib/llvm/bin/clang++"
+      "-DROCM_HOME=$2"
+      "-DCMAKE_PREFIX_PATH=$2/lib/cmake"
+    )
+  fi
+  case "$1" in
+    engine) printf '%s\n' "${_cc[@]}" -DSTRATA_HERMETIC_ROCM=ON "-DSTRATA_THEROCK_ROOT=$2" -DSTRATA_HERMETIC_BUNDLE_RPATH=ON;;
+    ncx) printf '%s\n' "${_cc[@]}" -DSTRATA_HERMETIC_ROCM=ON "-DSTRATA_THEROCK_ROOT=$2" "-DSTRATA_HERMETIC_ROCM_DIR=$2" -DSTRATA_HERMETIC_BUNDLE_RPATH=ON;;
+    *) die "hermetic_cmake_flags: engine or ncx (got $1)";;
+  esac
+}
+
+# ---- the engine families: glimmer15 (Muse Glimmer 1.5) and nemochonk (Mistral 5 NemoChonk-Nano) ------------------
+# Their own binary, template and setup JSON - the ink modes' shape (a different engine), q40's derivation (a template with
+# placeholders filled from the setup JSON).  The table itself is strata_control.model_state.ENGINE_FAMILIES (setup, doctor
+# and this launcher read one).
+fam_engine() {  # -> the family's engine on stdout, absolute: the env override (NOTENSOR_GLIMMER_ENGINE / NOTENSOR_NEMOCHONK_ENGINE),
+  # this tree's build (the worktree fallback left with the pruned strata-nemochonk-wt on 21.12.); dies, naming
+  # the build, when there is none
+  local bin="" env_name build_hint engine_name
+  case "$FAM" in
+    glimmer15) bin=${NOTENSOR_GLIMMER_ENGINE:-$TERMINAL/glimmer/strata-glimmer}; env_name=NOTENSOR_GLIMMER_ENGINE
+               engine_name="Muse Glimmer engine (strata-glimmer)"
+               build_hint="notstrata build-glimmer (cmake -S ../engine -B glimmer -DSTRATA_BUILD_MUSE_GLIMMER=ON ... from terminal/)";;
+    nemochonk) bin=${NOTENSOR_NEMOCHONK_ENGINE:-$TERMINAL/nemochonk/strata-nemochonk}; env_name=NOTENSOR_NEMOCHONK_ENGINE
+               engine_name="NemoChonk engine (strata-nemochonk)"
+               build_hint="notstrata build-nemochonk (the standalone HIP build of engine/src/nemochonk/hip into terminal/nemochonk)";;
+    *) die "unknown engine family '$FAM'";;
+  esac
+  [ -x "$bin" ] || die "$FAM_PRESET: no $engine_name at $bin - it is a build of its own ($build_hint), or point $env_name at one"
+  echo "$(cd "$(dirname "$bin")" && pwd -P)/$(basename "$bin")"
+}
+
+fam_gpu_busy() {  # -> "pid command" lines of the other engines holding the GPU (empty: the card is free)
+  local pid
+  for pid in $(repo_pids "${FAM_GPU_PATTERNS[@]}"); do echo "$pid $(ps -o args= -p "$pid" 2>/dev/null | cut -c1-110)"; done
+}
+
+# derive_family_config <template> <derived>: the derivation layer - the template's placeholders become absolute model paths (the
+# setup JSON's when they exist, else the family's defaults), the context (the command's --ctx, else the preset's, else the setup's),
+# the setup's drafter / vision / kv / env, the command's --no-draft / --no-vision / --kv (they win), nemochonk's --ram-gib /
+# --vram-gib, the model_name suffix, the log (one file a serve under the state dir, q40's rule).  The setup file: <state>/<fam>-setup.json
+# (notstrata setup <fam>), a non-object is refused once here; NOTENSOR_IGNORE_FAMILY_SETUP=1 skips it.  A model file that is
+# missing stops a launch naming it; a dry run lists it and goes on (the dry run is for seeing what would start)
+derive_family_config() {
+  local setup=- STATE_BASE=${NOTENSOR_STATE_DIR:-$HOME/.notensor} elog=
+  if [ -z "${NOTENSOR_IGNORE_FAMILY_SETUP:-}" ] && [ -f "$STATE_BASE/$FAM-setup.json" ]; then
+    if jq -e 'type == "object"' "$STATE_BASE/$FAM-setup.json" >/dev/null 2>&1; then setup=$STATE_BASE/$FAM-setup.json
+    else die "$STATE_BASE/$FAM-setup.json is not a setup file (not a JSON object) - fix or remove it, or set NOTENSOR_IGNORE_FAMILY_SETUP=1"; fi
+  fi
+  if [ "${NOTENSOR_ENGINE_LOG:-}" != "off" ]; then
+    elog="$STATE_BASE/logs/engine-$FAM-$(date +%Y%m%d)-${2#/tmp/notstrata-config-}"; elog=${elog%.json}.log
+    mkdir -p "${elog%/*}" 2>/dev/null || elog=
+  fi
+  FAM=$FAM FAM_VARIANT=$FAM_VARIANT FAM_PRESET=$FAM_PRESET CTX=$CTX KV_ARG=$KV_ARG NO_DRAFT=${NO_DRAFT:-} NO_VISION=${NO_VISION:-} \
+  FAM_SETUP=$setup FAM_EXE=$FAMBIN FAM_LOG=$elog REPO_ROOT=$REPO_ROOT TERMINAL=$TERMINAL DRY_RUN=${NOTENSOR_DRY_RUN:-} \
+  NOTENSOR_NEMOCHONK_RAM_GIB=${NOTENSOR_NEMOCHONK_RAM_GIB:-} NOTENSOR_NEMOCHONK_VRAM_GIB=${NOTENSOR_NEMOCHONK_VRAM_GIB:-} \
+  VRAM_RESERVE_MIB=${Q4_RESERVE_ARG:-} NOTENSOR_MODELS=${NOTENSOR_MODELS:-$ROOT} \
+  PYTHONPATH="$TERMINAL" "$PY_BIN" - "$1" "$2" "$FAM" <<'PYFAM' || { rm -f -- "$2"; exit 1; }   # a refused derivation leaves no config behind
+import json, os, re, sys
+from pathlib import Path
+sys.path.insert(0, os.environ.get("TERMINAL", "."))
+from strata_control import model_profiles, model_state, q4_setup, therock
+
+tpl_path, out_path, fam = sys.argv[1:4]
+E = os.environ.get
+spec = model_state.ENGINE_FAMILIES[fam]
+variant, ctx_arg, kv_arg, dry = E("FAM_VARIANT", ""), E("CTX", ""), E("KV_ARG", ""), E("DRY_RUN", "") != ""
+no_draft, no_vision = E("NO_DRAFT", "") == "1", E("NO_VISION", "") == "1"
+preset = E("FAM_PRESET", fam)
+
+def fail(msg):
+    print(f"notstrata {preset}: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+cfg = json.load(open(tpl_path, encoding="utf-8"))
+prefs = {}
+setup_path = E("FAM_SETUP", "-")
+if setup_path != "-":
+    try:
+        loaded = json.load(open(setup_path, encoding="utf-8-sig"))
+        if not isinstance(loaded, dict):
+            raise ValueError("not a JSON object")
+        prefs = loaded
+    except (OSError, ValueError) as exc:
+        print(f"notstrata {preset}: {setup_path} is unreadable ({exc}) - using the template defaults", file=sys.stderr)
+
+args = list(cfg.get("args") or [])
+
+def set_flag(flag, value):   # the pair's value replaced in place (the template's order stands), appended when absent
+    global args
+    for i in range(len(args) - 1):
+        if args[i] == flag:
+            args[i + 1] = str(value)
+            return
+    args += [flag, str(value)]
+
+def drop_flag(*flags):       # the pairs removed (a bare flag alone is left: nothing to drop it from)
+    global args
+    out, i = [], 0
+    while i < len(args):
+        if i + 1 < len(args) and args[i] in flags:
+            i += 2
+            continue
+        out.append(args[i]); i += 1
+    args = out
+
+# the model files: the setup's absolute path while it exists, else the family's default under the models root (the setup's
+# models_root, else the family's); the setup's path that is gone is said, the default takes over
+missing = []
+root = Path(str(prefs.get("models_root") or model_state.DEFAULT_MODELS_ROOT))
+for key, (placeholder, flag, rel) in spec["paths"].items():
+    saved = prefs.get(key)
+    cands = ([Path(str(saved))] if isinstance(saved, str) and saved else []) + [root / rel, Path(model_state.DEFAULT_MODELS_ROOT) / rel]
+    hit = next((c for c in cands if c.is_file()), None)
+    if hit is None:
+        missing.append(f"{flag} {cands[0]}")
+        value = str(cands[0])
+    else:
+        if cands and hit != cands[0]:
+            print(f"notstrata {preset}: the setup's {key} is gone ({cands[0]}) - using {hit}", file=sys.stderr)
+        value = str(hit)
+    args = [value if a == placeholder else a for a in args]
+    if flag in args:               # the setup's path wins over a template that carried a literal
+        set_flag(flag, value)
+if missing:
+    what = "; ".join(missing) + f"  (notstrata setup {fam} auto-detects them under the models root, or edit {setup_path})"
+    if dry:
+        print(f"[dry-run] ! missing model file(s): {what}", file=sys.stderr)
+    else:
+        fail(f"model file(s) missing: {what}")
+
+# the context: the command's --ctx, else the preset's (already in CTX), else the setup's, else the template's
+ctx = ctx_arg or (str(int(prefs["context"])) if prefs.get("context") else "")
+if ctx:
+    if not re.fullmatch(r"[0-9]+", ctx):
+        fail(f"--ctx is a number of tokens, or 32k / 128k / 256k / 512k / 1m (got '{ctx}')")
+    ctx = int(ctx)
+    top = max(spec["variants"].values())
+    if not (0 < ctx <= top):
+        why = ("every KV cell stays in VRAM and there is no RAM streaming - on a 16 GB card ~128K is the ceiling"
+               if fam == "glimmer15" else "that is its trained maximum")
+        fail(f"--ctx {ctx}: {fam} takes up to {top} ({why})")
+    set_flag(spec["ctx_flag"], ctx)
+
+# drafter and vision: on unless the command (--no-draft / --no-vision) or the setup turned them off - dropping the flag IS
+# the off switch for both engines (neither has a --no-* flag; the ncx runtime ignores unknown flags silently, so none is emitted)
+draft_flag = spec["paths"][spec["drafter_key"]][1]
+if no_draft or prefs.get("drafter") is False:
+    drop_flag(draft_flag)
+if fam == "nemochonk" and "--model" in args:
+    _mi = args.index("--model")
+    _mpath = args[_mi + 1] if _mi + 1 < len(args) else ""
+    if _mpath.lower().endswith(".gguf"):
+        drop_flag(draft_flag)
+        if "--spec" in args:
+            set_flag("--spec", "0")
+        if not no_draft and prefs.get("drafter") is not False:
+            print(f"notstrata {preset}: GGUF trunk has no draft32k_ids_i32; disabling {draft_flag}", file=sys.stderr)
+if no_vision or prefs.get("vision") == "off":
+    drop_flag(*spec["vision_flags"])
+
+# the KV cache format: the command's --kv, else the setup's kv_format, else the template's.  glimmer15 takes it as --kv; a
+# family with `kv_env` (nemochonk: NCX_KV_TYPE) takes it as an environment variable, written after the env merge so it wins
+kv = kv_arg or prefs.get("kv_format")
+kv = {"f16": "fp16", "q8": "q8_0", "q5": "q5_0", "q4": "q4_0"}.get(kv, kv)     # the launcher's short spellings
+if kv:
+    if kv not in spec["kv_formats"]:
+        fail(f"--kv {kv}: {fam} takes {', '.join(spec['kv_formats'])}" if spec["kv_formats"] else
+             f"--kv: {fam} keeps its engine's default KV format ({spec['kv_note']})")
+    if spec.get("kv_env"):
+        pass          # applied to the env below
+    else:
+        set_flag("--kv", kv)
+
+# nemochonk's optional budgets from the environment (the only flags the command does not carry)
+for flag, env_name in spec.get("budget_flags", ()):
+    v = E(env_name, "")
+    if v:
+        if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", v):
+            fail(f"{env_name} is a number of GiB (got '{v}')")
+        set_flag(flag, v)
+if fam == "nemochonk":
+    if E("VRAM_RESERVE_MIB", ""):
+        set_flag("--vram-reserve-mib", E("VRAM_RESERVE_MIB"))
+    elif prefs.get("reserve_mib"):
+        set_flag("--vram-reserve-mib", str(int(prefs["reserve_mib"])))
+    if prefs.get("cpu_experts"):
+        set_flag("--cpu-experts", str(int(prefs["cpu_experts"])))
+cfg["args"] = args
+
+# Official sampling & thinking defaults (setup prefs override template when present)
+for _sk, _sv in model_profiles.model_sampling_and_thinking(fam).items():
+    if _sk not in cfg:
+        cfg[_sk] = _sv
+for _sk in ("sampling", "sampling_off", "reasoning_effort", "reasoning_effort_map"):
+    if _sk in prefs and prefs[_sk] is not None:
+        cfg[_sk] = prefs[_sk]
+
+cfg["model_name"] = spec["model_name"] + variant          # the preset's suffix: -128k / -512k / -1m
+hip_dir = Path(E("REPO_ROOT", ".")) / "terminal" / "tools" / "hip"
+try:
+    _cpu, _mem, _gpu = q4_setup.detect_cpu(), q4_setup.detect_memory(), q4_setup.detect_gpu()
+    _stack = therock.discover_therock(explicit_root=E("NOTENSOR_THEROCK_ROOT") or None)
+    _rb_ver = (_stack.rocblas_version if _stack else None) or _gpu.rocblas_version
+    _hw_env = model_profiles.recommend_family_env(
+        fam, cpu=_cpu, gpu=_gpu, mem=_mem, tools_hip_dir=hip_dir, rocblas_version=_rb_ver, kv_format=kv or prefs.get("kv_format"),
+    )
+except Exception:
+    _gpu, _rb_ver, _hw_env = None, None, {}
+env = {str(k): str(v) for k, v in (cfg.get("env") or {}).items()}
+for k, v in _hw_env.items():
+    env.setdefault(str(k), str(v))
+env.update({str(k): str(v) for k, v in (prefs.get("env") or {}).items()})
+for k in spec.get("never_env") or ():                    # never written: a known regression
+    env.pop(k, None)
+if spec.get("tuning_env") and spec["tuning_env"] not in env:
+    _geom = "glimmer" if fam == "glimmer15" else ("nemochonk" if fam == "nemochonk" else None)
+    if _gpu is not None and _gpu.backend == "hip" and hip_dir.is_dir():
+        _tbl, _mode = therock.resolve_rocblas_tuning(hip_dir, _gpu.arch, geometry=_geom, rocblas_version=_rb_ver)
+        if _tbl and (_mode == "exact" or _gpu.family in ("rdna2", "cdna")):
+            env[spec["tuning_env"]] = _tbl
+    else:
+        tbl = Path(E("REPO_ROOT", ".")) / spec["tuning_file"]
+        if tbl.is_file() and (_gpu is None or _gpu.arch.split(":", 1)[0] == "gfx1030"):
+            env[spec["tuning_env"]] = str(tbl)
+if kv and spec.get("kv_env"):
+    env[spec["kv_env"]] = kv
+cfg["env"] = env
+cfg["family"] = fam                                      # the string the server recognises the kind by
+cfg["backend"] = "hip"
+cfg["exe"] = E("FAM_EXE", "")
+cfg["tokenizer"] = spec["tokenizer"]                     # at the repo root: rooted by the launcher
+cfg.pop("vision", None)                                  # no Qwen-style reader block: vision is in-process
+log = E("FAM_LOG", "")
+if log:
+    cfg["log"] = log                                     # one file a serve under the state dir (NOTENSOR_ENGINE_LOG=off: the template's)
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=1)
+PYFAM
+}
+
 build_vision_hip() {  # the same tower for the AMD card (build-vision-hip/bin/strata-vision-hip: a serve's vision "exe", the CPU tower above its
   # "cpu_exe" - 0.2 s a video pair against 1.4 s); a box without ROCm's build packages (NVIDIA, Intel, a Mac) keeps the CPU tower alone
   if ! PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.rocm_check --mode build --repo-root "$REPO_ROOT" --quiet-ok >/dev/null 2>&1; then
     return 0
   fi
-  cmake -S tools/vision -B build-vision-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_VISION_HIP=ON -DSTRATA_VISION_HIP_ARCHS=gfx1030 || return 1
+  local -a _HERM=()
+  mapfile -t _HERM < <(hermetic_cmake_flags engine "$(therock_root)")
+  cmake -S tools/vision -B build-vision-hip -DCMAKE_BUILD_TYPE=Release -DSTRATA_VISION_HIP=ON \
+        -DSTRATA_VISION_HIP_ARCHS="${STRATA_HIP_ARCHS:-gfx1030}" "${_HERM[@]}" || return 1
   cmake --build build-vision-hip --config Release --target strata-vision -j"$(nproc)"
 }
 
@@ -239,7 +526,13 @@ pick_q40_quant() {
     # shard whose name ends in IQ3_XXS; a substring of the tag or the shards' name narrows only when no tag is exact
     picked=$(jq -c --arg w "${want,,}" '[.[] | select((.quant_tag | ascii_downcase) == $w)]' <<<"$cands")
     if [ "$(jq 'length' <<<"$picked")" -eq 0 ]; then
-      picked=$(jq -c --arg w "$want" '[.[] | select((.quant_tag + " " + .split_base) | ascii_downcase | contains($w | ascii_downcase))]' <<<"$cands")
+      # 23.12.: a shard-name substring may only land on a candidate whose OWN tag is not another known quant - else the
+      # GSQ-RCO shard (name ends in IQ3_XXS, tag gsq3xxs) served silently for --quant iq3_xxs (abrel, task-7 dry run)
+      picked=$(jq -c --arg w "${want,,}" '[.[] | select(((.split_base | ascii_downcase) | contains($w)) and ((.quant_tag | ascii_downcase) | contains($w)))]' <<<"$cands")
+      if [ "$(jq 'length' <<<"$picked")" -eq 0 ]; then
+        near=$(jq -r --arg w "${want,,}" '[.[] | select((.split_base | ascii_downcase) | contains($w)) | .quant_tag] | join(", ")' <<<"$cands")
+        [ -z "$near" ] || die "no Qwen4-35B-A3B quant tagged '$want' - the name matches a shard of another quant ($near): use its own tag, or 'notstrata setup q40' to fetch $want"
+      fi
     fi
     n=$(jq 'length' <<<"$picked")
     [ "$n" -gt 0 ] || die "no Qwen4-35B-A3B quant matching '$want' - have: $(jq -r '[.[].quant_tag] | join(", ")' <<<"$cands")"
@@ -378,13 +671,21 @@ cmd_select() {
 }
 
 # ---- stop / heal (the process lifecycle; heal never starts anything) --------
-ENGINE_PATTERNS=("serve.server --engine strata" "qwen38-flash-next/strata --serve" "qwen4_lite/strata --serve" "strata-inkling --serve" "strata-vision")
+# every engine this tree launches, each with its " --serve" (the token the launcher's own command line never holds: its flags are
+# consumed, never passed through) - strata-glimmer / strata-nemochonk: the two engine families (glimmer15 / nemochonk presets)
+ENGINE_PATTERNS=("serve.server --engine strata" "qwen38-flash-next/strata --serve" "qwen4_lite/strata --serve" "strata-inkling --serve" "glimmer/strata-glimmer --serve" "strata-nemochonk --serve" "strata-vision")
+# the same list as one regex for pgrep -c (the ram / heal "how many are running" counts)
+ENGINE_PGREP_RE="qwen38-flash-next/strata --serve|qwen4_lite/strata --serve|strata-inkling --serve|glimmer/strata-glimmer --serve|strata-nemochonk --serve|strata-vision|serve.server --engine strata"
+# the engine families' GPU-busy guard: ANY engine's --serve process (a family takes the whole card) refuses glimmer15 / nemochonk
+# unless NOTENSOR_ALLOW_GPU_SHARE=1
+FAM_GPU_PATTERNS=("qwen4_lite/strata --serve" "qwen38-flash-next/strata --serve" "strata-inkling --serve" "glimmer/strata-glimmer --serve" "strata-nemochonk --serve")
 
 repo_pids() {  # $@: patterns -> pids matching any pattern, excluding ourselves
   local pat pid
   for pat in "$@"; do
     for pid in $(pgrep -f -- "$pat" 2>/dev/null || true); do
-      if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ]; then echo "$pid"; fi
+      # $$: the script; $PPID: its caller; $BASHPID: the $( ) subshell this runs in (it carries the script's own command line)
+      if [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && [ "$pid" != "$BASHPID" ]; then echo "$pid"; fi
     done
   done | sort -u
 }
@@ -435,7 +736,7 @@ cmd_ram() {
   free_pages=$(awk '/^HugePages_Free/ {print $2}' /proc/meminfo 2>/dev/null || echo "$total")
   pool=$(( total * 2 / 1024 )); in_use=$(( (total - free_pages) * 2 / 1024 ))
   avail=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
-  left=$(pgrep -fc "qwen38-flash-next/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  left=$(pgrep -fc "$ENGINE_PGREP_RE" 2>/dev/null || true); left=${left:-0}
   case "$sub" in
   status)
     if [ "$total" -ge 15951 ]; then ok "vm.nr_hugepages=$total: ${pool} GiB reserved for the expert arena (${in_use} GiB in use by engines)"
@@ -489,7 +790,9 @@ print(d.get('quant_tag') or '', d.get('context') or '', d.get('kv_format') or ''
     got=$(cat /proc/sys/vm/nr_hugepages)
     if [ "$got" -ge "$want" ]; then ok "reserved $got pages ($(( got * 2 / 1024 )) GiB) for the arena ($([ "$want" -ge 15951 ] && echo 'Flash-Next and Qwen4' || echo 'Qwen4-35B-A3B; Flash-Next takes its 15,951 only with the full pool'))"
     else warn "only $got of $want pages - the RAM was not free enough (MemAvailable ${avail} GiB); free some or reboot (the boot setting reserves 16,000)"; fi ;;
-  *) die "usage: notstrata ram [status|free|reserve]" ;;
+  tune)
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.host_tune "${RAM_TUNE_ARGS[@]}" ;;
+  *) die "usage: notstrata ram [status|free|reserve|tune]" ;;
   esac
 }
 cmd_heal() {
@@ -560,7 +863,7 @@ cmd_heal() {
     sleep 3
   done
   echo "[heal] RAM available: ${avail} GiB + the ${pool} GiB pool reserved for the arena (free(1) shows the pool as used: notstrata ram status; notstrata ram free releases it)"
-  local left; left=$(pgrep -fc "qwen38-flash-next/strata --serve|strata-inkling --serve|strata-vision|serve.server --engine strata" 2>/dev/null || true); left=${left:-0}
+  local left; left=$(pgrep -fc "$ENGINE_PGREP_RE" 2>/dev/null || true); left=${left:-0}
   echo "[heal] engine processes left: ${left}"
   echo "[heal] done — start explicitly when ready (e.g. notstrata)."
 }
@@ -589,6 +892,7 @@ cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
   local prompt=${1:-} tokens=${NOTENSOR_ASK_TOKENS:-2000}
   [ -n "$prompt" ] || { bad "no prompt - usage: notstrata -q \"question\""; return 2; }
   local a b pick port
+  # the ports in preference order: the default serve (all models share 23420 unless overridden), then llama beside it
   a=$(ask_probe 23420); b=$(ask_probe 23421)
   if [ -n "${NOTENSOR_ASK_PORT:-}" ]; then
     pick=$(ask_probe "$NOTENSOR_ASK_PORT"); port=$NOTENSOR_ASK_PORT
@@ -599,7 +903,7 @@ cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
     pick=${a:-$b}; port=${a:+23420}; port=${port:-23421}
     echo "[ask] note: only a llama engine is online"
   else
-    bad "no engine online - start one: notstrata (the default serve, port 23420) or notllama serve (llama, port 23421)"
+    bad "no engine online (23420, 23421) - start one: notstrata [q40|glimmer15|nemochonk] (port 23420) or notllama serve (llama, port 23421)"
     return 1
   fi
   echo "[ask] -> $pick on port $port"
@@ -608,12 +912,44 @@ cmd_ask() {  # $1 = the question; probe the live engines, pick one, send it
     | jq -r '.choices[0].message.content // .choices[0].message.reasoning_content // "(empty reply)"'
 }
 
+# family_variant <family> <context-token> -> the config variant on stdout ("" = the plain preset, -128k, -512k, -1m); dies, naming
+# what exists, when the family has no preset for the token.  The two engine families take their context the way q40 does
+# (glimmer15-128k, nemochonk-512k, nemochonk_1M: k or K, m or M); glimmer15-512k / -1m are refused with the reason.
+family_variant() {
+  local fam=$1 sfx=${2,,}
+  case "$fam" in
+    glimmer15)
+      case "$sfx" in
+        ""|32k|32768) echo "";;
+        128k|131072) echo "-128k";;
+        512k|524288|1m|1024k|1048576)
+          die "$fam-$sfx: Muse Glimmer 1.5 keeps all KV in VRAM and has no RAM streaming - on a 16 GB card ~128K is the ceiling (presets: glimmer15 = 32K, glimmer15-128k = 128K; --ctx up to 131072)";;
+        *) die "no glimmer15 preset for '$fam-$sfx' - the context is 32K (glimmer15) or 128K (glimmer15-128k; k or K); 512K and 1M are refused: all KV in VRAM, no RAM streaming";;
+      esac;;
+    nemochonk)
+      case "$sfx" in
+        ""|128k|131072) echo "";;
+        512k|524288) echo "-512k";;
+        1m|1024k|1048576) echo "-1m";;
+        *) die "no nemochonk preset for '$fam-$sfx' - the context is 128K (nemochonk), 512K (nemochonk-512k) or 1M (nemochonk-1m; k or K, m or M)";;
+      esac;;
+    *) die "unknown engine family '$fam'";;
+  esac
+}
+
 MODE=serve                      # the nameless default: the selected model at the measured posture
 PORT=23420
+PORT_EXPLICIT=""                # -p / --port was given: the engine families' own default ports do not apply then
 HOST=127.0.0.1
 APIKEY=""
-MODELS_ROOT=""
+MODELS_ROOT="${MODELS_ROOT:-}"              # 24.12. (ux-review #2): keep the documented $MODELS_ROOT env alive; --models still overrides
 CTX=""
+FAM=""                          # the engine families (glimmer15 | nemochonk): their own binary, template and setup JSON - no model scan
+FAM_VARIANT=""                  # the Q4_CFG_VARIANT idiom: "" | -128k | -512k | -1m
+FAM_PRESET=""                   # the full preset as typed (glimmer15-128k): what the messages, the identity and update-serve.sh name
+FAMBIN=""                       # the family's engine, absolute
+KV_ARG=""                       # --kv <fmt> of one serve (glimmer15: fp16 | q8_0 | q5_0 | q4_0; nemochonk: q8_0 | q4_0 | bf16)
+NO_DRAFT=""                     # --no-draft: the engine families start without their drafter
 Q4_RESERVE_ARG=""
 Q4_ENGRAM_ARG=""
 FORCE_VISION=""
@@ -662,7 +998,7 @@ while [ $# -gt 0 ]; do
     models) MODE=models; MODELS_SUB=${2:-scan}; case "$MODELS_SUB" in tidy|sort) shift 2;; *) MODELS_SUB=scan; shift;; esac;;
     --apply) MODELS_APPLY=1; shift;;   # notstrata models tidy --apply: do the moves (the same as `models sort`)
     -h|--help) show_usage; exit 0;;    # the long form and its short alias (the convention: -h is help)
-    parallel|ink|ink-fast|build|build-qwen4|build-q4|build-vision|build-all|pack|stop|heal|q38|q38fn|q40) MODE=$1; shift;;
+    parallel|ink|ink-fast|build|build-qwen4|build-q4|build-vision|build-all|build-glimmer|build-nemochonk|pack|stop|heal|q38|q38fn|q40|glimmer15|nemochonk) MODE=$1; shift;;
     doctor) MODE=doctor; shift; if [ $# -gt 0 ] && [[ "$1" != -* ]]; then DOCTOR_MODEL=$1; shift; fi;;
     setup) MODE=setup; shift; break;;
     uninstall) MODE=uninstall; shift; break;;   # remove the install footprint: delegates to ./uninstall.sh
@@ -680,7 +1016,12 @@ while [ $# -gt 0 ]; do
         *) die "no q40 preset for '$1' - the context is 256K (q40), 512K (q40-512k) or 1M (q40-1m; k or K, m or M)";;
       esac
       shift;;
+    glimmer15[-_]*|nemochonk[-_]*)
+      # the engine families' context is a token after the family (the q40 idiom): family_variant sets FAM_VARIANT and refuses
+      # what the family has no preset for - glimmer15-512k / -1m with the reason (all KV in VRAM, no RAM streaming)
+      MODE=${1%%[-_]*}; FAM_VARIANT=$(family_variant "$MODE" "${1#*[-_]}") || exit 1; shift;;
     no-vision|--no-vision) NO_VISION=1; shift;;   # a modifier on any mode: start without the vision block
+    no-draft|--no-draft) NO_DRAFT=1; shift;;      # a modifier on glimmer15 / nemochonk: start without the drafter
     vision|--vision) FORCE_VISION=1; shift;;      # a modifier on any mode: force the vision block
     video|--video) VIDEO_FLAG=auto; shift;;             # video input on: native when the serve can, else frames
     video=*|--video=*) VIDEO_FLAG=${1#*=}; shift;;     # video=native | --video=native: force the path (or frames)
@@ -692,6 +1033,10 @@ while [ $# -gt 0 ]; do
     tune) MODE=tune; shift; break;;       # rule-guided adaptive flag autotuner (strata_control.autotune_flags)
     migrate) MODE=migrate; shift; break;; # backup-safe config migration (strata_control.config_migrate)
     ram) MODE=ram; RAM_SUB=${2:-status}; shift 2
+         if [ "$RAM_SUB" = "tune" ]; then
+           RAM_TUNE_ARGS=("$@")
+           break
+         fi
          while [ $# -gt 0 ]; do
            case "$1" in
              --auto)        RAM_AUTO=1 ;;
@@ -707,11 +1052,15 @@ while [ $# -gt 0 ]; do
            shift
          done ;;
     q|ask|-q|--ask) MODE=ask; shift; ASK_PROMPT=${1:-}; shift;;
-    -p|--port) PORT=$2; shift 2;;
+    -p|--port) PORT=$2; PORT_EXPLICIT=1; shift 2;;
     --host) HOST=$2; shift 2;;
     key|-k|--api-key) APIKEY=$2; shift 2;;
+    --kv) KV_ARG=$2; shift 2;;               # the KV cache format of one serve (glimmer15: fp16 | q8_0 | q5_0 | q4_0; nemochonk: q8_0 | q4_0 | bf16)
+    --kv=*) KV_ARG=${1#*=}; shift;;
     --ctx)
       case "${2,,}" in
+        32k) CTX=32768;;
+        128k) CTX=131072;;
         256k) CTX=262144;;
         512k) CTX=524288;;
         1m|1024k) CTX=1048576;;
@@ -727,9 +1076,22 @@ while [ $# -gt 0 ]; do
     --vram-reserve-mib=*) Q4_RESERVE_ARG=${1#*=}; shift;;
     --engram) Q4_ENGRAM_ARG=$2; shift 2;;   # this serve's n-gram table: a path, a precision word (q8|bf16|iq4), or a folder to search - wins over the setup's saved one
     --engram=*) Q4_ENGRAM_ARG=${1#*=}; shift;;
-    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|parallel|build|build-qwen4|build-q4|build-vision|build-all|pack|setup|tune|migrate|uninstall|doctor|models|use ARG|select DIR|stop|heal|ram] [vision|--vision|no-vision|--no-vision|video[=native|frames|auto]|--video[=native|frames|auto]|no-video|--no-video] [-p|--port PORT] [--host HOST] [-k|--api-key APIKEY] [--ctx N] [--quant NAME] [--engram PATH|q8|bf16|iq4] [--vram-reserve-mib N] [--models DIR] [-h|--help] | -q|--ask PROMPT";;
+    *) die "usage: notstrata [ink|ink-fast|q38|q38fn|q40|q40-512k|q40-1m|q40mid|glimmer15|glimmer15-128k|nemochonk|nemochonk-512k|nemochonk-1m|parallel|build|build-qwen4|build-q4|build-vision|build-glimmer|build-nemochonk|build-all|pack|setup|tune|migrate|uninstall|doctor|models|use ARG|select DIR|stop|heal|ram] [vision|--vision|no-vision|--no-vision|no-draft|--no-draft|video[=native|frames|auto]|--video[=native|frames|auto]|no-video|--no-video] [-p|--port PORT] [--host HOST] [-k|--api-key APIKEY] [--ctx N] [--kv FMT] [--quant NAME] [--engram PATH|q8|bf16|iq4] [--vram-reserve-mib N] [--models DIR] [-h|--help] | -q|--ask PROMPT";;
   esac
 done
+case "$MODE" in glimmer15|nemochonk) FAM=$MODE; FAM_PRESET=$MODE$FAM_VARIANT;; *) FAM_PRESET=$MODE;; esac
+if [ -n "$FAM" ]; then
+  # the variant's context reaches the derivation as CTX only when the command gave none - an explicit --ctx wins (the q40 rule)
+  [ -n "$CTX" ] || case "$FAM_VARIANT" in -128k) CTX=131072;; -512k) CTX=524288;; -1m) CTX=1048576;; esac
+fi
+case "$KV_ARG" in
+  "") ;;
+  fp16|f16|q5_0|q5) [ "$FAM" = glimmer15 ] || die "--kv $KV_ARG: $FAM_PRESET takes q8_0, q4_0 or bf16 (NCX_KV_TYPE)";;
+  q8_0|q8|q4_0|q4) ;;                       # both families
+  bf16) [ "$FAM" = nemochonk ] || die "--kv bf16: glimmer15 takes fp16, q8_0, q5_0 or q4_0";;
+  *) die "--kv: glimmer15 fp16 | q8_0 | q5_0 | q4_0; nemochonk q8_0 | q4_0 | bf16 (got '$KV_ARG')";;
+esac
+[ -z "$NO_DRAFT" ] || [ -n "$FAM" ] || die "--no-draft is a glimmer15 / nemochonk modifier (q40 takes --drafter none)"
 case "${Q4_DRAFTER_ARG,,}" in ""|dflash2|mtp|none|both) Q4_DRAFTER_ARG=${Q4_DRAFTER_ARG,,};; *) die "--drafter is dflash2, mtp or none (got '$Q4_DRAFTER_ARG')";; esac
 case "${Q4_RESERVE_ARG:-}" in ""|*[!0-9]*) [ -z "${Q4_RESERVE_ARG:-}" ] || die "--vram-reserve-mib is a number of MiB (got '$Q4_RESERVE_ARG')";; *) [ "$Q4_RESERVE_ARG" -ge 0 ] 2>/dev/null || die "--vram-reserve-mib must be >= 0 (got '$Q4_RESERVE_ARG')";; esac
 
@@ -739,7 +1101,11 @@ case $MODE in
     ROOT=$(resolve_root)
     [ "$ROOT" = "./models" ] && ROOT="$REPO_ROOT/models"
     cd "$TERMINAL" || exit 1
-    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.setup_cli --models "$ROOT" "$@"
+    # the engine families' default root is their own (the models archive), not the ./models fallback: an unconfigured root is
+    # not forced on them (a --models of the person's own still wins there)
+    _SETUP_ARGS=(--models "$ROOT")
+    case "${1:-}" in glimmer15*|nemochonk*) [ "$ROOT" != "$REPO_ROOT/models" ] || _SETUP_ARGS=();; esac
+    PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.setup_cli "${_SETUP_ARGS[@]}" "$@"
     exit $?;;
   select) cmd_select "$SELECT_DIR"; exit 0;;
   models) cmd_models "$MODELS_SUB"; exit $?;;
@@ -776,19 +1142,45 @@ case $MODE in
     # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape, into its own directory
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    mapfile -t _HERM < <(hermetic_cmake_flags engine "$(therock_root)")
+    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES="${STRATA_HIP_ARCHS:-gfx1030}" -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
-          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
+          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON "${_HERM[@]}" || exit 1
     cmake --build qwen4_lite --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
+    exit 0;;
+  build-glimmer)
+    # Muse Glimmer 1.5 (strata-glimmer, engine/src/glimmer): the engine's own build of engine/ into terminal/glimmer - the options
+    # of the reference build (notstratadev/terminal/glimmer/CMakeCache.txt): HIP, gfx1030, STRATA_BUILD_MUSE_GLIMMER=ON, and the
+    # hermetic binding to the pinned TheRock when one is resolved (STRATA_HERMETIC_ROCM needs STRATA_THEROCK_ROOT; without a
+    # pinned tree the build binds to the system ROCm, said so).  Target strata-glimmer -> terminal/glimmer/strata-glimmer
+    check_rocm_build
+    cd "$TERMINAL" || exit 1
+    mapfile -t _HERM < <(hermetic_cmake_flags engine "$(therock_root)")
+    cmake -S ../engine -B glimmer -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+          -DSTRATA_BUILD_MUSE_GLIMMER=ON "${_HERM[@]}" || exit 1
+    cmake --build glimmer --config Release --target strata-glimmer -j"$(nproc)"
+    exit 0;;
+  build-nemochonk)
+    # NemoChonk (the ncx runtime ships as strata-nemochonk): a STANDALONE HIP build of engine/src/nemochonk/hip into
+    # terminal/nemochonk (engine/src/nemochonk/hip/CMakeLists.txt: NC_HIP_ARCH, STRATA_HERMETIC_ROCM_DIR = the TheRock runtime's
+    # rocm/ dir for the hermetic RPATH) - the reference build's variables (terminal/nemochonk/CMakeCache.txt of the 21.12. build).
+    # Target ncx -> terminal/nemochonk/strata-nemochonk (the PR #10138 exe is NC_BUILD_PR_ENGINE, not this one)
+    check_rocm_build
+    cd "$TERMINAL" || exit 1
+    mapfile -t _NCX < <(hermetic_cmake_flags ncx "$(therock_root)")
+    cmake -S ../engine/src/nemochonk/hip -B nemochonk -DCMAKE_BUILD_TYPE=Release -DNC_HIP_ARCH=gfx1030 -DGPU_TARGETS=gfx1030 \
+          "${_NCX[@]}" || exit 1
+    cmake --build nemochonk --config Release --target ncx -j"$(nproc)"
     exit 0;;
   build)
     # the README's build block (the 0.2.16 layout: the engine sources under engine/, the build under terminal/);
     # those commands reproduce the gated binary
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    mapfile -t _HERM < <(hermetic_cmake_flags engine "$(therock_root)")
+    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES="${STRATA_HIP_ARCHS:-gfx1030}" -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
-          -DSTRATA_BUILD_INKLING=ON || exit 1
+          -DSTRATA_BUILD_INKLING=ON "${_HERM[@]}" || exit 1
     cmake --build qwen38-flash-next --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)"
     exit 0;;
   build-vision)
@@ -800,13 +1192,14 @@ case $MODE in
   build-all)
     check_rocm_build
     cd "$TERMINAL" || exit 1
-    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    mapfile -t _HERM < <(hermetic_cmake_flags engine "$(therock_root)")
+    cmake -S ../engine -B qwen38-flash-next -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES="${STRATA_HIP_ARCHS:-gfx1030}" -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON -DSTRATA_ORCA_Q4KS_MMQ=ON \
-          -DSTRATA_BUILD_INKLING=ON || exit 1
+          -DSTRATA_BUILD_INKLING=ON "${_HERM[@]}" || exit 1
     cmake --build qwen38-flash-next --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
-    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1030 -DSTRATA_ENABLE_HIP=ON \
+    cmake -S ../engine -B qwen4_lite -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES="${STRATA_HIP_ARCHS:-gfx1030}" -DSTRATA_ENABLE_HIP=ON \
           -DSTRATA_GEOMETRY=q4_lite -DSTRATA_INKLING2=ON -DSTRATA_MMQ=ON -DSTRATA_MMQ_TAB=ON -DSTRATA_PREFILL_MMQ=ON \
-          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON || exit 1
+          -DSTRATA_ORCA_Q4KS_MMQ=ON -DSTRATA_BUILD_INKLING=ON "${_HERM[@]}" || exit 1
     cmake --build qwen4_lite --config Release --target strata_kernels inkling2_walk strata strata-inkling -j"$(nproc)" || exit 1
     cmake -S tools/vision -B build-vision -DCMAKE_BUILD_TYPE=Release || exit 1
     cmake --build build-vision --config Release --target strata-vision -j"$(nproc)" || exit 1
@@ -823,7 +1216,10 @@ case $MODE in
 esac
 
 # ---- serve: derive the launch config from the detected model ----------------
-ROOT=$(resolve_root)
+# 23.12.: the engine families read no model scan, but their files still sit under the USER's models root when one is
+# named ($NOTENSOR_MODELS, the state file) - forcing $REPO_ROOT/models made `notstrata glimmer15` look for the model
+# at a relative path and die on a box that exports nothing (the Python default for the root was "" since 68f398fea)
+if [ -n "$FAM" ]; then ROOT=${NOTENSOR_MODELS:-$(resolve_root)}; else ROOT=$(resolve_root); fi
 # notstrata q40 needs two things the q4 branch brings: the qwen4 tokenizer rule (the serve package) and the q4_lite
 # geometry (the engine).  In a tree that has both they are this tree's; until then NOTENSOR_Q4_TREE=<that tree> runs
 # its serve package and its terminal/qwen4_lite (the engine alone is not enough: a server without the rule refuses
@@ -835,18 +1231,23 @@ if [ -n "${NOTENSOR_Q4_TREE:-}" ]; then
   Q4RUN=$NOTENSOR_Q4_TREE/terminal
 elif [ ! -x "$Q4RUN/qwen4_lite/strata" ] && [ -x "$REPO_ROOT/../strata-q4-wt/terminal/qwen4_lite/strata" ] && [ -d "$REPO_ROOT/../strata-q4-wt/terminal/serve" ]; then
   Q4RUN=$REPO_ROOT/../strata-q4-wt/terminal
-  echo "[q4] no qwen4_lite in this tree: the q4 worktree serves ($Q4RUN; NOTENSOR_Q4_TREE overrides)"
+  [ -n "$FAM" ] || echo "[q4] no qwen4_lite in this tree: the q4 worktree serves ($Q4RUN; NOTENSOR_Q4_TREE overrides)"
 fi
 Q4RUN=$(cd "$Q4RUN" && pwd) || exit 1   # absolute: the derived config's relative exe resolves against $TERMINAL (below), so an in-tree "terminal/..." would double
 Q4BIN=${NOTENSOR_QWEN4_ENGINE:-${NOTENSOR_Q4_ENGINE:-$Q4RUN/qwen4_lite/strata}}
 if [ "$MODE" = q40 ]; then
   # Qwen4-35B-A3B (q4_lite) is a build of its own: the engine is compiled per model shape
   [ -x "$Q4BIN" ] || die "notstrata q40: no Qwen4 engine at $Q4BIN - it is a build of its own (notstrata build-qwen4, alias build-q4: notstrata build's options plus -DSTRATA_GEOMETRY=q4_lite), or point NOTENSOR_Q4_ENGINE at one"
+elif [ -n "$FAM" ]; then
+  FAMBIN=$(fam_engine) || exit 1   # the family's own binary: the env override, this tree's build, the sibling worktree
 else
   [ -x "$TERMINAL/qwen38-flash-next/strata" ] || die "engine not built — run: notstrata build"   # the engine lives under terminal/ in the 0.2.16 layout; the root check only passed where an old build dir remained
 fi
-JSON=$(scan_json "$ROOT")
-if [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
+if [ -n "$FAM" ]; then JSON='{"candidates":[],"connectors":[]}'; else JSON=$(scan_json "$ROOT"); fi
+if [ -n "$FAM" ]; then
+  CFGSRC=$SERVE_RUN_DIR/serve/strata-$FAM$FAM_VARIANT.json
+  [ -f "$CFGSRC" ] || die "notstrata $FAM_PRESET: no run-config template at $CFGSRC"
+elif [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
   ENTRY=$(pick_inkling "$JSON") \
     || die "no Inkling-2-Mini under $ROOT${NOTENSOR_INKLING_MODEL:+ for NOTENSOR_INKLING_MODEL=$NOTENSOR_INKLING_MODEL} (architecture inkling2 / inkling2_loop) — see: notstrata models"
   SEL=$(dirname "$ENTRY")
@@ -882,8 +1283,15 @@ else
   fi
   CFGSRC=$SERVE_RUN_DIR/serve/strata-qwen38fn.json
 fi
-DERIVED=$(mktemp /tmp/notstrata-config-XXXXXX.json)
-if [ "$MODE" = q40 ]; then
+DERIVED=$(mktemp "${TMPDIR:-/tmp}/notstrata-config-XXXXXX.json")
+# every refusal between here and the exec leaves no empty config behind (the box's history holds dozens of stray
+# /tmp/notstrata-config-* from exactly that); an exec does not run an EXIT trap, so a real launch's config stays for the
+# server, and only THIS run's own file is ever removed
+trap '[ -n "${DERIVED:-}" ] && rm -f -- "$DERIVED"' EXIT
+if [ -n "$FAM" ]; then
+  # the engine families: one derivation layer (the template's placeholders, the setup JSON, the command's flags)
+  derive_family_config "$CFGSRC" "$DERIVED"
+elif [ "$MODE" = q40 ]; then
   # the Qwen4 artifacts sit beside the quant: strata/pack-<quant>, trunk40-<quant>.gguf, the drafter packs, the
   # expert profile; the second shard is the n-gram table (--ple-gguf: never in RAM, --ple-io direct is in the config)
   Q4ROOT=$(q40_family_root "$SEL")
@@ -1083,6 +1491,16 @@ if drafter == "dflash2":
                  "--mtp-draft-vocab", dv, "--spec", str(spec_n), "--draft-conf", str(prefs.get("draft_conf", 0.35))])
 elif drafter == "mtp":
     args.extend(["--mtp", mtp_dir, "--spec", str(spec_n), "--spec-min-p", spec_min_p])
+# Discrete 16+ GiB RDNA2: default --pcie-frac 0 (paired with STRATA_VERIFY_DEVICE_HITS=1 below).
+hw = prefs.get("hardware") or {}
+_hw_fam = str(hw.get("gpu_family") or "").lower()
+_hw_vram = int(hw.get("vram_total_mib") or 0)
+_hw_uma = bool(hw.get("is_uma", False))
+if _hw_fam == "rdna2" and not _hw_uma and _hw_vram >= 15360:
+    if "--pcie-frac" in args:
+        _pi = args.index("--pcie-frac")
+        if _pi + 1 < len(args) and str(args[_pi + 1]) == "0.30":
+            args[_pi + 1] = "0"
 cfg["args"] = args
 env = dict(cfg.get("env") or {})
 env.update({str(k): str(v) for k, v in (prefs.get("env") or {}).items()})
@@ -1091,7 +1509,7 @@ json.dump(cfg, open(sys.argv[1], "w"), indent=1)
 PY
   fi
 else
-jq --arg root "$SEL" --arg ink "${STRATA_INKLING_PACKS:-$REPO_ROOT/models/inkling2-packs}" \
+jq --arg root "$SEL" --arg ink "${STRATA_INKLING_PACKS:-${ROOT}/inkling2-packs}" \
    '.args |= map(if type == "string" then (if startswith("./models/") then ($root + "/" + (.[9:] | sub("^[^/]+/"; ""))) elif startswith("__MODELS_ROOT__") then sub("__MODELS_ROOT__"; $root) elif startswith("__INK_PACKS__") then sub("__INK_PACKS__"; $ink) else . end) else . end)' \
    "$CFGSRC" > "$DERIVED"
 if [ ! -e "pack/mtp-rt-final/dense.txt" ] && jq -e '.args | index("--mtp")' "$DERIVED" >/dev/null; then
@@ -1102,26 +1520,33 @@ STATE_BASE=${NOTENSOR_STATE_DIR:-$HOME/.notensor}
 if [ "$MODE" = q38 ] || [ "$MODE" = q38fn ]; then
   Q38SETUP="$STATE_BASE/q38-setup.json"
   if [ -z "${NOTENSOR_IGNORE_Q38_SETUP:-}" ] && [ -f "$Q38SETUP" ]; then
-    Q38CTX=$(jq -r '.context // empty' "$Q38SETUP" 2>/dev/null || true)
-    if [ -n "$Q38CTX" ] && [ "$Q38CTX" != "null" ]; then
-      jq --arg c "$Q38CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
-         "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
-    fi
+    jq --slurpfile sp "$Q38SETUP" '
+      ($sp[0] // {}) as $p
+      | if ($p.context != null) then .args |= (reduce range(length; 0; -1) as $k (.; if .[$k-1] == "--max-context" then del(.[ $k-1, $k ]) else . end)) + ["--max-context", ($p.context | tostring)] else . end
+      | if ($p.reserve_mib != null) then .args |= (reduce range(length; 0; -1) as $k (.; if .[$k-1] == "--vram-reserve-mib" then del(.[ $k-1, $k ]) else . end)) + ["--vram-reserve-mib", ($p.reserve_mib | tostring)] else . end
+      | if (($p.env // {}) | length > 0) then .env = ((.env // {}) + ($p.env | with_entries(.value |= tostring))) else . end
+      | if ($p.sampling != null) then .sampling = $p.sampling else . end
+      | if ($p.sampling_off != null) then .sampling_off = $p.sampling_off else . end
+    ' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
     Q38VIS=$(jq -r '.vision // empty' "$Q38SETUP" 2>/dev/null || true)
     if [ "$Q38VIS" = "off" ] && [ -z "$FORCE_VISION" ]; then NO_VISION=1; fi
   fi
 elif [ "$MODE" = ink ] || [ "$MODE" = ink-fast ]; then
   INKSETUP="$STATE_BASE/ink-setup.json"
   if [ -z "${NOTENSOR_IGNORE_INK_SETUP:-}" ] && [ -f "$INKSETUP" ]; then
-    INKCTX=$(jq -r '.context // empty' "$INKSETUP" 2>/dev/null || true)
-    if [ -n "$INKCTX" ] && [ "$INKCTX" != "null" ]; then
-      jq --arg c "$INKCTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
-         "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
-    fi
+    jq --slurpfile sp "$INKSETUP" '
+      ($sp[0] // {}) as $p
+      | if ($p.context != null) then .args |= (reduce range(length; 0; -1) as $k (.; if .[$k-1] == "--max-context" then del(.[ $k-1, $k ]) else . end)) + ["--max-context", ($p.context | tostring)] else . end
+      | if ($p.reserve_mib != null) then .args |= (reduce range(length; 0; -1) as $k (.; if .[$k-1] == "--vram-reserve-mib" then del(.[ $k-1, $k ]) else . end)) + ["--vram-reserve-mib", ($p.reserve_mib | tostring)] else . end
+      | if (($p.env // {}) | length > 0) then .env = ((.env // {}) + ($p.env | with_entries(.value |= tostring))) else . end
+      | if ($p.sampling != null) then .sampling = $p.sampling else . end
+      | if ($p.reasoning_effort != null) then .reasoning_effort = $p.reasoning_effort else . end
+      | if ($p.think_end != null) then .think_end = $p.think_end else . end
+    ' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
   fi
 fi
 fi
-if [ -n "$CTX" ]; then
+if [ -n "$CTX" ] && [ -z "$FAM" ]; then   # (the engine families apply --ctx in their own derivation: --capacity / --ctx)
   jq --arg c "$CTX" '.args |= (del(.[index("--max-context")], .[index("--max-context") + 1]) + ["--max-context", $c])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
 fi
@@ -1151,7 +1576,7 @@ fi
 # STRATA_LOOP_PASSES (default 2). Measured 03.12. on this box: 34 tok/s against the posture's 55 on the essay - it pays
 # only where it shortens thinking; conversation snapshots do not carry the per-pass states yet, so every turn re-prefills.
 # The loop's state is sized for <= 32K context: max-context is capped there while it is on.
-if [ -n "${STRATA_LOOP_ADAPTER:-}" ]; then
+if [ -n "${STRATA_LOOP_ADAPTER:-}" ] && [ -z "$FAM" ]; then   # (the looped core is the Qwen engines' - not the engine families')
   LOOP="$STRATA_LOOP_ADAPTER"; [ "$LOOP" = 1 ] && LOOP="$ROOT/models/looped/alesha/ckpt_final.safetensors"
   [ -f "$LOOP" ] || die "STRATA_LOOP_ADAPTER: checkpoint not found: $LOOP (set the path, or '1' for models/looped/alesha)"
   jq --arg ckpt "$LOOP" --arg p "${STRATA_LOOP_PASSES:-2}" \
@@ -1175,12 +1600,12 @@ if [ "$MODE" = ink-fast ]; then
   # The raw (GGUF-layout, --no-soa) pack is the serve source - the engine's loader reads the weights
   # in their raw layout; the soa pack stays the fallback for older builds.
   QUANT=$(basename "$ENTRY" .gguf); QUANT=${QUANT#Inkling-2-Mini-}
-  PACKS=${STRATA_INKLING_PACKS:-$REPO_ROOT/models/inkling2-packs}
+  PACKS=${STRATA_INKLING_PACKS:-${ROOT}/inkling2-packs}
   if [ -d "$PACKS/$QUANT-raw" ]; then PACKDIR="$PACKS/$QUANT-raw";
   elif [ -d "$PACKS/$QUANT" ]; then PACKDIR="$PACKS/$QUANT";
   else die "no Strata-Pack for $QUANT under $PACKS"; fi
-  [ -f tokenizer-inkling2/vocab.json ] \
-    || die "tokenizer-inkling2/ is missing: export it from $(basename "$ENTRY") ("$TERMINAL"/tools/strata_tokenizer.py --gguf ... --out tokenizer-inkling2; the inkling2 pre-tokenizer, not Qwen's)"
+  [ -f tokenizer-inkling2-mini/vocab.json ] || [ -f tokenizer-inkling2/vocab.json ] \
+    || die "tokenizer-inkling2-mini/ is missing: export it from $(basename "$ENTRY") ("$TERMINAL"/tools/strata_tokenizer.py --gguf ... --out tokenizer-inkling2; the inkling2 pre-tokenizer, not Qwen's)"
   jq --arg p "$PACKDIR" --arg n "$ENTRY" \
      '.args |= (del(.[index("--pack")], .[index("--pack") + 1], .[index("--native")], .[index("--native") + 1]) + ["--pack", $p, "--native", $n])' \
      "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
@@ -1192,7 +1617,7 @@ fi
 want_vision=0
 [ -z "$NO_VISION" ] && want_vision=1
 [ -n "$FORCE_VISION" ] && want_vision=1
-case "$MODE" in ink|ink-fast) want_vision=0;; esac
+case "$MODE" in ink|ink-fast|glimmer15|nemochonk) want_vision=0;; esac   # the engine families' vision is in-process (--mmproj / --vision in their args)
 if [ "$want_vision" = 1 ]; then
   ARCH=$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].arch // ""' <<<"$JSON")
   MM=$(pick_connector "$JSON" "$SEL" "$ARCH" "$(jq -r --arg d "$SEL" '[.candidates[] | select(.dir == $d)][0].model_name // ""' <<<"$JSON")")
@@ -1245,7 +1670,10 @@ if [ -n "$VIDEO_MODE" ]; then
   if [ "$VIDEO_MODE" = off ]; then
     jq '.video = {"enabled": false}' "$DERIVED" > "$DERIVED.tmp" && mv "$DERIVED.tmp" "$DERIVED"
   else
-    case "$MODE" in ink|ink-fast) die "video=$VIDEO_MODE: the ink serve carries no vision block (no inkling2v reader) - videos are off there";; esac
+    case "$MODE" in
+      ink|ink-fast) die "video=$VIDEO_MODE: the ink serve carries no vision block (no inkling2v reader) - videos are off there";;
+      glimmer15|nemochonk) die "video=$VIDEO_MODE: $FAM_PRESET's vision is in-process in its engine and the serve's video block is not wired for it - notstrata $FAM_PRESET starts it without video (no-video is the same)";;
+    esac
     if [ "$VIDEO_MODE" = native ]; then
       jq -e 'if .vision == null then error("no vision block") else (.vision.mmproj | length > 0) end' "$DERIVED" >/dev/null 2>&1 \
         || die "video=native needs the vision block with a picture reader for this model (an mmproj beside it, or of its projector type) - see: notstrata models; notstrata doctor"
@@ -1289,7 +1717,41 @@ fi
 # rule's floor for the first two drafts and the shared expert's stream beside the routed experts - 4-6 % each on the gate's
 # short-decode test, stacking, lossless (the verifier decides the output); the 24K draft vocabulary is read by the drafter from
 # mtp-q4-rt/draft_vocab.bin beside the pack.  Flash-Next keeps its own thresholds (they were tuned for its IQ1_S drafter).
-if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1="${STRATA_SPEC_PCUM_S1:-0.20}" STRATA_SH_STREAM="${STRATA_SH_STREAM:-1}" STRATA_EXPDEC="${STRATA_EXPDEC:-1}" STRATA_EXPDEC_R="${STRATA_EXPDEC_R:-2}" STRATA_EXPDEC_MINB="${STRATA_EXPDEC_MINB:-4}" STRATA_EXPDEC_DOWN="${STRATA_EXPDEC_DOWN:-1}" STRATA_EXPDEC_DR="${STRATA_EXPDEC_DR:-4}" STRATA_EXPDEC_DRB="${STRATA_EXPDEC_DRB:-0}" STRATA_W32_FDOT2="${STRATA_W32_FDOT2:-1}" STRATA_RDNA_KQ_GFX1030="${STRATA_RDNA_KQ_GFX1030:-1}" STRATA_MULTI_BLOCK_ARGMAX="${STRATA_MULTI_BLOCK_ARGMAX:-1}" STRATA_ARGMAX_ROWS="${STRATA_ARGMAX_ROWS:-1}"; fi   # 06.12.: the EXPDEC expert kernels (adopt-stack.sh); STRATA_EXPDEC=0 turns them off
+# Discrete 16+ GiB RDNA2: enable on-device verify hit planning (+6.4..+9.3% decode, bit-exact on RX 6800).
+if [ "$MODE" = q40 ] && [ -z "${STRATA_VERIFY_DEVICE_HITS+x}" ]; then
+  _max_vram_b=0
+  for _vf in /sys/class/drm/card*/device/mem_info_vram_total; do
+    [ -r "$_vf" ] || continue
+    _vb=$(cat "$_vf" 2>/dev/null || echo 0)
+    [ "${_vb:-0}" -gt "$_max_vram_b" ] 2>/dev/null && _max_vram_b="$_vb"
+  done
+  if [ "$_max_vram_b" -ge 16106127360 ] 2>/dev/null && command -v rocminfo >/dev/null 2>&1 && rocminfo 2>/dev/null | grep -q 'gfx103[0-9]'; then
+    export STRATA_VERIFY_DEVICE_HITS=1
+  fi
+  unset _max_vram_b _vf _vb
+fi
+if [ "$MODE" = q40 ]; then export STRATA_SPEC_PCUM_S1="${STRATA_SPEC_PCUM_S1:-0.20}" STRATA_SH_STREAM="${STRATA_SH_STREAM:-1}" STRATA_EXPDEC="${STRATA_EXPDEC:-1}" STRATA_EXPDEC_R="${STRATA_EXPDEC_R:-2}" STRATA_EXPDEC_MINB="${STRATA_EXPDEC_MINB:-2}" STRATA_EXPDEC_DOWN="${STRATA_EXPDEC_DOWN:-1}" STRATA_EXPDEC_DR="${STRATA_EXPDEC_DR:-4}" STRATA_EXPDEC_DRB="${STRATA_EXPDEC_DRB:-0}" STRATA_W32_FDOT2="${STRATA_W32_FDOT2:-1}" STRATA_RDNA_KQ_GFX1030="${STRATA_RDNA_KQ_GFX1030:-1}" STRATA_MULTI_BLOCK_ARGMAX="${STRATA_MULTI_BLOCK_ARGMAX:-1}" STRATA_ARGMAX_ROWS="${STRATA_ARGMAX_ROWS:-1}" STRATA_EXPDEC_GSW_KQ="${STRATA_EXPDEC_GSW_KQ:-1}"; fi   # 06.12.: the EXPDEC expert kernels (adopt-stack.sh); STRATA_EXPDEC=0 turns them off
+# 23.12.: MINB 4 -> 2 + GSW_KQ=1 - the owner's own adopted posture (~/.notensor-dev/q40-setup.json) and the 20.12. records'
+# recommendation (benches/expdec-minb-ab-20261220: 448 cells bitwise identical, 2 never worse on the IQ mix, fixes the Q4_K
+# T=1 loss; benches/expdec-gsw-20261220: GSW_KQ=1 fuses the K-quant gate/up, a pure win); a fresh user's config had the stale 4
+
+# Apply cached autotune winning env flags (unless STRATA_AUTOTUNE_APPLY=0); caller env always wins.
+if [ "${STRATA_AUTOTUNE_APPLY:-1}" != "0" ]; then
+  _autotune_cache="${NOTENSOR_STATE_DIR:-$HOME/.notensor}/autotune"
+  _autotune_env="$(PYTHONPATH="$TERMINAL" "$PY_BIN" -m strata_control.autotune_flags --print-winning-env --cache-dir "$_autotune_cache" --mode "$MODE" 2>/dev/null || true)"
+  if [ -n "$_autotune_env" ]; then
+    while IFS= read -r _at_line; do
+      if [[ "$_at_line" =~ ^[A-Z_][A-Z0-9_]*=.*$ ]]; then
+        _at_key="${_at_line%%=*}"
+        _at_val="${_at_line#*=}"
+        if [ -z "${!_at_key+x}" ]; then
+          export "${_at_key}=${_at_val}"
+        fi
+      fi
+    done <<< "$_autotune_env"
+  fi
+  unset _autotune_cache _autotune_env _at_line _at_key _at_val
+fi
 
 case $MODE in
   parallel)
@@ -1315,12 +1777,31 @@ for f in "$CFG"; do
      "$f" > "$f.abs" && mv "$f.abs" "$f"
 done
 mkdir -p logs   # the server and the engine write <root>/logs/*.log; a clean tree has no logs/ and the serve crashed on it
+# default port comes from the derived config's "port" field (falling back to PORT=23420); -p / --port always wins
+if [ -z "$PORT_EXPLICIT" ]; then
+  _cfg_port=$(jq -r '.port // empty' "$CFG" 2>/dev/null || true)
+  if [[ "$_cfg_port" =~ ^[0-9]+$ ]] && [ "$_cfg_port" -ge 1 ] && [ "$_cfg_port" -le 65535 ]; then
+    PORT=$_cfg_port
+  fi
+fi
 if [ -n "${NOTENSOR_DRY_RUN:-}" ]; then
-  echo "[dry-run] notstrata $MODE: port $PORT, config $CFG"
+  echo "[dry-run] notstrata $FAM_PRESET: port $PORT, config $CFG"
   # only its own: every derived config under /tmp used to be removed here, a live serve's among them - the server re-reads
   # its config (Settings), so a dry-run run anywhere on the box while a serve loaded or served killed it (09.12., twice)
   trap '[ -n "${CFG:-}" ] && rm -f -- "$CFG"' EXIT
   jq -r '"[dry-run] exe \(.exe)\n[dry-run] model \(.model_name // "-") | tokenizer \(.tokenizer // "-") | sampling \(.sampling // {} | tojson)\n[dry-run] args \(.args | join(" "))"' "$CFG"
+  # the exact server command line a real launch would exec (the config file is this dry run's own, removed on exit)
+  _RUN=$REPO_ROOT/$SERVE_RUN_DIR; [ "$MODE" = q40 ] && _RUN=$Q4RUN
+  echo "[dry-run] launch  cd $_RUN && $PY_BIN -m serve.server --engine strata --config $CFG --port $PORT --host $HOST${APIKEY:+ --api-key ***}"
+  if [ -n "$FAM" ]; then
+    jq -r '"[dry-run] family \(.family) | draft \(((.args | index("--draft")) // (.args | index("--dmtp5"))) as $i | if $i == null then "off" else "on" end) | vision \(((.args | index("--mmproj")) // (.args | index("--vision"))) as $i | if $i == null then "off" else "in-process" end) | env \(.env | tojson) | log \(.log // "-")"' "$CFG"
+    jq . "$CFG" | sed 's/^/[dry-run]   /'   # the family configs are short: the whole derived run config, as the server will read it
+    _busy=$(fam_gpu_busy)
+    if [ -n "$_busy" ]; then
+      warn "another engine holds the GPU - a real launch refuses this one unless NOTENSOR_ALLOW_GPU_SHARE=1:"
+      echo "$_busy" | sed 's/^/          /'
+    fi
+  fi
   exit 0
 fi
 # busy: a listener, or a serve still loading towards this port (it binds only after the weights are in, a minute or
@@ -1332,7 +1813,30 @@ fi
 if ss -ltnH "sport = :$PORT" 2>/dev/null | awk -v h="${HOST}" '$4 !~ /\*/ && $4 !~ /^\[::\]/ && $4 !~ /0\.0\.0\.0/ { sub(/:.*/, "", $4); if ($4 == h || h == "0.0.0.0") found = 1 } END { exit !found }' \
    || ss -ltnH "sport = :$PORT" 2>/dev/null | awk '$4 ~ /\*:|0\.0\.0\.0:|\[::\]:/ { found = 1 } END { exit !found }' \
    || pgrep -f "serve\.server .*--port $PORT( |$)" >/dev/null 2>&1; then
-  die "notstrata $MODE: port $PORT is busy - free it: 'notstrata stop' (or 'notstrata heal'), or pick another port: notstrata $MODE -p <port>.  Updating instead?  docs/UPDATE.md - the step-by-step reload (build first, then stop, start, verify)"
+  die "notstrata $FAM_PRESET: port $PORT is busy - free it: 'notstrata stop' (or 'notstrata heal'), or pick another port: notstrata $FAM_PRESET -p <port>.  Updating instead?  docs/UPDATE.md - the step-by-step reload (build first, then stop, start, verify)"
+fi
+# the engine families take the whole card: another engine's --serve process (any family's - the patterns never match this
+# launcher's own command line, and repo_pids skips our own pids) refuses the launch unless NOTENSOR_ALLOW_GPU_SHARE=1
+if [ -n "$FAM" ] && [ "${NOTENSOR_ALLOW_GPU_SHARE:-}" != "1" ]; then
+  _busy=$(fam_gpu_busy)
+  if [ -n "$_busy" ]; then
+    die "notstrata $FAM_PRESET: another engine holds the GPU - stop it first ('notstrata stop' stops every engine of this repo, a serve of yours included), or set NOTENSOR_ALLOW_GPU_SHARE=1 to share the card:"$'\n'"$_busy"
+  fi
+fi
+# 23.12. (abrel F15): the q40 postures got no such refusal - `notstrata q40-1m` beside another engine loaded the
+# whole model and died on "session state allocation failed" (the owner's launch, 20:40). The 512K/1M postures take the
+# whole card: refuse like the families; the 256K one may still fit beside a small serve: warn and go on.
+if [ -z "$FAM" ] && [ "${NOTENSOR_ALLOW_GPU_SHARE:-}" != "1" ] && [ "${MODE:-}" = serve ] && [ "${Q4_CFG_VARIANT:-}" != "" ]; then
+  _busy=$(fam_gpu_busy)
+  if [ -n "$_busy" ]; then
+    if [ "$Q4_CFG_VARIANT" = "-1m" ] || [ "$Q4_CFG_VARIANT" = "-512k" ]; then
+      die "notstrata q40${Q4_CFG_VARIANT}: another engine holds the GPU - the ${Q4_CFG_VARIANT#-} posture takes the whole card; stop it first ('notstrata stop' stops every engine of this repo, a serve of yours included), or set NOTENSOR_ALLOW_GPU_SHARE=1:
+$_busy"
+    else
+      warn "another engine holds the GPU - a 256K serve may not fit beside it (NOTENSOR_ALLOW_GPU_SHARE=1 silences this):
+$_busy"
+    fi
+  fi
 fi
 # the release notice (the owner, 07.12.: ONE deterministic what's-new line to the first request after an update):
 # the exact tag at the serve tree's HEAD and its notes - the release commit's `Notes:` line, else its subject
@@ -1348,7 +1852,7 @@ if [ -n "$NOTENSOR_RELEASE" ]; then
   fi
   export NOTENSOR_RELEASE NOTENSOR_RELEASE_NOTES
 fi
-export NOTENSOR_LAUNCH_MODE="$MODE" NOTENSOR_LAUNCH_PORT="$PORT"
+export NOTENSOR_LAUNCH_MODE="$FAM_PRESET" NOTENSOR_LAUNCH_PORT="$PORT"   # the full preset for the engine families: update-serve.sh relaunches exactly it
 # NOTENSOR_CORE_MIB=<n>: the serve's core-dump ceiling in MiB - default 0, no core at all.  The 13.12. 23:16. freeze:
 # the engine's SIGABRT made systemd-coredump spend 14.8 GiB of RAM and 5m41s compressing its ~24 GiB core, and hit
 # ENOSPC on the 96 %-full root - a core this size is a second disaster, not evidence (the engine's log is the evidence;
@@ -1358,6 +1862,19 @@ export NOTENSOR_LAUNCH_MODE="$MODE" NOTENSOR_LAUNCH_PORT="$PORT"
 ulimit -c $((NOTENSOR_CORE_MIB * 1024)) 2>/dev/null || ulimit -c 0 2>/dev/null || true
 # the launch identity: exactly which model files this serve reads (the owner, 12.13.: "so i can know 100%
 # that e.g. swift will be used"). $CFG is the fully-substituted derived config - print what it launches.
+echo "[notstrata] launching: mode=$FAM_PRESET port=$PORT"
+if [ -n "$FAM" ]; then
+  # the engine families' identity: the files the engine reads and the switches it was given
+  jq -r '"[notstrata]   model    \(.model_name // "-")  (family \(.family))",
+         "[notstrata]   engine   \(.exe)",
+         "[notstrata]   files    \((.args | index("--model")) as $i | .args[$i+1])",
+         "[notstrata]   drafter  \(((.args | index("--draft")) // (.args | index("--dmtp5"))) as $i | if $i == null then "off" else .args[$i+1] end)",
+         "[notstrata]   vision   \(((.args | index("--mmproj")) // (.args | index("--vision"))) as $i | if $i == null then "off" else (.args[$i+1] + "  (in-process, CPU encoder)") end)",
+         "[notstrata]   context  \(((.args | index("--capacity")) // (.args | index("--ctx"))) as $i | if $i == null then "-" else .args[$i+1] end)"' "$CFG" 2>/dev/null || true
+  if [ "$FAM" = nemochonk ]; then
+    echo "[notstrata]   note: NemoChonk fills a 47 GiB expert store before READY - the startup can take many minutes; the port $PORT binds only then"
+  fi
+else
 echo "[notstrata] launching: mode=$MODE port=$PORT"
 jq -r '"[notstrata]   model    \(.model_name // "-")",
        "[notstrata]   engine   \(.exe)",
@@ -1366,5 +1883,6 @@ jq -r '"[notstrata]   model    \(.model_name // "-")",
        "[notstrata]   engram   \((.args | index("--ple-gguf")) as $i | if $i == null then "-" else .args[$i+1] end)",
        "[notstrata]   drafter  \((.args | index("--draft-model")) as $i | if $i == null then "-" else .args[$i+1] end)",
        "[notstrata]   context  \((.args | index("--max-context")) as $i | if $i == null then "-" else .args[$i+1] end)"' "$CFG" 2>/dev/null || true
+fi
 if [ "$MODE" = q40 ]; then cd "$Q4RUN" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}; fi
 cd "$SERVE_RUN_DIR" && exec "$PY_BIN" -m serve.server --engine strata --config "$CFG" --port "$PORT" --host "$HOST" ${APIKEY:+--api-key "$APIKEY"}

@@ -1,0 +1,44 @@
+# rocBLAS solution indices for the prompt path's FP16-out GEMMs (nemochonk geometry); valid for this architecture and rocBLAS build only.
+# rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
+# solution: rocBLAS's solution index, or `default` where its own choice measured best at that bucket.
+# 24.12. (lead): RE-TUNED on silicon against the rocBLAS the engines actually load (dist-linux-rdna12-7202007ee, lib sha16
+# 76a286461816ba05) with the fork's tune_rocblas (--min-gain 1.05, 8 shapes x T=256..2048). The previous rows were measured on
+# lib 5b94a883ea0a6069 and their header hash widened without re-measuring; the fresh sweep found 12/32 indices unchanged, 14
+# Loads ONLY on the rocBLAS it was tuned on (lib sha16 76a286461816ba05 = the source-built dist the release bundle ships, 25.12.);
+# the retired 5b94a883ea0a6069 blob (19.12.) was dropped from the header: its rows were never measured on it.
+# tuned-on: 76a286461816ba05
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30
+# pointing at a DIFFERENT Tensile kernel on this lib, 6 rows where rocBLAS's default wins (kept as explicit `default` rows - they
+# bound their neighbouring T buckets, do not omit them: the loader snaps a T to the nearest row).
+f16o 768 4096 768 256 -1086326370   #  0.638787 0.129773 ms (4.92x) [re-tuned 24.12.]
+f16o 3072 1536 3072 256 -1086326315   # GDP_o 0.3146 0.13688 ms (2.30x) [re-tuned 24.12.]
+f16o 3072 4096 3072 256 -1086326315   # DSA_o 0.444987 0.347587 ms (1.28x) [re-tuned 24.12.]
+f16o 3072 12288 3072 256 default   #  1.0466 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 4096 768 4096 256 -1086326281   #  0.124493 0.102773 ms (1.21x) [re-tuned 24.12.]
+f16o 4096 3072 4096 256 -1086326281   # DSA_q 0.53156 0.376893 ms (1.41x) [re-tuned 24.12.]
+f16o 12288 3072 12288 256 -1086326313   # FFN_up 3.42955 0.829533 ms (4.13x) [re-tuned 24.12.]
+f16o 16896 3072 16896 256 -1086326504   # GDP_qkv 1.12095 1.05785 ms (1.06x) [re-tuned 24.12.]
+f16o 768 4096 768 512 -1086326318   #  0.218667 0.205053 ms (1.07x) [re-tuned 24.12.]
+f16o 3072 1536 3072 512 -1086326299   # GDP_o 0.305733 0.236067 ms (1.30x) [re-tuned 24.12.]
+f16o 3072 4096 3072 512 -1086326283   # DSA_o 0.641973 0.60892 ms (1.05x) [re-tuned 24.12.]
+f16o 3072 12288 3072 512 default   #  1.82639 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 4096 768 4096 512 -1086326513   #  0.17828 0.15932 ms (1.12x) [re-tuned 24.12.]
+f16o 4096 3072 4096 512 -1086326281   # DSA_q 0.9366 0.605187 ms (1.55x) [re-tuned 24.12.]
+f16o 12288 3072 12288 512 -1086326281   # FFN_up 1.84073 1.51048 ms (1.22x) [re-tuned 24.12.]
+f16o 16896 3072 16896 512 default   #  1.98311 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 768 4096 768 1024 -1086326315   #  0.37096 0.352 ms (1.05x) [re-tuned 24.12.]
+f16o 3072 1536 3072 1024 default   #  0.430133 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 3072 4096 3072 1024 -1086326281   # DSA_o 1.22149 1.09701 ms (1.11x) [re-tuned 24.12.]
+f16o 3072 12288 3072 1024 -1086326283   # FFN_dn 4.27152 3.49856 ms (1.22x) [re-tuned 24.12.]
+f16o 4096 768 4096 1024 -1086326504   #  0.28688 0.27104 ms (1.06x) [re-tuned 24.12.]
+f16o 4096 3072 4096 1024 -1086326504   # DSA_q 1.44403 1.0598 ms (1.36x) [re-tuned 24.12.]
+f16o 12288 3072 12288 1024 -1086326283   # FFN_up 3.23944 2.83311 ms (1.14x) [re-tuned 24.12.]
+f16o 16896 3072 16896 1024 -1086326283   # GDP_qkv 4.13381 3.91648 ms (1.06x) [re-tuned 24.12.]
+f16o 768 4096 768 2048 default   #  0.61328 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 3072 1536 3072 2048 -1086326504   # GDP_o 1.08991 0.775667 ms (1.41x) [re-tuned 24.12.]
+f16o 3072 4096 3072 2048 -1086326283   # DSA_o 2.40675 2.04736 ms (1.18x) [re-tuned 24.12.]
+f16o 3072 12288 3072 2048 -1086326299   # FFN_dn 7.41796 6.55401 ms (1.13x) [re-tuned 24.12.]
+f16o 4096 768 4096 2048 default   #  0.52064 ms (rocBLAS's own choice measured best; bounds the neighbouring buckets)
+f16o 4096 3072 4096 2048 -1086326283   # DSA_q 2.26191 1.96273 ms (1.15x) [re-tuned 24.12.]
+f16o 12288 3072 12288 2048 -1086326283   # FFN_up 6.03968 5.63097 ms (1.07x) [re-tuned 24.12.]
+f16o 16896 3072 16896 2048 -1086326283   # GDP_qkv 8.16301 7.76864 ms (1.05x) [re-tuned 24.12.]

@@ -18,11 +18,15 @@
 // (chains of 32 terms joined per slice, the running rescale), so the output differs from `qsa_decode_attn_batch` by
 // rounding (~1e-6 of the scale).  qsa_prompt_attn_parity bounds it against FP64 and against the old kernel on gfx103x.
 // STRATA_NO_WAVE32_PATTN=1 keeps the old kernel (no rebuild); wave64 devices keep it as well.
+// STRATA_W32_QPACK (NVFP4 pools only, default ON; "0" turns it off): the fdot2 kernel's scores hold the Q of one 16-dim group for
+// all G heads in registers across the head sweep instead of re-reading it from shared memory per head - the same
+// dot chain, bit for bit (see score_row_qpack).
 #include "strata/core/emulate.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #if defined(__HIPCC__)
 #include "nvfp4_rdna2.cuh"
+#include "nvfp4_kdec_lean.cuh"
 #endif
 
 #include <cuda_fp16.h>
@@ -72,6 +76,24 @@ __device__ __forceinline__ int after(float x) {
     int z;
     asm("v_and_b32 %0, %1, 0" : "=v"(z) : "v"(x));
     return z;
+}
+// after() of every s[0..GG-1] at once: one v_and_b32 with GG register inputs, so the scheduler can only place it
+// after all GG heads' chains (their scale FMAs) - and whatever carries it (the next group's Q reads in the QPACK
+// scores) cannot overlap one group's registers with the next's.  G != 8 falls back to a chain (not the live geometry).
+template <int GG>
+__device__ __forceinline__ int after_all(const float* s) {
+    uint32_t z = __float_as_uint(s[GG - 1]);
+#pragma unroll
+    for (int h = GG - 2; h >= 0; --h) z |= __float_as_uint(s[h]);
+    int r;
+    asm("v_and_b32 %0, %1, 0" : "=v"(r) : "v"(z));
+    return r;
+}
+template <>
+__device__ __forceinline__ int after_all<8>(const float* s) {
+    int r;
+    asm("v_and_b32 %0, %8, 0" : "=v"(r) : "v"(s[0]), "v"(s[1]), "v"(s[2]), "v"(s[3]), "v"(s[4]), "v"(s[5]), "v"(s[6]), "v"(s[7]));
+    return r;
 }
 
 // p.v: the fp16 V value (a half of the packed dword `h2`) times the fp32 weight, fused by v_fma_mix_f32 - the same
@@ -152,8 +174,20 @@ __global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* 
     ids += (size_t) qi * cap;
     const int n = __ldg(steps + (size_t) qi * kStepCount + kStepWidth);
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+#if defined(__HIPCC__) && STRATA_NVFP4_HAS_FDOT2
+    for (int i = t; i < G * HD / 4; i += THREADS) {
+        const float4 f = reinterpret_cast<const float4*>(q)[i];
+        const __half2 h0 = __floats2half2_rn(f.x, f.y);
+        const __half2 h1 = __floats2half2_rn(f.z, f.w);
+        uint2 u;
+        u.x = __builtin_bit_cast(uint32_t, h0);
+        u.y = __builtin_bit_cast(uint32_t, h1);
+        reinterpret_cast<uint2*>(&S.q[0][0])[i] = u;
+    }
+#else
     for (int i = t; i < G * HD / 4; i += THREADS)
         reinterpret_cast<float4*>(&S.q[0][0])[i] = reinterpret_cast<const float4*>(q)[i];
+#endif
 
     // the pool row (K and V share it) of cell c of this query's selection; -1 past the selection or for a block the
     // KV streaming left non-resident (its cells are masked: weight 0, as in the decode kernel)
@@ -182,6 +216,26 @@ __global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* 
         float sp[G];
 #pragma unroll
         for (int h = 0; h < G; ++h) sp[h] = 0.0f;
+#if defined(__HIPCC__) && STRATA_NVFP4_HAS_FDOT2
+        const uint32_t* qh_base = reinterpret_cast<const uint32_t*>(&S.q[0][0]);
+        const int qoff_h2 = qoff >> 1;
+        uint4 qv = *reinterpret_cast<const uint4*>(qh_base + qoff_h2);
+        uint4 nv = *reinterpret_cast<const uint4*>(qh_base + qoff_h2 + HD / 2);
+#pragma unroll
+        for (int i = 0; i < KPS * G; ++i) {
+            const int g8 = i / G, h = i % G, in = i + 2, gn = in / G, hn = in % G;
+            float a = sp[h];
+            a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(qv.x), nvfp4::u32_to_fp16x2(kd[g8][0]), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(qv.y), nvfp4::u32_to_fp16x2(kd[g8][1]), a);
+            a = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(qv.z), nvfp4::u32_to_fp16x2(kd[g8][2]), a);
+            sp[h] = nvfp4::nvfp4_fdot2(nvfp4::u32_to_fp16x2(qv.w), nvfp4::u32_to_fp16x2(kd[g8][3]), a);
+            qv = nv;
+            if (in < KPS * G) {
+                const int qn = hn * (HD / 2) + gn * 4 + qoff_h2 + after(sp[h]);
+                nv = *reinterpret_cast<const uint4*>(qh_base + qn);
+            }
+        }
+#else
         float4 qa, qb, na, nb;   // q of (group, head) i and i + 1: S.q[head][sl * SLICE + group * 8 .. +7]
         qa = *reinterpret_cast<const float4*>(&S.q[0][0] + qoff);
         qb = *reinterpret_cast<const float4*>(&S.q[0][0] + qoff + 4);
@@ -212,6 +266,7 @@ __global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* 
                 nb = *reinterpret_cast<const float4*>(&S.q[0][0] + qn + 4);
             }
         }
+#endif
 #pragma unroll
         for (int h = 0; h < G; ++h) s[h] += sp[h];
         };
@@ -390,7 +445,17 @@ __device__ __forceinline__ uint32_t h2_to_u32(nvfp4::fp16x2_t v) {
     return u;
 }
 
-template <int NWT, int MR, bool NVFP4>
+enum class W32KvMode { Fp16, Nvfp4, Int8 };
+
+__device__ __forceinline__ nvfp4::fp16x2_t i8x2_to_fp16x2(uint32_t w) {
+    const int a = static_cast<int8_t>(w & 0xffu);
+    const int b = static_cast<int8_t>((w >> 8) & 0xffu);
+    return (nvfp4::fp16x2_t){static_cast<_Float16>(a), static_cast<_Float16>(b)};
+}
+
+// QPACK (L1' of docs/dev-log/attend-plan/PLAN.md 4d): the NVFP4 scores with Q pre-packed per 16-dim group in VGPR.
+// The default (false) is the shipped kernel, unchanged.
+template <int NWT, int MR, W32KvMode MODE, bool QPACK = false, bool KDEC = false>
 __global__ void __launch_bounds__(NWT * 32)
 prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
                              const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
@@ -462,6 +527,31 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
     auto score_g16_nvfp4 = [&](uint32_t w0, uint32_t w1, float sc, int qoff_h2, float* s) {
         uint4 qa = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2);
         uint4 qb = *reinterpret_cast<const uint4*>(&S.q[0][0] + qoff_h2 + 4);
+        if constexpr (KDEC) {   // L1'' (STRATA_W32_KDEC): one 12-VALU decode a word, the same fp16 bits as the four
+            // unpacks (H-L1k-decode.md §4), decoded once a group; the chain below is the shipped one
+            const nvfp4::kdec::Word8 k0 = nvfp4::kdec::kdec8_lean(w0), k1 = nvfp4::kdec::kdec8_lean(w1);
+            nvfp4::fp16x2_t kk[8];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { kk[i] = nvfp4::u32_to_fp16x2(k0.v[i]); kk[4 + i] = nvfp4::u32_to_fp16x2(k1.v[i]); }
+            for (int h = 0; h < G; ++h) {
+                float a = 0.0f;
+                a = nvfp4::nvfp4_fdot2(kk[0], nvfp4::u32_to_fp16x2(qa.x), a);
+                a = nvfp4::nvfp4_fdot2(kk[1], nvfp4::u32_to_fp16x2(qa.y), a);
+                a = nvfp4::nvfp4_fdot2(kk[2], nvfp4::u32_to_fp16x2(qa.z), a);
+                a = nvfp4::nvfp4_fdot2(kk[3], nvfp4::u32_to_fp16x2(qa.w), a);
+                a = nvfp4::nvfp4_fdot2(kk[4], nvfp4::u32_to_fp16x2(qb.x), a);
+                a = nvfp4::nvfp4_fdot2(kk[5], nvfp4::u32_to_fp16x2(qb.y), a);
+                a = nvfp4::nvfp4_fdot2(kk[6], nvfp4::u32_to_fp16x2(qb.z), a);
+                a = nvfp4::nvfp4_fdot2(kk[7], nvfp4::u32_to_fp16x2(qb.w), a);
+                s[h] = fmaf(a, sc, s[h]);
+                if (h + 1 < G) {
+                    const int qn = (h + 1) * (HD / 2) + qoff_h2 + after(s[h]);
+                    qa = *reinterpret_cast<const uint4*>(&S.q[0][0] + qn);
+                    qb = *reinterpret_cast<const uint4*>(&S.q[0][0] + qn + 4);
+                }
+            }
+            return;
+        }
 #pragma unroll
         for (int h = 0; h < G; ++h) {
             float a = 0.0f;
@@ -482,6 +572,62 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
         }
     };
 
+    // QPACK: one 16-dim group of the lane's key against all G heads, the group's Q of every head (G x 8 half2 = 64
+    // VGPR) read from S.q ONCE per group at compile-time offsets, and the group's 8 K nibble pairs decoded once for the
+    // 8 heads.  Per head the chain is the one score_g16_nvfp4 runs - 8 dots from +0.0f over the 16 dims in d order, then
+    // the group's scale FMA into s[h] - so the scores are the same bits as the shipped form; only the Q traffic changes
+    // (per key: 256 ds_read_b128 against 32 b128 + 448 ds_read2, 349 lgkmcnt waits, 384 index adds).
+    // The reads carry `after_all(s) << 2`: 0 at run time, opaque to the optimizer (the scheduler hoists every plain
+    // LDS read of an unrolled body into one block otherwise), known to be a multiple of 4 words, so each read is
+    // 16-B aligned and lowers to ds_read_b128 (the bare opaque zero of the shipped form makes the compiler split the
+    // read into two ds_read2_b32); and it depends on all G heads' FMAs, so the next group's reads wait for the whole
+    // head sweep.  On the last head's sum alone the scheduler overlaps two groups (128 VGPR of Q: 238 VGPR, 4 waves
+    // a SIMD); on all G heads it issues each head's two reads just ahead of its dots from one address register -
+    // 146 VGPR (6 waves a SIMD by the VGPR bound), 149 lgkmcnt waits and no index add a key (clang 24, -O2).
+    auto score_row_qpack = [&](const u32x4* kp, const uint32_t* sp, float* s) {
+        const uint32_t* qb = &S.q[0][0];
+        const uint32_t scw[4] = {sp[0], sp[1], sp[2], sp[3]};   // 16 UE4M3FN bytes: 4 groups a dword
+        u32x4 kw[8];                                            // the row's 128 E2M1 bytes: 16 groups x 2 words
+#pragma unroll
+        for (int i = 0; i < 8; ++i) kw[i] = kp[i];
+#pragma unroll
+        for (int g = 0; g < HD / 16; ++g) {
+            const int zb = g ? after_all<G>(s) << 2 : 0;       // a multiple of 4 words: 16-B aligned to the optimizer
+            uint4 qh[G][2];                                     // S.q[h][g * 8 .. g * 8 + 7]
+#pragma unroll
+            for (int h = 0; h < G; ++h) {
+                qh[h][0] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + zb);
+                qh[h][1] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + 4 + zb);
+            }
+            const uint32_t w0 = kw[g >> 1][(g & 1) * 2], w1 = kw[g >> 1][(g & 1) * 2 + 1];
+            const float sc = nvfp4::nvfp4_ue4m3_to_f32(scw[g >> 2] >> (8 * (g & 3)));
+            nvfp4::fp16x2_t k2[8];
+            if constexpr (KDEC) {   // L1'': one decode a word instead of four unpacks, the same fp16 bits
+                const nvfp4::kdec::Word8 k0 = nvfp4::kdec::kdec8_lean(w0), k1 = nvfp4::kdec::kdec8_lean(w1);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) { k2[i] = nvfp4::u32_to_fp16x2(k0.v[i]); k2[4 + i] = nvfp4::u32_to_fp16x2(k1.v[i]); }
+            } else {
+                k2[0] = nvfp4::nvfp4_unpack2_fp16x2(w0);      k2[1] = nvfp4::nvfp4_unpack2_fp16x2(w0 >> 8);
+                k2[2] = nvfp4::nvfp4_unpack2_fp16x2(w0 >> 16); k2[3] = nvfp4::nvfp4_unpack2_fp16x2(w0 >> 24);
+                k2[4] = nvfp4::nvfp4_unpack2_fp16x2(w1);      k2[5] = nvfp4::nvfp4_unpack2_fp16x2(w1 >> 8);
+                k2[6] = nvfp4::nvfp4_unpack2_fp16x2(w1 >> 16); k2[7] = nvfp4::nvfp4_unpack2_fp16x2(w1 >> 24);
+            }
+#pragma unroll
+            for (int h = 0; h < G; ++h) {
+                float a = 0.0f;
+                a = nvfp4::nvfp4_fdot2(k2[0], nvfp4::u32_to_fp16x2(qh[h][0].x), a);
+                a = nvfp4::nvfp4_fdot2(k2[1], nvfp4::u32_to_fp16x2(qh[h][0].y), a);
+                a = nvfp4::nvfp4_fdot2(k2[2], nvfp4::u32_to_fp16x2(qh[h][0].z), a);
+                a = nvfp4::nvfp4_fdot2(k2[3], nvfp4::u32_to_fp16x2(qh[h][0].w), a);
+                a = nvfp4::nvfp4_fdot2(k2[4], nvfp4::u32_to_fp16x2(qh[h][1].x), a);
+                a = nvfp4::nvfp4_fdot2(k2[5], nvfp4::u32_to_fp16x2(qh[h][1].y), a);
+                a = nvfp4::nvfp4_fdot2(k2[6], nvfp4::u32_to_fp16x2(qh[h][1].z), a);
+                a = nvfp4::nvfp4_fdot2(k2[7], nvfp4::u32_to_fp16x2(qh[h][1].w), a);
+                s[h] = fmaf(a, sc, s[h]);
+            }
+        }
+    };
+
     const int nsteps = n > 0 ? (n + CSC - 1) / CSC : 0;
     __syncthreads();
     for (int st = 0; st < nsteps; ++st) {
@@ -491,10 +637,59 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
 #pragma unroll
         for (int h = 0; h < G; ++h) s[h] = 0.0f;
         if (r >= 0) {
-            if constexpr (NVFP4) {
+            if constexpr (MODE == W32KvMode::Int8) {
+                const uint32_t* qb = &S.q[0][0];
+                const int8_t* krow = p.k_q + (size_t) r * HD;
+                const uint16_t* srow = p.k_scale + (size_t) r * (HD / 64);
+#pragma unroll 1
+                for (int g64 = 0; g64 < HD / 64; ++g64) {
+                    const float sc = __half2float(__ushort_as_half(__ldg(srow + g64)));
+                    const u32x4* kp = reinterpret_cast<const u32x4*>(krow + g64 * 64);
+                    u32x4 kc[4];
+                    ldK(kp, kc);
+                    wait_loads(kc);
+                    float acc_g[G];
+#pragma unroll
+                    for (int h = 0; h < G; ++h) acc_g[h] = 0.0f;
+#pragma unroll
+                    for (int c16 = 0; c16 < 4; ++c16) {
+                        const int qbase = g64 * 32 + c16 * 8;
+                        const u32x4 kw = kc[c16];
+                        nvfp4::fp16x2_t k2[8];
+                        k2[0] = i8x2_to_fp16x2(kw[0]);
+                        k2[1] = i8x2_to_fp16x2(kw[0] >> 16);
+                        k2[2] = i8x2_to_fp16x2(kw[1]);
+                        k2[3] = i8x2_to_fp16x2(kw[1] >> 16);
+                        k2[4] = i8x2_to_fp16x2(kw[2]);
+                        k2[5] = i8x2_to_fp16x2(kw[2] >> 16);
+                        k2[6] = i8x2_to_fp16x2(kw[3]);
+                        k2[7] = i8x2_to_fp16x2(kw[3] >> 16);
+#pragma unroll
+                        for (int h = 0; h < G; ++h) {
+                            const int qn = h * (HD / 2) + qbase + after(acc_g[h]);
+                            const uint4 qa = *reinterpret_cast<const uint4*>(qb + qn);
+                            const uint4 qb4 = *reinterpret_cast<const uint4*>(qb + qn + 4);
+                            float a = acc_g[h];
+                            a = nvfp4::nvfp4_fdot2(k2[0], nvfp4::u32_to_fp16x2(qa.x), a);
+                            a = nvfp4::nvfp4_fdot2(k2[1], nvfp4::u32_to_fp16x2(qa.y), a);
+                            a = nvfp4::nvfp4_fdot2(k2[2], nvfp4::u32_to_fp16x2(qa.z), a);
+                            a = nvfp4::nvfp4_fdot2(k2[3], nvfp4::u32_to_fp16x2(qa.w), a);
+                            a = nvfp4::nvfp4_fdot2(k2[4], nvfp4::u32_to_fp16x2(qb4.x), a);
+                            a = nvfp4::nvfp4_fdot2(k2[5], nvfp4::u32_to_fp16x2(qb4.y), a);
+                            a = nvfp4::nvfp4_fdot2(k2[6], nvfp4::u32_to_fp16x2(qb4.z), a);
+                            acc_g[h] = nvfp4::nvfp4_fdot2(k2[7], nvfp4::u32_to_fp16x2(qb4.w), a);
+                        }
+                    }
+#pragma unroll
+                    for (int h = 0; h < G; ++h) s[h] = fmaf(acc_g[h], sc, s[h]);
+                }
+            } else if constexpr (MODE == W32KvMode::Nvfp4) {
                 const uint8_t* krow = p.k_nvfp4 + (size_t) r * NVFP4_ROW_BYTES;
                 const u32x4* kp = reinterpret_cast<const u32x4*>(krow);
                 const uint32_t* sp = reinterpret_cast<const uint32_t*>(krow + HD / 2);
+                if constexpr (QPACK) {
+                    score_row_qpack(kp, sp, s);
+                } else {
                 const uint32_t sc_a = sp[0], sc_b = sp[1], sc_c = sp[2], sc_d = sp[3];
                 auto run64 = [&](const u32x4& ka, const u32x4& kb, uint32_t sc4, int base_g) {
                     score_g16_nvfp4(ka[0], ka[1], nvfp4::nvfp4_ue4m3_to_f32(sc4),       (base_g + 0) * 8, s);
@@ -506,6 +701,7 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                 { u32x4 ka = kp[2], kb = kp[3]; run64(ka, kb, sc_b, 4); }
                 { u32x4 ka = kp[4], kb = kp[5]; run64(ka, kb, sc_c, 8); }
                 { u32x4 ka = kp[6], kb = kp[7]; run64(ka, kb, sc_d, 12); }
+                }
             } else {
                 const u32x4* krow = reinterpret_cast<const u32x4*>(p.k_pool + (size_t) r * HD);
                 u32x4 kd[KPS];
@@ -579,11 +775,20 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
         for (int c = 0; c < active; c += VP) {
             u32x4 vd[VP];
             uint32_t vnib[VP];
+            uint2 vq8[VP];
             nvfp4::fp16x2_t vsc[VP];
 #pragma unroll
             for (int j = 0; j < VP; ++j) {
                 const int rc = __builtin_amdgcn_readlane(r, c + j);
-                if constexpr (NVFP4) {
+                if constexpr (MODE == W32KvMode::Int8) {
+                    vq8[j] = make_uint2(0u, 0u);
+                    vsc[j] = (nvfp4::fp16x2_t){(_Float16)0.0f, (_Float16)0.0f};
+                    if (rc >= 0) {
+                        vq8[j] = *reinterpret_cast<const uint2*>(p.v_q + (size_t) rc * HD + lane * 8);
+                        const _Float16 scf = __ushort_as_half(__ldg(p.v_scale + (size_t) rc * (HD / 64) + (lane >> 3)));
+                        vsc[j] = (nvfp4::fp16x2_t){scf, scf};
+                    }
+                } else if constexpr (MODE == W32KvMode::Nvfp4) {
                     vnib[j] = 0u;
                     vsc[j] = (nvfp4::fp16x2_t){(_Float16)0.0f, (_Float16)0.0f};
                     if (rc >= 0) {
@@ -610,12 +815,25 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                     pw[hg * 4 + 3] = px.w;
                 }
                 nvfp4::fp16x2_t vp[8];
+                nvfp4::kdec::Word8 va, vb;
+                if constexpr (MODE == W32KvMode::Nvfp4 && KDEC) { va = nvfp4::kdec::kdec8_lean(vnib[j]); vb = nvfp4::kdec::kdec8_lean(vnib[j + 1]); }   // L1''
 #pragma unroll
                 for (int w = 0; w < 4; ++w) {
                     uint32_t au, bu;
-                    if constexpr (NVFP4) {
-                        const nvfp4::fp16x2_t a = nvfp4::nvfp4_unpack2_fp16x2(vnib[j] >> (w * 8)) * vsc[j];
-                        const nvfp4::fp16x2_t b = nvfp4::nvfp4_unpack2_fp16x2(vnib[j + 1] >> (w * 8)) * vsc[j + 1];
+                    if constexpr (MODE == W32KvMode::Int8) {
+                        const uint32_t pa = (w < 2) ? (vq8[j].x >> (w * 16)) : (vq8[j].y >> ((w - 2) * 16));
+                        const uint32_t pb = (w < 2) ? (vq8[j + 1].x >> (w * 16)) : (vq8[j + 1].y >> ((w - 2) * 16));
+                        au = h2_to_u32(i8x2_to_fp16x2(pa) * vsc[j]);
+                        bu = h2_to_u32(i8x2_to_fp16x2(pb) * vsc[j + 1]);
+                    } else if constexpr (MODE == W32KvMode::Nvfp4) {
+                        nvfp4::fp16x2_t a, b;
+                        if constexpr (KDEC) {   // the same fp16 values as the two unpacks, one decode a word
+                            a = nvfp4::u32_to_fp16x2(va.v[w]) * vsc[j];
+                            b = nvfp4::u32_to_fp16x2(vb.v[w]) * vsc[j + 1];
+                        } else {
+                            a = nvfp4::nvfp4_unpack2_fp16x2(vnib[j] >> (w * 8)) * vsc[j];
+                            b = nvfp4::nvfp4_unpack2_fp16x2(vnib[j + 1] >> (w * 8)) * vsc[j + 1];
+                        }
                         au = h2_to_u32(a);
                         bu = h2_to_u32(b);
                     } else {
@@ -667,13 +885,13 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
     }
 }
 
-template <int NWT, int MR, bool NVFP4>
-bool launch_w32_fdot2(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
-                      const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+template <int NWT, int MR, W32KvMode MODE, bool QPACK, bool KDEC>
+bool launch_w32_fdot2_kernel(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                             const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
     const float scale = 1.0f / sqrtf((float) HD);
     for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
-        prompt_attn_w32_fdot2_kernel<NWT, MR, NVFP4><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+        prompt_attn_w32_fdot2_kernel<NWT, MR, MODE, QPACK, KDEC><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
             q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
             scale, attn + q0 * s.n_head * HD, (int) cap);
     }
@@ -683,6 +901,29 @@ bool launch_w32_fdot2(const float* q, const QsaAttnPools& pools, const int32_t* 
         std::exit(1);
     }
     return true;
+}
+
+// STRATA_W32_QPACK selects the Q pre-packed form (L1') for the NVFP4 pools: default ON (bitwise and 1.31x, 22.12.);
+// "0" keeps the pre-L1' kernel.  Read once, like STRATA_W32_FDOT2 below.  The fp16/int8 kernels ignore QPACK/KDEC.
+template <int NWT, int MR, W32KvMode MODE>
+bool launch_w32_fdot2(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                      const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
+    static const bool qpack = [] {
+        const char* v = std::getenv("STRATA_W32_QPACK");   // default ON (owner, 22.12. 21:3x: bitwise and 1.31x): "0" turns it off
+        return v == nullptr || v[0] == '\0' || std::strcmp(v, "0") != 0;
+    }();
+    // STRATA_W32_KDEC=1 (L1''): K and V decoded by nvfp4_kdec_lean.cuh's kdec8_lean (12 VALU a word against 33-34 here),
+    // the same fp16 bits - composes with QPACK; default ON (bitwise); "0" keeps the engine decode.
+    static const bool kdec = [] {
+        const char* v = std::getenv("STRATA_W32_KDEC");   // default ON (owner, 22.12. 21:3x: bitwise, 1.49x with QPACK): "0" turns it off
+        return v == nullptr || v[0] == '\0' || std::strcmp(v, "0") != 0;
+    }();
+    if constexpr (MODE == W32KvMode::Nvfp4) {
+        if (qpack && kdec) return launch_w32_fdot2_kernel<NWT, MR, MODE, true, true>(q, pools, ids, steps, cap, s, attn, n_q, st);
+        if (qpack) return launch_w32_fdot2_kernel<NWT, MR, MODE, true, false>(q, pools, ids, steps, cap, s, attn, n_q, st);
+        if (kdec) return launch_w32_fdot2_kernel<NWT, MR, MODE, false, true>(q, pools, ids, steps, cap, s, attn, n_q, st);
+    }
+    return launch_w32_fdot2_kernel<NWT, MR, MODE, false, false>(q, pools, ids, steps, cap, s, attn, n_q, st);
 }
 #endif
 
@@ -711,12 +952,18 @@ bool qsa_prompt_attn_batch_w32(const float* q, const QsaAttnPools& pools, const 
     const bool pure_nvfp4 = pools.k_nvfp4 && pools.v_nvfp4 && !pools.k_pool && !pools.v_pool &&
                             !pools.k_q && !pools.v_q && !pools.k_q4 && !pools.v_q4;
     if (pure_nvfp4)
-        return fdot2_on ? launch_w32_fdot2<8, 1, true>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream)
+        return fdot2_on ? launch_w32_fdot2<8, 1, W32KvMode::Nvfp4>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream)
+                        : false;
+    const bool pure_int8 = pools.k_q && pools.v_q && pools.k_scale && pools.v_scale &&
+                           !pools.k_pool && !pools.v_pool && !pools.k_nvfp4 && !pools.v_nvfp4 &&
+                           !pools.k_q4 && !pools.v_q4;
+    if (pure_int8)
+        return fdot2_on ? launch_w32_fdot2<8, 1, W32KvMode::Int8>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream)
                         : false;
     const bool pure_fp16 = pools.k_pool && pools.v_pool && !pools.k_nvfp4 && !pools.v_nvfp4 &&
                            !pools.k_q && !pools.v_q && !pools.k_q4 && !pools.v_q4;
     if (!pure_fp16) return false;
-    if (fdot2_on) return launch_w32_fdot2<8, 1, false>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
+    if (fdot2_on) return launch_w32_fdot2<8, 1, W32KvMode::Fp16>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
     return launch_w32<8, 2>(q, pools, ids, steps, cap, s, attn, n_q, (cudaStream_t) stream);
 #else
     (void) q; (void) pools; (void) ids; (void) steps; (void) cap; (void) s; (void) attn; (void) n_q; (void) stream;

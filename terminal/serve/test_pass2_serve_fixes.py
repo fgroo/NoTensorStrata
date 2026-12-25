@@ -76,11 +76,13 @@ class TestModelsOpenAISchema6686(unittest.TestCase):
 
 
 class TestCheckModelFamilyAlias(unittest.TestCase):
-    def _svc(self, model_name: str, *, hy4: bool = False, inkling: bool = False, aliases=None):
+    def _svc(self, model_name: str, *, hy4: bool = False, inkling: bool = False, glimmer: bool = False, nemochonk: bool = False, aliases=None):
         tok = ByteTokenizer()
         eng = MockEngine(tok, "ok", max_context=4096)
         eng.hy4_engine = hy4
         eng.inkling_engine = inkling
+        eng.glimmer_engine = glimmer
+        eng.nemochonk_engine = nemochonk
         svc = Service(eng, tok, ChatTemplate(TERMINAL / "serve" / "chat_template.jinja"), model_name=model_name)
         if aliases:
             svc.set_aliases(aliases)
@@ -99,10 +101,34 @@ class TestCheckModelFamilyAlias(unittest.TestCase):
         self.assertIsNotNone(ink.check_model({"model": "inkling-2-mini-sq-20"}))
         self.assertIsNotNone(ink.check_model({"model": "hy4-flash"}))
 
+        glim = self._svc("muse-glimmer-1.5-30b-fq4", glimmer=True)
+        self.assertIsNone(glim.check_model({"model": "muse-glimmer-1.5-30b-fq4"}))
+        self.assertIsNone(glim.check_model({"model": "muse-glimmer-1.5-30b"}))
+        self.assertIsNone(glim.check_model({"model": "muse-glimmer-1.5"}))
+        self.assertIsNone(glim.check_model({"model": "muse-glimmer"}))
+        self.assertIsNone(glim.check_model({"model": "glimmer15"}))
+        self.assertIsNotNone(glim.check_model({"model": "muse-glimmer-1.5-30b-fq4-128k"}))
+        self.assertIsNotNone(glim.check_model({"model": "nemochonk-nano-95b-a7b-ultra"}))
+        self.assertIsNotNone(hy4.check_model({"model": "muse-glimmer-1.5-30b-fq4"}))
+
+        nemo = self._svc("nemochonk-nano-95b-a7b-ultra", nemochonk=True)
+        self.assertIsNone(nemo.check_model({"model": "nemochonk-nano-95b-a7b-ultra"}))
+        self.assertIsNone(nemo.check_model({"model": "nemochonk-nano-95b-a7b"}))
+        self.assertIsNone(nemo.check_model({"model": "nemochonk"}))
+        self.assertIsNotNone(nemo.check_model({"model": "nemochonk-nano-95b-a7b-compact"}))
+        self.assertIsNotNone(nemo.check_model({"model": "hy4-flash"}))
+        self.assertIsNotNone(hy4.check_model({"model": "nemochonk-nano-95b-a7b-ultra"}))
+
         # strict_model rejects family base aliases too
         hy4.strict_model = True
         self.assertIsNotNone(hy4.check_model({"model": "hy4-flash"}))
         self.assertIsNone(hy4.check_model({"model": "hy4-flash-sq-64"}))
+        glim.strict_model = True
+        self.assertIsNotNone(glim.check_model({"model": "muse-glimmer"}))
+        self.assertIsNone(glim.check_model({"model": "muse-glimmer-1.5-30b-fq4"}))
+        nemo.strict_model = True
+        self.assertIsNotNone(nemo.check_model({"model": "nemochonk"}))
+        self.assertIsNone(nemo.check_model({"model": "nemochonk-nano-95b-a7b-ultra"}))
 
 
 class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):

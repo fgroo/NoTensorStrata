@@ -1,0 +1,272 @@
+--- a/clang/lib/CodeGen/BackendUtil.cpp
++++ b/clang/lib/CodeGen/BackendUtil.cpp
+@@ -124,7 +124,7 @@
+ // Path and name of file used for profile generation
+ static std::string
+ getProfileGenName(const cl::LibraryOptionsContext &LibraryOptions,
+-                  const CodeGenOptions &CodeGenOpts) {
++                  const clang::CodeGenOptions &CodeGenOpts) {
+   std::string FileName =
+       CodeGenOpts.InstrProfileOutput.empty()
+           ? llvm::driver::getDefaultProfileGenName(LibraryOptions)
+@@ -139,7 +139,7 @@
+ class EmitAssemblyHelper {
+   CompilerInstance &CI;
+   DiagnosticsEngine &Diags;
+-  const CodeGenOptions &CodeGenOpts;
++  const clang::CodeGenOptions &CodeGenOpts;
+   const clang::TargetOptions &TargetOpts;
+   const LangOptions &LangOpts;
+   llvm::Module *TheModule;
+@@ -204,7 +204,7 @@
+   }
+ 
+ public:
+-  EmitAssemblyHelper(CompilerInstance &CI, CodeGenOptions &CGOpts,
++  EmitAssemblyHelper(CompilerInstance &CI, clang::CodeGenOptions &CGOpts,
+                      llvm::Module *M,
+                      IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS)
+       : CI(CI), Diags(CI.getDiagnostics()), CodeGenOpts(CGOpts),
+@@ -226,7 +226,7 @@
+ } // namespace
+ 
+ static SanitizerCoverageOptions
+-getSancovOptsFromCGOpts(const CodeGenOptions &CGOpts) {
++getSancovOptsFromCGOpts(const clang::CodeGenOptions &CGOpts) {
+   SanitizerCoverageOptions Opts;
+   Opts.CoverageType =
+       static_cast<SanitizerCoverageOptions::Type>(CGOpts.SanitizeCoverageType);
+@@ -252,7 +252,7 @@
+ }
+ 
+ static SanitizerBinaryMetadataOptions
+-getSanitizerBinaryMetadataOptions(const CodeGenOptions &CGOpts) {
++getSanitizerBinaryMetadataOptions(const clang::CodeGenOptions &CGOpts) {
+   SanitizerBinaryMetadataOptions Opts;
+   Opts.Covered = CGOpts.SanitizeBinaryMetadataCovered;
+   Opts.Atomics = CGOpts.SanitizeBinaryMetadataAtomics;
+@@ -264,7 +264,7 @@
+ // First of all, there is no point if -fdata-sections is off (expect for MachO,
+ // where this is not a factor). Also, on ELF this feature requires an assembler
+ // extension that only works with -integrated-as at the moment.
+-static bool asanUseGlobalsGC(const Triple &T, const CodeGenOptions &CGOpts) {
++static bool asanUseGlobalsGC(const Triple &T, const clang::CodeGenOptions &CGOpts) {
+   if (!CGOpts.SanitizeAddressGlobalsDeadStripping)
+     return false;
+   switch (T.getObjectFormat()) {
+@@ -287,7 +287,7 @@
+ }
+ 
+ static std::optional<llvm::CodeModel::Model>
+-getCodeModel(const CodeGenOptions &CodeGenOpts) {
++getCodeModel(const clang::CodeGenOptions &CodeGenOpts) {
+   unsigned CodeModel = llvm::StringSwitch<unsigned>(CodeGenOpts.CodeModel)
+                            .Case("tiny", llvm::CodeModel::Tiny)
+                            .Case("small", llvm::CodeModel::Small)
+@@ -426,16 +426,16 @@
+       convertDriverVectorLibraryToVectorLibrary(CodeGenOpts.getVecLib());
+ 
+   switch (CodeGenOpts.getSwiftAsyncFramePointer()) {
+-  case CodeGenOptions::SwiftAsyncFramePointerKind::Auto:
++  case clang::CodeGenOptions::SwiftAsyncFramePointerKind::Auto:
+     Options.SwiftAsyncFramePointer =
+         SwiftAsyncFramePointerMode::DeploymentBased;
+     break;
+ 
+-  case CodeGenOptions::SwiftAsyncFramePointerKind::Always:
++  case clang::CodeGenOptions::SwiftAsyncFramePointerKind::Always:
+     Options.SwiftAsyncFramePointer = SwiftAsyncFramePointerMode::Always;
+     break;
+ 
+-  case CodeGenOptions::SwiftAsyncFramePointerKind::Never:
++  case clang::CodeGenOptions::SwiftAsyncFramePointerKind::Never:
+     Options.SwiftAsyncFramePointer = SwiftAsyncFramePointerMode::Never;
+     break;
+   }
+@@ -496,7 +496,7 @@
+ }
+ 
+ static std::optional<GCOVOptions>
+-getGCOVOptions(const CodeGenOptions &CodeGenOpts, const LangOptions &LangOpts) {
++getGCOVOptions(const clang::CodeGenOptions &CodeGenOpts, const LangOptions &LangOpts) {
+   if (CodeGenOpts.CoverageNotesFile.empty() &&
+       CodeGenOpts.CoverageDataFile.empty())
+     return std::nullopt;
+@@ -515,7 +515,7 @@
+ }
+ 
+ static std::optional<InstrProfOptions>
+-getInstrProfOptions(const CodeGenOptions &CodeGenOpts,
++getInstrProfOptions(const clang::CodeGenOptions &CodeGenOpts,
+                     const LangOptions &LangOpts) {
+   if (!CodeGenOpts.hasProfileClangInstr())
+     return std::nullopt;
+@@ -528,7 +528,7 @@
+   return Options;
+ }
+ 
+-static void setCommandLineOpts(const CodeGenOptions &CodeGenOpts,
++static void setCommandLineOpts(const clang::CodeGenOptions &CodeGenOpts,
+                                vfs::FileSystem &VFS) {
+   SmallVector<const char *, 16> BackendArgs;
+   BackendArgs.push_back("clang"); // Fake program name.
+@@ -586,7 +586,7 @@
+     TM->setLargeDataThreshold(CodeGenOpts.LargeDataThreshold);
+ }
+ 
+-static OptimizationLevel mapToLevel(const CodeGenOptions &Opts) {
++static OptimizationLevel mapToLevel(const clang::CodeGenOptions &Opts) {
+   switch (Opts.OptimizationLevel) {
+   default:
+     llvm_unreachable("Invalid optimization level!");
+@@ -634,7 +634,7 @@
+ 
+ static void addSanitizers(const CodeGen::CodeGenCLOptions &CLOpts,
+                           const Triple &TargetTriple,
+-                          const CodeGenOptions &CodeGenOpts,
++                          const clang::CodeGenOptions &CodeGenOpts,
+                           const LangOptions &LangOpts, PassBuilder &PB) {
+   auto SanitizersCallback = [&](ModulePassManager &MPM, OptimizationLevel Level,
+                                 ThinOrFullLTOPhase) {
+@@ -760,7 +760,7 @@
+ }
+ 
+ void addLowerAllowCheckPass(const cl::LibraryOptionsContext &LibraryOptions,
+-                            const CodeGenOptions &CodeGenOpts,
++                            const clang::CodeGenOptions &CodeGenOpts,
+                             const LangOptions &LangOpts, PassBuilder &PB) {
+   // SanitizeSkipHotCutoffs: doubles with range [0, 1]
+   // Opts.cutoffs: unsigned ints with range [0, 1000000]
+@@ -934,13 +934,13 @@
+ 
+   // Handle the assignment tracking feature options.
+   switch (CodeGenOpts.getAssignmentTrackingMode()) {
+-  case CodeGenOptions::AssignmentTrackingOpts::Forced:
++  case clang::CodeGenOptions::AssignmentTrackingOpts::Forced:
+     PB.registerPipelineStartEPCallback(
+         [&](ModulePassManager &MPM, OptimizationLevel Level) {
+           MPM.addPass(AssignmentTrackingPass());
+         });
+     break;
+-  case CodeGenOptions::AssignmentTrackingOpts::Enabled:
++  case clang::CodeGenOptions::AssignmentTrackingOpts::Enabled:
+     // Disable assignment tracking in LTO builds for now as the performance
+     // cost is too high. Disable for LLDB tuning due to llvm.org/PR43126.
+     if (!CodeGenOpts.PrepareForThinLTO && !CodeGenOpts.PrepareForLTO &&
+@@ -953,7 +953,7 @@
+           });
+     }
+     break;
+-  case CodeGenOptions::AssignmentTrackingOpts::Disabled:
++  case clang::CodeGenOptions::AssignmentTrackingOpts::Disabled:
+     break;
+   }
+ 
+@@ -1452,7 +1452,7 @@
+ }
+ 
+ static void createAndEmbedModuleForDynamicDebugging(
+-    CompilerInstance &CI, CodeGenOptions &CGOpts, llvm::Module *M,
++    CompilerInstance &CI, clang::CodeGenOptions &CGOpts, llvm::Module *M,
+     IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS, BackendConsumer *BC) {
+   /// Helper for saving the module(s) at various dyndbg stages.
+   auto SaveModule = [&](StringRef Name, llvm::Module &M) {
+@@ -1498,7 +1498,7 @@
+   SaveModule("dyndbg.1.inner", *UnoptM);
+ 
+   if (!CGOpts.DiscardDynamicDebuggingDebugModule) {
+-    CodeGenOptions UnoptOpts = CGOpts;
++    clang::CodeGenOptions UnoptOpts = CGOpts;
+     UnoptOpts.OptimizationLevel = 0;
+     UnoptOpts.OptimizeSize = 0;
+     EmitAssemblyHelper AsmHelper(CI, UnoptOpts, UnoptM.get(), VFS);
+@@ -1553,7 +1553,7 @@
+   return true;
+ }
+ 
+-void clang::emitBackendOutput(CompilerInstance &CI, CodeGenOptions &CGOpts,
++void clang::emitBackendOutput(CompilerInstance &CI, clang::CodeGenOptions &CGOpts,
+                               StringRef TDesc, llvm::Module *M,
+                               BackendAction Action,
+                               IntrusiveRefCntPtr<llvm::vfs::FileSystem> VFS,
+@@ -1641,17 +1641,17 @@
+ 
+ // With -fembed-bitcode, save a copy of the llvm IR as data in the
+ // __LLVM,__bitcode section.
+-void clang::EmbedBitcode(llvm::Module *M, const CodeGenOptions &CGOpts,
++void clang::EmbedBitcode(llvm::Module *M, const clang::CodeGenOptions &CGOpts,
+                          llvm::MemoryBufferRef Buf) {
+-  if (CGOpts.getEmbedBitcode() == CodeGenOptions::Embed_Off)
++  if (CGOpts.getEmbedBitcode() == clang::CodeGenOptions::Embed_Off)
+     return;
+   llvm::embedBitcodeInModule(
+-      *M, Buf, CGOpts.getEmbedBitcode() != CodeGenOptions::Embed_Marker,
+-      CGOpts.getEmbedBitcode() != CodeGenOptions::Embed_Bitcode,
++      *M, Buf, CGOpts.getEmbedBitcode() != clang::CodeGenOptions::Embed_Marker,
++      CGOpts.getEmbedBitcode() != clang::CodeGenOptions::Embed_Bitcode,
+       CGOpts.CmdArgs);
+ }
+ 
+-void clang::EmbedObject(llvm::Module *M, const CodeGenOptions &CGOpts,
++void clang::EmbedObject(llvm::Module *M, const clang::CodeGenOptions &CGOpts,
+                         llvm::vfs::FileSystem &VFS, DiagnosticsEngine &Diags) {
+   if (CGOpts.OffloadObjects.empty())
+     return;
+--- a/clang/lib/CodeGen/CGHLSLRuntime.cpp
++++ b/clang/lib/CodeGen/CGHLSLRuntime.cpp
+@@ -116,7 +116,7 @@
+ Expected<unsigned> packSemanticSignature(
+     MutableArrayRef<llvm::hlsl::SemanticSignatureElement> Elements,
+     llvm::Triple::EnvironmentType Stage, llvm::hlsl::IOType IOTy,
+-    CodeGenOptions::HLSLSemanticSignaturePackingMode Mode,
++    clang::CodeGenOptions::HLSLSemanticSignaturePackingMode Mode,
+     bool UseNative16BitTypes) {
+   using namespace llvm::hlsl;
+   // Vertex inputs and pixel outputs have fixed packing rules, independent of
+@@ -125,7 +125,7 @@
+     return packSignatureStacked(Elements, Stage, IOTy);
+   if (Stage == llvm::Triple::Pixel && IOTy == IOType::Out)
+     return packSignatureIndexed(Elements, Stage, IOTy);
+-  if (Mode == CodeGenOptions::HLSLSemanticSignaturePackingMode::Optimized)
++  if (Mode == clang::CodeGenOptions::HLSLSemanticSignaturePackingMode::Optimized)
+     return packSignatureOptimized(Elements, Stage, IOTy, UseNative16BitTypes);
+   return packSignaturePrefixStable(Elements, Stage, IOTy, UseNative16BitTypes);
+ }
+@@ -2520,7 +2520,7 @@
+     // Use the entry's shader stage, not the target environment, which may be
+     // 'library' when compiling multiple entry points.
+     auto Stage = FD->getAttr<HLSLShaderAttr>()->getType();
+-    using PackingMode = CodeGenOptions::HLSLSemanticSignaturePackingMode;
++    using PackingMode = clang::CodeGenOptions::HLSLSemanticSignaturePackingMode;
+     auto Mode = CGM.getCodeGenOpts().getHLSLSemanticSignaturePacking();
+     for (auto IOTy : {llvm::hlsl::IOType::In, llvm::hlsl::IOType::Out}) {
+       bool IsOutput = IOTy == llvm::hlsl::IOType::Out;
+--- a/clang/lib/CodeGen/CodeGenAction.cpp
++++ b/clang/lib/CodeGen/CodeGenAction.cpp
+@@ -67,7 +67,7 @@
+ namespace clang {
+ 
+ static void reportOptRecordError(Error E, DiagnosticsEngine &Diags,
+-                                 const CodeGenOptions &CodeGenOpts) {
++                                 const clang::CodeGenOptions &CodeGenOpts) {
+   handleAllErrors(
+       std::move(E),
+     [&](const LLVMRemarkSetupFileError &E) {
+@@ -391,7 +391,7 @@
+     return nullptr;
+   // Load bitcode modules to link with, if we need to.
+   if (LinkModules.empty())
+-    for (const CodeGenOptions::BitcodeFileToLink &F :
++    for (const clang::CodeGenOptions::BitcodeFileToLink &F :
+          CI.getCodeGenOpts().LinkBitcodeFiles) {
+       auto BCBuf = CI.getFileManager().getBufferForFile(F.Filename);
+       if (!BCBuf) {
+@@ -634,7 +634,7 @@
+   }
+ 
+   llvm::ExceptionHandling ExceptionModel =
+-      CodeGenOptions::toExceptionHandling(CodeGenOpts.getExceptionHandling());
++      clang::CodeGenOptions::toExceptionHandling(CodeGenOpts.getExceptionHandling());
+   if (ExceptionModel != llvm::ExceptionHandling::Default) {
+     StringRef ModelName = llvm::getExceptionModelName(ExceptionModel);
+     if (auto *Existing = cast_or_null<llvm::MDString>(

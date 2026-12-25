@@ -1,0 +1,13 @@
+{
+ "model": "gpt2",
+ "pre": "nemochonk",
+ "vocab_size": 262144,
+ "n_merges": 260888,
+ "special_ids": {
+  "bos": 1,
+  "eos": 2,
+  "pad": 11
+ },
+ "add_bos_token": false,
+ "source": "NemoChonk-Nano-95B-A7B tokenizer/tokenizer.json + chat_template.jinja"
+}

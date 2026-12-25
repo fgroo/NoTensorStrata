@@ -31,10 +31,9 @@ def is_windows(platform_name: str | None = None) -> bool:
 #: rejections and setup.py's AMD_UNSUPPORTED_REASONS (the build pre-flight refuses these before CMake runs, on both OSes).
 UNSUPPORTED_ARCH_REASONS = {
     "gfx1034": "Navi 24 (RX 6300 / 6400 / 6500 / Pro W6300 / W6400 / W6500M): too small for the models",
-    "gfx1035": "an integrated Radeon 680M / 660M (Rembrandt) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1036": "an integrated Radeon 610M (Mendocino / Raphael) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1037": "an integrated Radeon - integrated Radeons are not supported (only Strix Halo is)",
-    "gfx1152": "an integrated Radeon 860M / 840M (Krackan Point) - unvalidated / unsupported (only Strix Halo gfx1151, Strix Point gfx1150, and 780M gfx1103 are supported)",
+    "gfx1152": "an integrated Radeon 860M / 840M (Krackan Point) - unvalidated / unsupported (only Strix Halo gfx1151, Strix Point gfx1150, 780M gfx1103, and 680M gfx1035 are supported)",
 }
 
 
@@ -348,10 +347,12 @@ class TheRockStack:
 
 
 def _looks_like_rocm_root(root: Path, *, windows: bool | None = None) -> bool:
+    win = is_windows() if windows is None else windows
     return (
         find_cmake_dir(root) is not None
         or find_llvm_bin(root, windows=windows) is not None
         or (root / "include" / "hip" / "hip_runtime.h").is_file()
+        or (win and (root / "bin" / "amdhip64_7.dll").is_file() and (root / "bin" / "rocblas.dll").is_file())
     )
 
 
@@ -360,6 +361,7 @@ def discover_therock(
     *,
     env: Mapping[str, str] | None = None,
     therock_base: Path | None = DEFAULT_LINUX_THEROCK_BASE,
+    repo_root: str | Path | None = None,
     rocm_sdk_bin: str | Path | None = None,
     site_packages: Sequence[Path] | None = None,
     windows: bool | None = None,
@@ -387,10 +389,14 @@ def discover_therock(
                 continue   # Linux distro default; let active rocm-sdk / unpacked TheRock take priority unless requested
             candidates.append((p, var))
 
-    for cand, _ in candidates:
+    # Prebuilt zero-compile runtime bundled inside <repo_root>/terminal/therock-runtime
+    rt_term = (Path(repo_root) / "terminal") if repo_root else Path(__file__).resolve().parents[1]
+    candidates.append((rt_term / "therock-runtime", "prebuilt-runtime"))
+
+    for cand, kind in candidates:
         if _looks_like_rocm_root(cand, windows=win):
             chosen_root = cand
-            chosen_kind = "system-rocm" if str(cand) == "/opt/rocm" else "therock-tree"
+            chosen_kind = "system-rocm" if str(cand) == "/opt/rocm" else ("prebuilt-runtime" if kind == "prebuilt-runtime" else ("engine-runtime" if kind == "engine-runtime" else "therock-tree"))
             break
 
     # 2. Active Python venv `rocm-sdk` (Linux or Windows wheels)
@@ -413,6 +419,19 @@ def discover_therock(
             chosen_kind = "therock-tree"
 
     # 4. System ROCm fallback (/opt/rocm on Linux)
+    # 24.12. (lead): the engines' OWN runtime - the `rocm` symlink beside each built engine binary ($ORIGIN/rocm, the
+    # DT_RPATH the engines load libamdhip64/librocblas from) - is the ground truth of what a serve will run against.
+    # Before this, a dev/release tree with its runtime at that symlink fell through to /opt/rocm (system ROCm 7.17,
+    # rocBLAS 5.8.0) and every family was handed a 5.8.0 tuning table the engine then rejected ("[ncx/hhs] tuning table
+    # skipped: rocBLAS version mismatch") - the tuned GEMMs were silently OFF for nemochonk and glimmer. Checked in
+    # per-engine order so the first engine whose runtime exists wins (they share one dist in practice).
+    if chosen_root is None:
+        for _eng in ("qwen4_lite", "qwen38-flash-next", "glimmer", "nemochonk"):
+            _rt = rt_term / _eng / "rocm"
+            if _rt.exists() and _looks_like_rocm_root(_rt, windows=win):
+                chosen_root = _rt.resolve()
+                chosen_kind = "engine-runtime"
+                break
     if chosen_root is None and not win:
         sys_rocm = Path("/opt/rocm")
         if sys_rocm.is_dir() and _looks_like_rocm_root(sys_rocm, windows=False):

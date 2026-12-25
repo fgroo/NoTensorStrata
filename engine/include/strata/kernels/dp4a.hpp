@@ -26,6 +26,7 @@
 #include <cuda_fp16.h>
 
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+                           defined(__gfx1035__) || \
                            defined(__gfx1011__) || \
                            (defined(__gfx1012__) && !defined(STRATA_GFX1012_PORTABLE_DOT)) || \
                            defined(__gfx906__)  || defined(__gfx908__)  || defined(__gfx90a__)  || \
@@ -37,6 +38,7 @@
 
 // v_dot2_f32_f16 (fdot2) exists on RDNA1.1/1.2 (gfx1011/gfx1012), RDNA2+, and gfx906+, NOT on Navi 10 (gfx1010).
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+                           defined(__gfx1035__) || \
                            defined(__gfx1011__) || defined(__gfx1012__) || \
                            defined(__gfx906__)  || defined(__gfx908__)  || defined(__gfx90a__)  || \
                            defined(__gfx940__)  || defined(__gfx941__)  || defined(__gfx942__)  || \

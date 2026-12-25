@@ -1959,6 +1959,7 @@ static_assert(MMQ_GROUP == strata::prefill::i8grp::kGroupMax, "the int8 expert g
 #if defined(STRATA_PREFILL_MMQ)
 static_assert(strata::prefill::i8grp::kGroupMax == strata::prefill::mmq::kGatherGroupMax, "the int8 expert group and MMQ's gather group have the same size");
 #endif
+static bool g_i8_diag_said = false;   // BRIEF-45 diagnostic (one line per process, under STRATA_I8_COUNT)
 // STRATA_I8_COUNT=1 (diagnostic, off by default, no effect on any result): one stderr line per prompt chunk saying how many of the routed (token, expert)
 // entries of the layers that reached the MMQ group walk ran on native_expert_i8 and how many stayed on the walk's own kernels (MMQ, or the FP16 path).
 bool i8_count_on() {
@@ -2274,6 +2275,10 @@ bool i8_wants_identity() {
             if (f.tail_off || f.had_gu || f.had_d) continue;
             const strata::kernels::NativeExpertLayout L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
             if (strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20)) return true;
+            // BRIEF-45: the few-rows route runs the int8 groups on the GROUPED kernels, whose formats are not the tile
+            // kernel's (IQ3_S = 21 as down); the route needs this row table as much as the tile kernel does.
+            if (strata::kernels::native_expert_i8_few_rows_limit() > 0 &&
+                strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) return true;
         }
         return false;
     }();
@@ -3408,8 +3413,12 @@ bool peer_layer_i8_ok(int64_t l) {
     const auto& f = lay.fmt[(size_t) l];
     if (f.tail_off || f.had_gu || f.had_d || f.n_embd != N || f.n_ff != kFF) return false;
     const auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
-    return L.up_off == f.up_off && L.down_off == f.down_off && L.bytes == f.bytes &&
-           strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20);
+    if (!(L.up_off == f.up_off && L.down_off == f.down_off && L.bytes == f.bytes)) return false;
+    if (strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20)) return true;
+    // BRIEF-45: a layer the int8 tile kernel does not cover but the GROUPED kernels do (IQ3_S = 21 as down) still
+    // needs these buffers when the few-rows route is on.
+    return strata::kernels::native_expert_i8_few_rows_limit() > 0 &&
+           strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff);
 }
 }  // namespace
 
@@ -6644,6 +6653,16 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         const bool i8_peer_ok = on_peer.empty()
                                                     ? (!m.pp || (m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr))
                                                     : (m.pp && m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr);
+                        if (i8_count_on() && T <= 64 && l == 0 && !g_i8_diag_said) {   // BRIEF-45 diagnostic: which gate keeps a small chunk off the int8/few-rows route
+                            g_i8_diag_said = true;
+                            std::fprintf(stderr, "strata i8-count: T=%lld gates: lay.native=%d order_allows=%d wmma_l=%d had_gu=%d had_d=%d share_keeps=%d peer_ok=%d(pp=%d compact=%d fr_xq=%d rec=%d) group_cap=%lld fused_bufs=%d stream_all=%d tail_off=%d ws=%d cache_direct=%d group_env=%d order=%zu peer=%zu floor_gated=%d GU=%d Dm=%d src=%d ids=%d gu=%d d=%d same=%d fr=%d\n",
+                                (long long) T, (int) lay.native, (int) strata::kernels::i8_order_allows(fused_l, fz_staged), (int) wmma_l, (int) had_gu, (int) had_d, (int) share_keeps_own_kernels(rows_cpu), (int) i8_peer_ok,
+                                (int) (m.pp != nullptr), (int) (m.pp && m.pp->compact), (int) (m.pp && m.pp->fr_xq != nullptr), (int) (m.pp && m.pp->i8_rec != nullptr), (long long) m.group_cap,
+                                (int) (m.fused_bufs != 0), (int) stream_all, (int) lay.fmt[(size_t) l].tail_off, (int) ws::mode(), (int) (m.cache && mmq_plan().direct[(size_t) l]), (int) i8_group_env, order.size(), order_peer.size(),
+                                (int) strata::kernels::native_expert_i8_floor_gated(), (int) (m.GU != nullptr), (int) (m.Dm != nullptr), (int) (m.src_dev != nullptr), (int) (m.ids_identity != nullptr), (int) lay.fmt[(size_t) l].gu_type, (int) lay.fmt[(size_t) l].d_type,
+                                (int) [&]{ const auto& f = lay.fmt[(size_t) l]; const auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff); return L.up_off == f.up_off && L.down_off == f.down_off && L.bytes == f.bytes; }(),
+                                strata::kernels::native_expert_i8_few_rows_limit());
+                        }
                         if (lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
                             m.group_cap == 0 && (!m.fused_bufs || !stream_all) && !lay.fmt[(size_t) l].tail_off && ws::mode() == 0 &&
                             !(m.cache && mmq_plan().direct[(size_t) l]) && i8_group_env && (!order.empty() || !order_peer.empty()) &&
@@ -6664,6 +6683,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             // kernel.  A pair the grouped kernels do not have, or a group whose scratch would not fit the layer's GU rows, keeps the floor.
                             const int i8_fr = i8_same ? strata::kernels::native_expert_i8_few_rows_limit() : 0;
                             i8_l = i8_same && strata::kernels::native_expert_i8_prompt(i8_L, i8_fr > 0 ? strata::kernels::kI8MinGroupEntries : i8_rows / i8_groups);
+                            // BRIEF-45: the few-rows route runs on native_expert_grouped, whose type coverage is wider than
+                            // the int8 tile kernel's (e.g. IQ3_S = 21 down). Under the crossing, grouped support opens the gate.
+                            if (!i8_l && i8_same && i8_fr > 0 &&
+                                strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff) &&
+                                strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts))
+                                i8_l = true;
                             if (i8_l && i8_fr > 0 && strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts)) {
                                 int64_t max_rows = 0;   // the most rows one group of the walk launches with
                                 for (size_t j = 0; j < order.size(); j += (size_t) MMQ_GROUP) {

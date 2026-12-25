@@ -1145,14 +1145,18 @@ def _direct_calibration(ref: str, kind: str, report_path: Path, action) -> tuple
 
 
 def _calibration(a: argparse.Namespace) -> int:
-    from serve import hy4_kind, inkling_kind
+    from serve import inkling_kind
     from strata_control import calibration
+    try:
+        from serve import hy4_kind                                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+    except ImportError:
+        hy4_kind = None
     machine = a.output == "json"
     try:
         _p, _s, _r, _cfg = _source(a.profile)
     except Exception:                                        # noqa: BLE001
         _cfg = {}
-    if hy4_kind.is_hy4(_cfg):
+    if hy4_kind is not None and hy4_kind.is_hy4(_cfg):
         return _error("Tencent Hy4-Flash needs no calibration: its speed and memory placement are set automatically by strata-hy4.", 2, machine)
     if inkling_kind.is_inkling(_cfg):
         return _error("Inkling-2-Mini needs no calibration: its speed and memory placement are set automatically by strata-inkling.", 2, machine)

@@ -4849,6 +4849,56 @@ __device__ __forceinline__ T shfl_xor_persist(T v, int mask) {
     return __shfl_xor_sync(0xffffffffu, v, mask);
 #endif
 }
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__) || \
+    defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx1033__) || \
+    defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__))
+#define STRATA_HCP_RDNA_DPP 1
+#else
+#define STRATA_HCP_RDNA_DPP 0
+#endif
+// Half-warp XOR butterfly add within each 16-lane row (MASK in {1, 2, 4, 8}):
+// on RDNA1/2 wave32, __builtin_amdgcn_update_dpp lets LLVM fuse v_add_f32_dpp row_xmask without blocking
+// cross-token ds_read scheduling (inline asm blocked ILP by +10 us at T=5..6 on RX 6800).
+template <int MASK, typename T>
+__device__ __forceinline__ T add_xor_persist(T v) {
+#if STRATA_HCP_RDNA_DPP
+    static_assert(MASK == 1 || MASK == 2 || MASK == 4 || MASK == 8, "row_xmask range");
+    constexpr int DPP = 0x160 | MASK;
+    if constexpr (std::is_same<T, float>::value) {
+        const unsigned u = __float_as_uint(v);
+        return v + __uint_as_float(__builtin_amdgcn_update_dpp(u, u, DPP, 0xf, 0xf, false));
+    } else {
+        const unsigned long long bits = (unsigned long long) __double_as_longlong(v);
+        const unsigned lo0 = (unsigned) bits, hi0 = (unsigned) (bits >> 32);
+        const unsigned lo = __builtin_amdgcn_update_dpp(lo0, lo0, DPP, 0xf, 0xf, false);
+        const unsigned hi = __builtin_amdgcn_update_dpp(hi0, hi0, DPP, 0xf, 0xf, false);
+        return v + __longlong_as_double(((unsigned long long) hi << 32) | lo);
+    }
+#else
+    return v + shfl_xor_persist(v, MASK);
+#endif
+}
+__device__ __forceinline__ float warp_sum_persist(float v) {
+    v += shfl_xor_persist(v, 16);
+    v = add_xor_persist<8>(v);
+    v = add_xor_persist<4>(v);
+    v = add_xor_persist<2>(v);
+    v = add_xor_persist<1>(v);
+    return v;
+}
+__device__ __forceinline__ float dot8_fma(const uint4 w, const float* x, float acc) {
+    const float4* x4 = reinterpret_cast<const float4*>(x);
+    const float4 x0 = x4[0], x1 = x4[1];
+    acc = fmaf(__uint_as_float(w.x << 16), x0.x, acc);
+    acc = fmaf(__uint_as_float(w.x & 0xffff0000u), x0.y, acc);
+    acc = fmaf(__uint_as_float(w.y << 16), x0.z, acc);
+    acc = fmaf(__uint_as_float(w.y & 0xffff0000u), x0.w, acc);
+    acc = fmaf(__uint_as_float(w.z << 16), x1.x, acc);
+    acc = fmaf(__uint_as_float(w.z & 0xffff0000u), x1.y, acc);
+    acc = fmaf(__uint_as_float(w.w << 16), x1.z, acc);
+    acc = fmaf(__uint_as_float(w.w & 0xffff0000u), x1.w, acc);
+    return acc;
+}
 // Measured on gfx1030 (bench/results/2026-10-12-hc-persist-gfx1030): the gain over the three-kernel read is (1) the down
 // projection split by column slices over all 80 blocks (the default read runs 41 blocks staging the activations through
 // LDS) and (2) one launch with two grid barriers instead of three launches and the gaps between them.  Prefetching the
@@ -4865,6 +4915,7 @@ struct PArgs {
     float* part;        // [T][NR][NB]
     float* ssp;         // [T][NB]
     unsigned* bar;      // [0] count, [32] generation, [48] abort (a barrier that timed out)
+    unsigned* abort_host;   // mapped host mirror of bar[48] (written only on abort; zero-sync host poll)
     unsigned long long timeout_ticks;   // s_memrealtime ticks (100 MHz) a barrier waits before it aborts the read
     double* partd;      // STRATA_HC_PERSIST=3 (a reference only): the partial dots and sums of squares in double
     double* sspd;
@@ -4872,13 +4923,16 @@ struct PArgs {
 // Returns false when the read was aborted: a block waited longer than `ticks` (the N / 32 blocks were not all resident - the
 // start-up check finds that out by running every T with a short timeout) or another block aborted.  Then every block
 // leaves the kernel; the outputs are not written completely and bar[48] stays set until the host clears the words.
-__device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned long long ticks) {
+__device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned* abort_host, unsigned long long ticks) {
 #if defined(__GFX11__) || defined(__GFX12__)
     // gfx11 and gfx12 have no s_memrealtime (clang: "needs target feature s-memrealtime"), so no barrier clock: this read is not
     // offered there (fused_gr_persist_init refuses it; an R9700 measured it neutral to 1% slower in #2226), and a launch that gets
     // here anyway aborts at once instead of waiting for a barrier it cannot time.
     (void) ticks;
-    if (threadIdx.x == 0) __hip_atomic_store(&bar[48], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+    if (threadIdx.x == 0) {
+        __hip_atomic_store(&bar[48], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+        if (abort_host != nullptr) __hip_atomic_store(abort_host, 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
+    }
     return false;
 #elif defined(__CUDACC__)
     // CUDA: the same generation barrier.  clock64() counts SM clocks (~2 GHz), so the tick constants below are scaled;
@@ -4899,7 +4953,12 @@ __device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned long long tick
             const long long t0 = clock64();
             while (vb[32] == gen) {
                 if (vb[48] != 0u) { ab = 1; break; }
-                if (clock64() - t0 > (long long) ticks) { atomicExch(&bar[48], 1u); ab = 1; break; }
+                if (clock64() - t0 > (long long) ticks) {
+                    atomicExch(&bar[48], 1u);
+                    if (abort_host != nullptr) { atomicExch(abort_host, 1u); __threadfence_system(); }
+                    ab = 1;
+                    break;
+                }
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
                 __nanosleep(64);   // (sm_60 has no nanosleep: the barrier spins)
 #endif
@@ -4928,6 +4987,7 @@ __device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned long long tick
                 if (__hip_atomic_load(&bar[48], __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT) != 0u) { ab = 1; break; }
                 if (__builtin_amdgcn_s_memrealtime() - t0 > ticks) {
                     __hip_atomic_store(&bar[48], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+                    if (abort_host != nullptr) __hip_atomic_store(abort_host, 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
                     ab = 1;
                     break;
                 }
@@ -4956,10 +5016,15 @@ __device__ __forceinline__ double dot8d(const uint4 w, const float* x) {
 template <int T, bool DP = false>
 __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     using A = typename std::conditional<DP, double, float>::type;
-    __shared__ __align__(16) float xs[T][SL];
+    // xs (phase A) and g (phase C) have disjoint lifetimes separated by two grid barriers.
+    __shared__ __align__(16) union {
+        float xs[T][SL];
+        float g[T][HC][UPC];
+    } s_xg;
+    float (&xs)[T][SL] = s_xg.xs;
+    float (&g)[T][HC][UPC] = s_xg.g;
     __shared__ __align__(16) float lo[T][LR];
     __shared__ float s_rs[T][HC];
-    __shared__ float g[T][HC][UPC];
     const int tid = threadIdx.x, lane = tid & 31, b = blockIdx.x;
     const FusedGrArgs& a0 = f.a[0];
     // (A) block b: columns [128 b, 128 b + 128) of D (one stream): R' * w_norm into LDS, the slice's sum of squares, and
@@ -4978,11 +5043,14 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
         const float4 gn = *reinterpret_cast<const float4*>(a.w_norm + i);
         if constexpr (DP) {
             double ss = (double) r.x * r.x + (double) r.y * r.y + (double) r.z * r.z + (double) r.w * r.w;
-#pragma unroll
-            for (int o = 16; o > 0; o >>= 1) ss += shfl_xor_persist(ss, o);
+            ss += shfl_xor_persist(ss, 16);
+            ss = add_xor_persist<8>(ss);
+            ss = add_xor_persist<4>(ss);
+            ss = add_xor_persist<2>(ss);
+            ss = add_xor_persist<1>(ss);
             if (lane == 0) f.sspd[k * NB + b] = ss;
         } else {
-            const float ss = warp_sum(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);   // warp k = token k
+            const float ss = warp_sum_persist(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);   // warp k = token k
             if (lane == 0) f.ssp[k * NB + b] = ss;
         }
         *reinterpret_cast<float4*>(&xs[k][o4 * 4]) = make_float4(r.x * gn.x, r.y * gn.y, r.z * gn.z, r.w * gn.w);
@@ -4991,27 +5059,40 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     const int hw = tid >> 4, hl = tid & 15;
     const bool inj = a0.w_inject != nullptr;
     const int nrows = inj ? NR : LR;
-#pragma unroll 3
-    for (int r = hw; r < nrows; r += 16) {
-        const uint16_t* wrow = r < LR ? a0.w_down + (size_t) r * D : a0.w_inject + (size_t) (r - LR) * D;
-        const uint4 w = __ldg(reinterpret_cast<const uint4*>(wrow + col0) + hl);
-        A acc[T];
+    auto consume_down = [&](int r, const uint4 w) {
+        // Only lane hl == k retains token k's reduced dot, avoiding an acc[T] live array and T write branches.
+        A my_acc = 0;
 #pragma unroll
         for (int k = 0; k < T; ++k) {
             A v;
-            if constexpr (DP) v = dot8d(w, &xs[k][hl * 8]); else v = dot8(w, &xs[k][hl * 8]);
-#pragma unroll
-            for (int o = 8; o > 0; o >>= 1) v += shfl_xor_persist(v, o);
-            acc[k] = v;
+            if constexpr (DP) v = dot8d(w, &xs[k][hl * 8]);
+            else v = dot8_fma(w, &xs[k][hl * 8], 0.0f);
+            v = add_xor_persist<8>(v);
+            v = add_xor_persist<4>(v);
+            v = add_xor_persist<2>(v);
+            v = add_xor_persist<1>(v);
+            if (hl == k) my_acc = v;
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__builtin_amdgcn_sched_barrier)
+            if constexpr (DP) __builtin_amdgcn_sched_barrier(0);
+#endif
         }
-#pragma unroll
-        for (int k = 0; k < T; ++k)
-            if (hl == k) {
-                if constexpr (DP) f.partd[((size_t) k * NR + r) * NB + b] = acc[k];
-                else f.part[((size_t) k * NR + r) * NB + b] = (float) acc[k];
-            }
+        if (hl < T) {
+            if constexpr (DP) f.partd[((size_t) hl * NR + r) * NB + b] = my_acc;
+            else f.part[((size_t) hl * NR + r) * NB + b] = (float) my_acc;
+        }
+    };
+    if constexpr (DP) {
+#pragma unroll 1
+        for (int r = hw; r < LR; r += 16)
+            consume_down(r, __ldg(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
+    } else {
+#pragma unroll 2
+        for (int r = hw; r < LR; r += 16)
+            consume_down(r, __ldg(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
     }
-    if (!grid_sync(f.bar, f.timeout_ticks)) return;
+    if (inj && hw < HC)
+        consume_down(LR + hw, __ldg(reinterpret_cast<const uint4*>(a0.w_inject + (size_t) hw * D + col0) + hl));
+    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks)) return;
     // (B) rs per stream (every block), then rows (k, r) = b + NB j reduced to lo / inject by the blocks in turn
     if (tid < T * HC) {
         const int k = tid / HC, c = tid - k * HC;
@@ -5034,17 +5115,19 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
         A sum = 0;
         if constexpr (DP) {
             const double* p1 = f.partd + ((size_t) k * NR + r) * NB;
+#pragma unroll 1
             for (int c = 0; c < HC; ++c) {
                 double p = 0.0;
+#pragma unroll 1
                 for (int j = 0; j < SPS; ++j) p += p1[c * SPS + j];
                 sum += (double) s_rs[k][c] * p;
             }
         } else {
             const float4* p4 = reinterpret_cast<const float4*>(f.part + ((size_t) k * NR + r) * NB);
-#pragma unroll
+#pragma unroll 1
             for (int c = 0; c < HC; ++c) {
                 float p = 0.0f;
-#pragma unroll
+#pragma unroll 1
                 for (int j = 0; j < SPS / 4; ++j) {
                     const float4 v = p4[c * (SPS / 4) + j];
                     p += (v.x + v.y) + (v.z + v.w);
@@ -5059,7 +5142,7 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
             f.a[k].inject_out[r - LR] = (float) sum;
         }
     }
-    if (!grid_sync(f.bar, f.timeout_ticks)) return;
+    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks)) return;
     for (int idx = tid; idx < T * LR; idx += THREADS) {
         const int k = idx / LR, r = idx - k * LR;
         lo[k][r] = f.a[k].lo[r];
@@ -5074,22 +5157,37 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
         A v[T];
 #pragma unroll
         for (int k = 0; k < T; ++k) v[k] = 0;
+        if constexpr (DP) {
+            // DP=1 (reference only): rolled single-chunk loop keeps VGPRs well below residency limits under -ffp-contract=on.
 #pragma unroll 1
-        for (int j0 = 0; j0 < LRU; j0 += LRB) {
-            uint4 w[LRB];
-#pragma unroll
-            for (int q = 0; q < LRB; ++q) w[q] = __ldg(w4u + j0 + q);
-#pragma unroll
-            for (int q = 0; q < LRB; ++q)
+            for (int j = 0; j < LRU; ++j) {
+                const uint4 w = __ldg(w4u + j);
 #pragma unroll
                 for (int k = 0; k < T; ++k) {
-                    if constexpr (DP) v[k] += dot8d(w[q], &lo[k][uh * LRH] + (j0 + q) * 8);
-                    else v[k] += dot8(w[q], &lo[k][uh * LRH] + (j0 + q) * 8);
+                    v[k] += dot8d(w, &lo[k][uh * LRH] + j * 8);
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__builtin_amdgcn_sched_barrier)
+                    __builtin_amdgcn_sched_barrier(0);
+#endif
                 }
+            }
+        } else {
+            // Batched LRB uint4 loads + direct fmaf into v[k]: preserves full cross-token ds_read overlap without
+            // Clang 24's T=6 152-VGPR hoist cliff (Q4_LITE: 37..92 VGPR, T=6: 71; FLASH_NEXT: 41..93 VGPR; 0 spill/scr).
+#pragma unroll 1
+            for (int j0 = 0; j0 < LRU; j0 += LRB) {
+                uint4 w[LRB];
+#pragma unroll
+                for (int q = 0; q < LRB; ++q) w[q] = __ldg(w4u + j0 + q);
+#pragma unroll
+                for (int q = 0; q < LRB; ++q)
+#pragma unroll
+                    for (int k = 0; k < T; ++k)
+                        v[k] = dot8_fma(w[q], &lo[k][uh * LRH] + (j0 + q) * 8, v[k]);
+            }
         }
         float acc[T];
 #pragma unroll
-        for (int k = 0; k < T; ++k) acc[k] = (float) (v[k] + shfl_xor_persist(v[k], 1));
+        for (int k = 0; k < T; ++k) acc[k] = (float) add_xor_persist<1>(v[k]);
         if (uh == 0) {
             const float wn = a0.w_norm[ui];
 #pragma unroll
@@ -5119,6 +5217,8 @@ struct DevState {
     double* partd = nullptr;
     double* sspd = nullptr;
     unsigned* bar = nullptr;
+    unsigned* abort_h = nullptr;   // host-mapped abort mirror (zero-sync host poll)
+    unsigned* abort_d = nullptr;   // device pointer to abort_h (written only on timeout)
     int max_t = 0;      // 0: off on this card
     bool tried = false;
     int poison_events = 0;   // bar[48] poison clears (one default-read tick each, then the persist resumes)
@@ -5156,7 +5256,7 @@ constexpr unsigned long long kTicksRun = 200000000ULL, kTicksCheck = 5000000ULL;
 void launch(const FusedGrArgs* a, int n_tok, const DevState& st, cudaStream_t s, unsigned long long ticks) {
     PArgs f;
     for (int t = 0; t < n_tok; ++t) f.a[t] = a[t];
-    f.part = st.part; f.ssp = st.ssp; f.bar = st.bar; f.partd = st.partd; f.sspd = st.sspd; f.timeout_ticks = ticks;
+    f.part = st.part; f.ssp = st.ssp; f.bar = st.bar; f.abort_host = st.abort_d; f.partd = st.partd; f.sspd = st.sspd; f.timeout_ticks = ticks;
     kernel_for(n_tok)<<<NB, THREADS, 0, s>>>(f);
 }
 bool env_on() {
@@ -5188,20 +5288,8 @@ void fused_gr_persist_init() {
     }
 #endif
 #if defined(__clang_major__) && __clang_major__ >= 24
-    // 14.12.: Clang 24 inflates persist_kernel VGPRs (83 -> 152 at T=6 per llvm-readelf --notes; Clang 22: 83),
-    // which breaks the all-NB-blocks-resident barrier contract and iced every later launch into a stale-output
-    // abort (the gibberish collapses on ROCm 10.2.0; the runtime itself is fine on a Clang-22 binary, 9/9 cycles).
-    // Default OFF on Clang >= 24 until the kernel is re-tuned for that register allocator; force with
-    // STRATA_HC_PERSIST_FORCE=1 for tuning runs (STRATA_HC_PERSIST_VGPR_DATA for the numbers).
-    const char* force = std::getenv("STRATA_HC_PERSIST_FORCE");
-    if (!(force != nullptr && force[0] == '1')) {
-        std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: Clang %d inflates persist_kernel VGPRs "
-                             "(83 -> 152 at T=6), breaking the all-blocks-resident barrier (the 14.12. gibberish collapses); "
-                             "force with STRATA_HC_PERSIST_FORCE=1 for tuning\n", dev, __clang_major__);
-        return;
-    }
-    std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 forced on Clang %d (tuning: expect the VGPR-inflated barrier risk)\n",
-                 dev, __clang_major__);
+    // persist_kernel is tuned for Clang 24 on gfx1030 (<= 92 VGPR, 0 spill/scratch across T=1..8 DP=0/1);
+    // the startup check(T) 50 ms barrier-timeout and accuracy self-test below still gates every token count.
 #endif
     const int mp = prop.multiProcessorCount;   // only for the confirmation line (WGPs on RDNA)
     bool ok = cudaMalloc((void**) &st.part, (size_t) kFusedGrMaxT * hcp::NR * hcp::NB * sizeof(float)) == cudaSuccess &&
@@ -5214,6 +5302,15 @@ void fused_gr_persist_init() {
         cudaGetLastError();
         std::fprintf(stderr, "strata hc: CUDA%d: STRATA_HC_PERSIST=1 is off here: workspace allocation failed\n", dev);
         return;
+    }
+    if (cudaHostAlloc((void**) &st.abort_h, sizeof(unsigned), cudaHostAllocMapped) == cudaSuccess &&
+        cudaHostGetDevicePointer((void**) &st.abort_d, st.abort_h, 0) == cudaSuccess) {
+        *st.abort_h = 0u;
+    } else {
+        cudaGetLastError();
+        if (st.abort_h != nullptr) cudaFreeHost(st.abort_h);
+        st.abort_h = nullptr;
+        st.abort_d = nullptr;
     }
     // the check: random weights and inputs with the pending write and the inject rows, against the default read; the
     // persistent read sums in another order, so it is bounded, not bitwise.  Every T is RUN with a 50 ms barrier timeout; a
@@ -5267,13 +5364,18 @@ void fused_gr_persist_init() {
             cudaMemset(dio, 0xff, (size_t) TM * HC * 4);
             cudaDeviceSynchronize();
             if (which == 0) fused_gr_read_multi(a, T, dxn, nullptr);
-            else hcp::launch(a, T, st, nullptr, hcp::kTicksCheck);
+            else {
+                if (st.abort_h != nullptr) __atomic_store_n(st.abort_h, 0u, __ATOMIC_RELEASE);
+                hcp::launch(a, T, st, nullptr, hcp::kTicksCheck);
+            }
             if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); return 2; }
             if (which == 1) {
                 unsigned abort_word = 0;
                 cudaMemcpy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost);
+                if (st.abort_h != nullptr && __atomic_load_n(st.abort_h, __ATOMIC_ACQUIRE) != 0u) abort_word = 1u;
                 if (abort_word != 0u) {
                     cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
+                    if (st.abort_h != nullptr) __atomic_store_n(st.abort_h, 0u, __ATOMIC_RELEASE);
                     cudaDeviceSynchronize();
                     return 1;
                 }
@@ -5304,6 +5406,7 @@ void fused_gr_persist_init() {
     cudaFree(dR); cudaFree(dbo); cudaFree(dinj); cudaFree(dwn); cudaFree(dxn); cudaFree(dlo); cudaFree(drs);
     cudaFree(dio); cudaFree(dmix); cudaFree(dwd); cudaFree(dwu); cudaFree(dwi);
     cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
+    if (st.abort_h != nullptr) __atomic_store_n(st.abort_h, 0u, __ATOMIC_RELEASE);
     cudaDeviceSynchronize();
     cudaGetLastError();
     if (!ok) {
@@ -5330,22 +5433,24 @@ bool fused_gr_read_persist(const FusedGrArgs* a, int n_tok, void* stream) {
     if (dev < 0 || dev >= 64) return false;
     hcp::DevState& st = hcp::g_dev[dev];
     if (n_tok > st.max_t) return false;
-    // the poison self-heal (14.12.): a barrier timeout sets bar[48]=1 and per the design the words stay
-    // set "until the host clears them" - but the run path never did, so ONE timed-out barrier iced every
-    // later launch into a stale-output abort (the Clang-24 gibberish collapses, K>=2-fork class sibling).
-    // A 4-byte D2H probe per decode step (~5 us against 10-30 ms steps): poisoned -> clear the words on
-    // the spot and run the default read THIS tick; the persist read resumes clean on the next one.
+    // the poison self-heal: a barrier timeout mirrors bar[48]=1 into mapped host memory abort_h so the host
+    // checks with zero stream sync (~ns load vs ~13 us D2H memcpy per call).  If poisoned, drain the stream,
+    // clear both words, run the default read THIS tick, and resume persist clean on the next call.
     unsigned abort_word = 0;
-    if (st.bar != nullptr) {
+    if (st.abort_h != nullptr) {
+        abort_word = __atomic_load_n(st.abort_h, __ATOMIC_ACQUIRE);
+    } else if (st.bar != nullptr) {
         if (cudaMemcpy(&abort_word, st.bar + 48, sizeof abort_word, cudaMemcpyDeviceToHost) != cudaSuccess) abort_word = 0;
-        if (abort_word != 0u) {
-            cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
-            st.poison_events++;
-            if (st.poison_events == 1 || (st.poison_events & 63) == 0)
-                std::fprintf(stderr, "strata hc: dev %d: cleared a poisoned hyper-connection barrier (event %d); "
-                                     "this tick runs the default read\n", dev, st.poison_events);
-            return false;   // this tick: the default read; the persist read resumes clean next call
-        }
+    }
+    if (abort_word != 0u) {
+        cudaDeviceSynchronize();
+        if (st.bar != nullptr) cudaMemset(st.bar, 0, 64 * sizeof(unsigned));
+        if (st.abort_h != nullptr) __atomic_store_n(st.abort_h, 0u, __ATOMIC_RELEASE);
+        st.poison_events++;
+        if (st.poison_events == 1 || (st.poison_events & 63) == 0)
+            std::fprintf(stderr, "strata hc: dev %d: cleared a poisoned hyper-connection barrier (event %d); "
+                                 "this tick runs the default read\n", dev, st.poison_events);
+        return false;   // this tick: the default read; the persist read resumes clean next call
     }
     if (a[0].q8_down != nullptr || a[0].q8_up != nullptr) return false;    // STRATA_HC_Q8: the default read
     if (a[0].s_down != nullptr || a[0].s_up != nullptr) return false;      // #5560 STRATA_HC_REQ8: int8 rows + scales, the default read (it knows them)

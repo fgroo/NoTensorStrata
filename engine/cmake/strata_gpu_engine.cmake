@@ -112,6 +112,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   if(STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
       src/kernels/cuda/nvfp4_decode_sm120_absent.cpp
+      src/kernels/cuda/rdna2_sdot4_dense.cu
       src/kernels/hip/hip_unsloth_wmma.cu
       src/kernels/hip/hip_unsloth_dp4a.cu
       src/kernels/cuda/qsa_prompt_attn_w32.cu)
@@ -172,7 +173,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
   # PR #600: the Volta (sm_70) prompt attention's latency pipeline against the FP32 kernel it replaces.  Only in the
   # experimental sm_60/sm_70 build, where prompt_attn_v70_kernel is compiled in.
-  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND STRATA_EXPERIMENTAL_SM60)
+  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND STRATA_EXPERIMENTAL_SM60 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/qsa_prompt_attn_sm70_bench.cpp")
     add_executable(qsa_prompt_attn_sm70_bench bench/qsa_prompt_attn_sm70_bench.cpp)
     target_include_directories(qsa_prompt_attn_sm70_bench PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
     target_link_libraries(qsa_prompt_attn_sm70_bench PRIVATE strata_kernels CUDA::cudart)
@@ -1092,9 +1093,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     set_tests_properties(gdn_chunk_parity PROPERTIES SKIP_RETURN_CODE 77)
 
     # v100/gdn-chunk: the micro benchmark (CUDA events, real GDN shapes): chunked vs recurrent prompt path.
-    add_executable(gdn_chunk_bench bench/gdn_chunk_bench.cpp)
-    target_include_directories(gdn_chunk_bench PRIVATE ${_strata_gpu_include_directories})
-    target_link_libraries(gdn_chunk_bench PRIVATE strata_prefill ${_strata_gpu_runtime_target})
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/gdn_chunk_bench.cpp")
+      add_executable(gdn_chunk_bench bench/gdn_chunk_bench.cpp)
+      target_include_directories(gdn_chunk_bench PRIVATE ${_strata_gpu_include_directories})
+      target_link_libraries(gdn_chunk_bench PRIVATE strata_prefill ${_strata_gpu_runtime_target})
+    endif()
   endif()
 
   add_executable(s2_gemv_q8_parity src/kernels/s2_gemv_q8_parity.cpp)
@@ -1226,7 +1229,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # the V100 fusion work: every fused kernel against its unfused pipeline, bitwise, and the before/after
   # CUDA-event timings at decode shapes (`--bench`).  It is a .cu because it carries the unfused reference
   # kernels it compares against.
-  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA)
+  if(STRATA_BUILD_TESTS AND STRATA_ENABLE_CUDA AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/fusions_parity.cu")
     add_executable(fusions_parity bench/micro/fusions_parity.cu)
     target_include_directories(fusions_parity PRIVATE ${_strata_gpu_include_directories})
     target_link_libraries(fusions_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
@@ -1297,9 +1300,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
 
   # the decode attention's chunk + merge pass per KV format and selection width, timed (GPU, synthetic, no model):
   # qsa_decode_attn_bench [n_q] [iters] [cap ...]; not a test (one process a kernel configuration)
-  add_executable(qsa_decode_attn_bench EXCLUDE_FROM_ALL bench/qsa_decode_attn_bench.cpp)
-  target_include_directories(qsa_decode_attn_bench PRIVATE ${_strata_gpu_include_directories})
-  target_link_libraries(qsa_decode_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/qsa_decode_attn_bench.cpp")
+    add_executable(qsa_decode_attn_bench EXCLUDE_FROM_ALL bench/qsa_decode_attn_bench.cpp)
+    target_include_directories(qsa_decode_attn_bench PRIVATE ${_strata_gpu_include_directories})
+    target_link_libraries(qsa_decode_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  endif()
 
   # PR #120: the hybrid K8V4 KV (INT8 K + rotated Q4_0 V) vs host references (GPU, synthetic, no model).
   add_executable(kv_hybrid_parity src/kernels/kv_hybrid_parity.cpp)

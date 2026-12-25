@@ -369,7 +369,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
             args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
         ok(f"VRAM kept free for other programs: {a.vram_reserve_mib} MiB (--vram-reserve-mib; the expert cache takes "
            "that much less)")
-    elif hip and WIN and gpu.get("uma") and any(gfx_arch_is(gpu.get("arch"), a) for a in ("gfx1151", "gfx1150", "gfx1103")) and not multi and "--vram-reserve-mib" not in args:
+    elif hip and WIN and gpu.get("uma") and any(gfx_arch_is(gpu.get("arch"), a) for a in ("gfx1151", "gfx1150", "gfx1103", "gfx1035")) and not multi and "--vram-reserve-mib" not in args:
         # G16 (Q4-P8, 2026-11-08): a Windows Strix Halo config with no reserve at all (pictures off, or a model with no picture reader) never started
         # UD-Q4_K_XL: with no --vram-reserve-mib the engine puts its Windows floor of 2560 MiB on any card of 15 GiB or more (made for a 20 GB discrete
         # card that paged, #1376), and on this shared pool that room is taken straight back by the RAM budget's page-locked complement, so the prompt

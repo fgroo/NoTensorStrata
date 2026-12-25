@@ -32,7 +32,9 @@ class Tables(unittest.TestCase):
     def test_the_other_cards_are_unchanged(self):
         self.assertEqual(model_card_sampling("qwen4exp", True), {"temperature": 1.0, "top_p": 0.95, "top_k": 20})
         self.assertEqual(model_card_sampling("hy4flash", True), {"temperature": 0.9, "top_p": 1.0})
-        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "qwen35moe", "qwen4exp"])
+        self.assertEqual(model_card_sampling("nemochonk", True), {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+        self.assertEqual(model_card_sampling("glimmer15", True), {"temperature": 1.0, "top_p": 0.95, "top_k": 64})
+        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["glimmer15", "hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "nemochonk", "qwen35moe", "qwen4exp"])
 
 
 class Recording(MockEngine):

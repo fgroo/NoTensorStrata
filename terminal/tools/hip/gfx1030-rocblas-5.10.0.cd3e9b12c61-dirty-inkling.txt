@@ -1,0 +1,59 @@
+# rocBLAS solution indices for the prompt path's FP16-out GEMMs (inkling geometry); valid for this architecture and rocBLAS build only.
+# rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
+# solution: rocBLAS's solution index, or `default` where its own choice measured best at that bucket (keeps T-bucket boundaries intact).
+# 25.12. (beryl): RE-TUNED on silicon against the rocBLAS the engines actually load (dist-linux-rdna12-7202007ee, lib sha16
+# 76a286461816ba05) with tune_rocblas (--min-gain 1.05, 52 rows).
+# tuned-on: 76a286461816ba05
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30
+f16o 2304 2304 2304 4 default   # moe_w13 0.0551 ms (default wins; bounds neighbouring buckets)
+f16o 2304 2304 2304 8 default   # moe_w13 0.0549 ms (default wins; bounds neighbouring buckets)
+f16o 2304 2304 2304 12 -1086326420   # moe_w13 0.0646 0.0567 ms (1.14x) [re-tuned 25.12.]
+f16o 2304 2304 2304 16 -1086326468   # moe_w13 0.0644 0.0569 ms (1.13x) [re-tuned 25.12.]
+f16o 2304 2304 2304 24 -1086326376   # moe_w13 0.0967 0.0637 ms (1.52x) [re-tuned 25.12.]
+f16o 2304 2304 2304 32 -1086326363   # moe_w13 0.0967 0.0654 ms (1.48x) [re-tuned 25.12.]
+f16o 2304 2304 2304 48 -1086326373   # moe_w13 0.1436 0.0696 ms (2.06x) [re-tuned 25.12.]
+f16o 2304 2304 2304 64 -1086326373   # moe_w13 0.1433 0.0631 ms (2.27x) [re-tuned 25.12.]
+f16o 2304 2304 2304 96 -1086326373   # moe_w13 0.1264 0.1017 ms (1.24x) [re-tuned 25.12.]
+f16o 2304 2304 2304 128 -1086326369   # moe_w13 0.1233 0.0963 ms (1.28x) [re-tuned 25.12.]
+f16o 2304 2304 2304 256 -1086326369   # moe_w13 0.2171 0.1537 ms (1.41x) [re-tuned 25.12.]
+f16o 2304 2304 2304 512 -1086326318   # moe_w13 0.3296 0.2665 ms (1.24x) [re-tuned 25.12.]
+f16o 2304 1152 2304 4 default   # moe_w2 0.0329 ms (default wins; bounds neighbouring buckets)
+f16o 2304 1152 2304 8 -1086326464   # moe_w2 0.0323 0.0305 ms (1.06x) [re-tuned 25.12.]
+f16o 2304 1152 2304 12 -1086326467   # moe_w2 0.0444 0.0307 ms (1.45x) [re-tuned 25.12.]
+f16o 2304 1152 2304 16 -1086326467   # moe_w2 0.0441 0.0306 ms (1.44x) [re-tuned 25.12.]
+f16o 2304 1152 2304 24 -1086326439   # moe_w2 0.0433 0.0371 ms (1.17x) [re-tuned 25.12.]
+f16o 2304 1152 2304 32 -1086326480   # moe_w2 0.0440 0.0365 ms (1.20x) [re-tuned 25.12.]
+f16o 2304 1152 2304 48 -1086326376   # moe_w2 0.0572 0.0456 ms (1.25x) [re-tuned 25.12.]
+f16o 2304 1152 2304 64 -1086326370   # moe_w2 0.0586 0.0386 ms (1.52x) [re-tuned 25.12.]
+f16o 2304 1152 2304 96 -1086326516   # moe_w2 0.0703 0.0547 ms (1.29x) [re-tuned 25.12.]
+f16o 2304 1152 2304 128 -1086326365   # moe_w2 0.0661 0.0565 ms (1.17x) [re-tuned 25.12.]
+f16o 2304 1152 2304 256 -1086326369   # moe_w2 0.1056 0.0903 ms (1.17x) [re-tuned 25.12.]
+f16o 2304 1152 2304 512 -1086326270   # moe_w2 0.1787 0.1475 ms (1.21x) [re-tuned 25.12.]
+f16o 8576 2304 8576 64 -1086326363   # swa_qkvrg 0.5705 0.1802 ms (3.17x) [re-tuned 25.12.]
+f16o 8576 2304 8576 128 -1086326364   # swa_qkvrg 0.5229 0.2669 ms (1.96x) [re-tuned 25.12.]
+f16o 8576 2304 8576 256 -1086326504   # swa_qkvrg 0.5175 0.4598 ms (1.13x) [re-tuned 25.12.]
+f16o 8576 2304 8576 512 -1086326297   # swa_qkvrg 0.8460 0.8004 ms (1.06x) [re-tuned 25.12.]
+f16o 6528 2304 6528 64 -1086326363   # qrg 0.3677 0.1309 ms (2.81x) [re-tuned 25.12.]
+f16o 6528 2304 6528 128 -1086326504   # qrg 0.7213 0.2036 ms (3.54x) [re-tuned 25.12.]
+f16o 6528 2304 6528 256 -1086326309   # qrg 1.3072 0.3506 ms (3.73x) [re-tuned 25.12.]
+f16o 6528 2304 6528 512 -1086326297   # qrg 2.4990 0.6235 ms (4.01x) [re-tuned 25.12.]
+f16o 1024 2304 1024 64 -1086326362   # kv 0.0978 0.0451 ms (2.17x) [re-tuned 25.12.]
+f16o 1024 2304 1024 128 -1086326363   # kv 0.1381 0.0614 ms (2.25x) [re-tuned 25.12.]
+f16o 1024 2304 1024 256 -1086326364   # kv 0.2091 0.0948 ms (2.21x) [re-tuned 25.12.]
+f16o 1024 2304 1024 512 -1086326364   # kv 0.4292 0.1489 ms (2.88x) [re-tuned 25.12.]
+f16o 2304 3072 2304 64 -1086326376   # wo 0.2346 0.0795 ms (2.95x) [re-tuned 25.12.]
+f16o 2304 3072 2304 128 -1086326376   # wo 0.2095 0.1277 ms (1.64x) [re-tuned 25.12.]
+f16o 2304 3072 2304 256 -1086326321   # wo 0.2507 0.2223 ms (1.13x) [re-tuned 25.12.]
+f16o 2304 3072 2304 512 -1086326504   # wo 0.4446 0.3754 ms (1.18x) [re-tuned 25.12.]
+f16o 128 2304 128 64 -1086326446   # router 0.1999 0.0205 ms (9.75x) [re-tuned 25.12.]
+f16o 128 2304 128 128 -1086326434   # router 0.2029 0.0327 ms (6.20x) [re-tuned 25.12.]
+f16o 128 2304 128 256 -1086326373   # router 0.1987 0.0354 ms (5.61x) [re-tuned 25.12.]
+f16o 128 2304 128 512 -1086326376   # router 0.1991 0.0455 ms (4.38x) [re-tuned 25.12.]
+f16o 64 4608 64 64 -1086326440   # ctrl_dn 0.1415 0.0316 ms (4.48x) [re-tuned 25.12.]
+f16o 64 4608 64 128 -1086326446   # ctrl_dn 0.1449 0.0346 ms (4.19x) [re-tuned 25.12.]
+f16o 64 4608 64 256 -1086326447   # ctrl_dn 0.1580 0.0507 ms (3.12x) [re-tuned 25.12.]
+f16o 64 4608 64 512 -1086326375   # ctrl_dn 0.1644 0.0662 ms (2.49x) [re-tuned 25.12.]
+f16o 2304 64 2304 64 -1086326478   # ctrl_up 0.0090 0.0074 ms (1.22x) [re-tuned 25.12.]
+f16o 2304 64 2304 128 default   # ctrl_up 0.0087 ms (default wins; bounds neighbouring buckets)
+f16o 2304 64 2304 256 default   # ctrl_up 0.0103 ms (default wins; bounds neighbouring buckets)
+f16o 2304 64 2304 512 -1086326341   # ctrl_up 0.0154 0.0142 ms (1.09x) [re-tuned 25.12.]

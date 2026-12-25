@@ -1,62 +1,37 @@
 # Inkling-2-Mini (`ink`)
 
-The third model, served through **two engines — pick a mode per start**:
+Served through the **unified `strata-inkling` engine** (`notstrata ink`), reading native GGUF files directly with RDNA2 `rocBLAS` HHS prefill, Fast Path A2 MoE, 26 split per-quant GGUF MoE decode kernels (`22–40` VGPR, 0 spills), a `Q8_G32` `sdot4_i32` trunk shadow (default ON), and DFlash2 speculative decoding.
 
-| launcher | engine | decode | prefill 2K / 8K | VRAM | why |
-|---|---|---|---|---|---|
-| `notstrata ink` | upstream's Inkling-2 engine (`strata-inkling`) | 38.6 tok/s | 184 / 178 tok/s | 11.2 GiB | quality: top-1 agrees with an fp32 CPU reference 98.3 % of the time (the fork's engine: 86.2 % — it computes in lower precision by design) |
-| `notstrata ink-fast` | the fork's Inkling-2 engine | 56.8 tok/s | 545 / 510 tok/s | 12.6 GiB | speed: +47 % decode, ~2.9× prefill over upstream's engine |
+Verified on one RX 6800 16 GB (NVMe, `~14 GiB` VRAM cap, `2026-12-24`, commits `a635ec7ff` + `188a219a4`):
 
-**Status, plainly:** the model was retired from the reference box on 2026-12-06 (replaced by
-Qwen4-35B-A3B), and the 12-06 cut did **not** gate it — the engine code `ink-fast` runs changed in that
-cut untested. The rows above are the last certified evidence (the 12-05 gate, UD-Q2_K_XL, 32K context)
-standing for 12-05 code; in the 12-06 tree three of the six prefill-table cells read 18–25 % lower,
-reproducibly, under investigation. **No further optimization is scheduled for this model.** The per-cut inkling gate is retired too (the
-owner, 07.12.): both engines are still compile-verified by every cut's build, but the serve gate is not
-re-run — `INKLING_GATE=1` on the cut brings it back. The kernel
-coverage it already has (the six-cell certified table with checksums, the head-to-head against upstream's
-engine with its stated handicap): [docs/OPTIMIZED-QUANTS.md](OPTIMIZED-QUANTS.md). Both modes are text
-only — the vision reader has no Inkling reader yet.
+| quant (size) | prefill 2K / 8K | plain decode 2K / 8K | real-text DFlash2 (acc) | validation |
+|---|---|---|---|---|
+| **`UD-IQ1_S`** (`7.3 GiB`) | **589.6** / **514.6** tok/s (`3.30×` vs `178.7`) | **52.6** / **49.9** tok/s (`+35.2%` vs `38.9`) | **65.5 tok/s** (`96/107`, 89.7%) | 160/160 exact greedy parity (`q8=0/1 × DFlash2`) |
+| **`GSQ-RCO-IQ3_S`** (`10.64 GiB`) | **599.9** / **513.8** tok/s | **49.3** / **46.3** tok/s (`+29.4%` vs `38.1`) | **62.6 tok/s** (`104/117`, 88.9%) | 3× bit-exact determinism · 160/160 exact parity (`q8=0/1 × DFlash2`) |
+
+*Baseline `strata-inkling` on `UD-IQ1_S`: `178.7` / `169.2` prefill, `38.9` / `37.4` decode. Per-quant kernel coverage: [docs/OPTIMIZED-QUANTS.md](OPTIMIZED-QUANTS.md). Legacy separate `ink-fast` Strata-Pack builds are superseded by unified `strata-inkling`.*
+
+## RDNA2 runtime knobs
+
+All optimizations are **default ON** on `gfx1030` with strict determinism (`rocblas_set_atomics_mode(0)` + lock-free ascending `k_moe_build_buckets` in Fast Path A2):
+
+- `STRATA_INK_RDNA2_TRUNK_Q8=0` — disable the `653 MiB` `Q8_G32` `sdot4_i32` trunk shadow (automatically skipped if `< 1 GiB` VRAM headroom remains)
+- `STRATA_INK_ROCBLAS=0` — disable the V2 multi-hash `rocBLAS` HHS prefill table (`52` rows, `2.065×`)
 
 ## You need
 
-- A ROCm-capable AMD GPU; 11–13 GiB VRAM depending on the mode
-- Disk: the GGUF quants run ~11–23 GB each; `notstrata setup ink` records the pinned 0.2.23 lineup
-  (the Strata packs SQ-20 / SQ-15 / SQ-10, GSQ-RCO IQ3_S, unsloth's UD-Q4_K_XL — every download pinned to
-  a Hugging Face commit, SHA-256 verified)
+- A ROCm-capable AMD GPU (`14–16 GiB` VRAM recommended for all-resident `UD-IQ1_S` / `GSQ-RCO-IQ3_S` + `Q8_G32` trunk + DFlash2)
+- Disk: GGUF quants (~`7.3–23 GB`); `notstrata setup ink` records the pinned lineup and SHA-256 verification
 - ROCm/HIP installed — `./setup.sh --check` or `notstrata doctor` names anything missing
 
-## Install
+## Install & run
 
 ```sh
-notstrata setup ink         # writes the model's setup state (the pins, 32K context) - zero questions
+notstrata setup ink         # writes the model's setup state (pins, 32K context) - zero questions
 notstrata setup ink --plan  # print what it would record, change nothing
-notstrata doctor            # what is on disk, per model: notstrata doctor ink
-```
-
-`notstrata ink` (upstream's engine) reads the GGUF directly — ready after setup.
-
-## `ink-fast` — the fork's engine
-
-The fork's engine reads a converted Strata-Pack, not the GGUF. One conversion per quant, cached:
-
-```sh
-python3 tools/convert/inkling2_gguf_to_pack.py \
-        --gguf <models-root>/Inkling-2-Mini-UD-Q4_K_XL.gguf \
-        --out "$STRATA_INKLING_PACKS/UD-Q4_K_XL-raw" --no-soa
-```
-
-The launcher looks the pack up under `STRATA_INKLING_PACKS` (one `<quant>-raw` or `<quant>` directory per
-quant) and needs the Inkling tokenizer exported beside the repo — when it is missing, the launcher prints
-the exact command (`terminal/tools/strata_tokenizer.py --gguf … --out tokenizer-inkling2-mini`; the inkling2
-pre-tokenizer, not Qwen's).
-
-## Run
-
-```sh
-notstrata ink               # upstream's engine (quality)
-notstrata ink-fast          # the fork's engine (speed)
+notstrata doctor ink        # what is on disk and what is missing
+notstrata ink               # serve Inkling-2-Mini (unified strata-inkling + DFlash2)
 notstrata stop              # stop the serve
 ```
 
-Setup state lives in `~/.notensor/ink-setup.json`.
+No Strata-Pack conversion is required — `strata-inkling` loads native GGUF files directly. Setup state lives in `~/.notensor/ink-setup.json`.

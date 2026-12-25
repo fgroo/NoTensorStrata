@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -389,10 +390,17 @@ def find_table(models_root: Path, family_dir: Path, spec: RemoteFileSpec, *, log
     for root, dirs, files in os.walk(models_root):
         dirs[:] = sorted(d for d in dirs if d not in ("strata", "DFlash2-HF", "mmproj-vision", "MTP"))
         for name in sorted(files):
-            if name != pinned_name and not ("ngram" in name.lower() and precision.lower() in name.lower()):
+            # the name only guides the search (the docstring's own rule): the pinned name, an "ngram"/precision
+            # name, or ANY split shard - the UD second shard IS the table under a quant-specific name
+            # (...-00002-of-00002.gguf), and the byte count + header below decide, never the name
+            is_split = bool(re.search(r"-000\d+-of-", name.lower()))
+            if name != pinned_name and not ("ngram" in name.lower() and precision.lower() in name.lower()) and not is_split:
                 continue
             p = Path(root) / name
-            key = p.resolve()
+            try:
+                key = p.resolve()
+            except OSError:
+                continue
             if key in seen:
                 continue
             seen.add(key)

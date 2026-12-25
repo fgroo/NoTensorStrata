@@ -442,6 +442,11 @@ int main() {
         check(pr.first, pr.second, 512, 256, s, rng);
         check(pr.first, pr.second, 2048, 512, s, rng);
     }
+    // fifth wave: Wave 2 unlocked 256-value super-block down types (IQ3_S=21, IQ3_XXS=18, IQ4_XS=23, Q4_K=12, IQ2_XXS=16, IQ2_XS=17, IQ2_S=22) at 512 x 256 and Qwen4 2048 x 512
+    for (const auto& pr : std::vector<std::pair<int, int>>{{16, 21}, {18, 21}, {21, 21}, {23, 21}, {16, 18}, {16, 23}, {12, 12}, {16, 16}, {16, 17}, {16, 22}, {22, 22}}) {
+        check(pr.first, pr.second, 512, 256, s, rng);
+        check(pr.first, pr.second, 2048, 512, s, rng);
+    }
     if (g_run == 0) { std::printf("native_i8_parity: nothing ran (%d skipped: not covered on this device)\n", g_skipped); return 77; }
     if (g_skipped) std::printf("native_i8_parity: %d format rows skipped: not covered on this device\n", g_skipped);
     std::printf("native_i8_parity: %s\n", g_fail ? "FAILED" : "all ok");

@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Any
 
-from strata_control import model_state, rocm_check
+from strata_control import host_tune, model_state, rocm_check
 from strata_control.manifests import q40 as q40_manifest
 
 
@@ -111,6 +111,9 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
                          f"(60 measured better on this box)")
     except (OSError, ValueError):
         pass
+    ht_lines, ht_cmds = host_tune.audit_host()
+    lines.extend(ht_lines)
+    next_cmds.extend(ht_cmds)
 
     # the rocBLAS table resolved dynamically against the active TheRock/ROCm stack (prefers V2 5.10.0)
     hip_dir = terminal_dir / "tools" / "hip"
@@ -284,6 +287,76 @@ def _q40_table(fam: Path, prefs: dict | None, pieces) -> tuple[Path | None, str 
     return None, miss, 1 if miss else 0
 
 
+TOKENIZER_FILES = ("vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja")
+
+
+def _inspect_engine_family(norm: str, models_root: Path, terminal_dir: Path, repo_root: Path, *, strict: bool) -> tuple[list[str], list[str], int]:
+    """The engine families (glimmer15, nemochonk): the engine binary (the env override, this tree's build -
+    the launcher's order), the setup state, the model files (the setup's paths, else the defaults), the tokenizer directory at the
+    repo root, the family's rocBLAS table.  `strict` is an explicit `doctor <model>`: then a miss fails the run.  The all-model
+    summary lists the same lines as warnings - a box that never set the family up did not lose anything."""
+    spec = model_state.ENGINE_FAMILIES[norm]
+    lines: list[str] = []
+    next_cmds: list[str] = []
+    failures = 0
+    miss = "[MISS]" if strict else "[warn]"
+
+    def bad(line: str, cmd: str | None = None) -> str:
+        nonlocal failures
+        failures += 1 if strict else 0
+        if cmd and cmd not in next_cmds:
+            next_cmds.append(cmd)
+        return f"  {miss} {line}"
+
+    eng = Path(os.environ[spec["engine_env"]]) if os.environ.get(spec["engine_env"]) else terminal_dir / spec["engine_rel"]
+    sib = repo_root.parent / spec["sibling_rel"] if spec.get("sibling_rel") else None
+    if not (eng.is_file() and os.access(eng, os.X_OK)) and sib is not None and sib.is_file() and os.access(sib, os.X_OK):
+        eng = sib
+    if eng.is_file() and os.access(eng, os.X_OK):
+        lines.append(f"  [ok] engine: {eng}" + (" (the sibling worktree)" if sib is not None and eng == sib else ""))
+    else:
+        lines.append(bad(f"{spec['engine']} missing: {eng} — run: {spec['build_cmd']}, or point {spec['engine_env']} at one",
+                         spec["build_cmd"]))
+
+    prefs = model_state.load_model_prefs(norm)
+    pfile = model_state.prefs_path(norm)
+    if prefs:
+        lines.append(f"  [ok] setup state: {pfile} (ctx={prefs.get('context')}, drafter={prefs.get('drafter')}, "
+                     f"vision={prefs.get('vision')}{', kv=' + str(prefs.get('kv_format')) if prefs.get('kv_format') else ''})")
+    else:
+        lines.append(f"  [warn] setup state missing: {pfile} - the launch uses the template defaults (run: notstrata setup {norm})")
+
+    default_root = Path(model_state.DEFAULT_MODELS_ROOT)
+    for key, (_placeholder, flag, rel) in spec["paths"].items():
+        cands = [Path(prefs[key])] if isinstance((prefs or {}).get(key), str) and prefs.get(key) else []
+        cands += [models_root / rel, default_root / rel]
+        hit = next((c for c in cands if c.is_file()), None)
+        if hit is not None:
+            lines.append(f"  [ok] {flag:<11} {hit}" + (f" (the setup's path is gone: {cands[0]})" if cands and hit != cands[0] else ""))
+        else:
+            lines.append(bad(f"{flag:<11} {cands[-1]} missing (looked under {default_root}" +
+                             (f" and the setup's {cands[0]}" if cands else "") + ")", f"notstrata setup {norm}"))
+
+    tokdir = repo_root / spec["tokenizer"]
+    absent = [n for n in TOKENIZER_FILES if not (tokdir / n).is_file()]
+    if tokdir.is_dir() and not absent:
+        lines.append(f"  [ok] tokenizer: {tokdir} ({', '.join(TOKENIZER_FILES)})")
+    else:
+        what = f"missing: {tokdir}" if not tokdir.is_dir() else f"incomplete: {', '.join(absent)} under {tokdir}"
+        lines.append(bad(f"tokenizer {what} - the serve refuses a model without vocab.json (the launch reads it from the repo root)"))
+
+    if spec.get("tuning_file"):
+        tbl = repo_root / spec["tuning_file"]
+        if tbl.is_file():
+            lines.append(f"  [ok] rocBLAS table ({norm}): {tbl} (the launch sets {spec['tuning_env']})")
+        else:
+            lines.append(f"  [warn] no rocBLAS table for {norm} at {tbl} - the engine runs its defaults")
+
+    if not next_cmds:
+        next_cmds.append(f"notstrata {norm}")
+    return lines, next_cmds, failures
+
+
 def inspect_model(
     model: str,
     models_root: Path,
@@ -291,6 +364,7 @@ def inspect_model(
     repo_root: Path,
     *,
     scan_data: dict[str, Any] | None = None,
+    strict: bool = True,
 ) -> tuple[list[str], list[str], int]:
     """Inspect one model's binaries, state file, shards, and artifacts without cross-talk."""
     norm = model_state.normalize_model(model)
@@ -319,7 +393,12 @@ def inspect_model(
 
         fam = models_root / "qwen4-35b-a3b"
         packs = sorted((fam / "strata").glob("pack-*")) if (fam / "strata").is_dir() else []
-        ok_pack = any((p / "native_experts.txt").is_file() and (p / "tokenizer").is_dir() for p in packs)
+        def _pack_ok(p):
+            try:
+                return (p / "native_experts.txt").is_file() and (p / "tokenizer").is_dir()
+            except OSError:
+                return False
+        ok_pack = any(_pack_ok(p) for p in packs)
         if ok_pack:
             lines.append(f"  [ok] expert pack(s): {', '.join(p.name for p in packs)}")
         else:
@@ -423,6 +502,12 @@ def inspect_model(
         else:
             lines.append(f"  [warn] no Inkling-2-Mini candidate under {models_root} (optional)")
 
+    elif norm in model_state.ENGINE_FAMILIES:
+        fam_lines, fam_next, fam_fail = _inspect_engine_family(norm, models_root, terminal_dir, repo_root, strict=strict)
+        lines.extend(fam_lines)
+        next_cmds.extend(fam_next)
+        failures += fam_fail
+
     if not next_cmds:
         next_cmds.append(f"notstrata {norm}")
     return lines, next_cmds, failures
@@ -448,7 +533,9 @@ def run_doctor(
     scan_data = _scan_models_json(terminal_dir, models_root) if models_root.is_dir() else None
     targets = [model_state.normalize_model(model)] if model else list(model_state.SUPPORTED_MODELS)
     for m in targets:
-        ml, mn, mf = inspect_model(m, models_root, terminal_dir, repo_root, scan_data=scan_data)
+        # an explicit `doctor <model>` is strict; the all-model summary lists the engine families without failing a box that
+        # never set them up
+        ml, mn, mf = inspect_model(m, models_root, terminal_dir, repo_root, scan_data=scan_data, strict=model is not None)
         all_lines.extend(ml)
         if mf > 0:
             next_queue.extend(mn)
@@ -463,7 +550,7 @@ def run_doctor(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Per-model readiness check for NoTensorStrata")
     ap.add_argument("--models", required=True, type=Path)
-    ap.add_argument("--model", default=None, help="Model to check (q40, q38, ink); omit for all")
+    ap.add_argument("--model", default=None, help=f"Model to check ({', '.join(model_state.SUPPORTED_MODELS)}); omit for all")
     ap.add_argument("--repo-root", default=None, type=Path)
     args = ap.parse_args(argv)
 

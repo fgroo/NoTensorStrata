@@ -846,8 +846,12 @@ PREVIEW_FAMILIES = OWN_PATH_FAMILIES             # the earlier name (tools and t
 # Tencent Hy4-Flash (220B-A12B), Strata's own `.strata` v1.0 builds: a family with its own engine program (strata-hy4, a component like a model shape's engine), its own files
 # (one build + the Engram shard every build shares + an optional Vision shard) and its own installer, install_hy4_flash.  Not in OWN_PATH_FAMILIES: that table's installer is
 # the single-GGUF one (mmproj, MTP, GGUF tokenizer) and its membership is pinned by tests.  The files, sizes and rules are strata_control/hy4_family.py and hy4_fit.py.
-from strata_control import custom_models, hy4_family, hy4_fit, inkling_family, inkling_fit  # noqa: E402
-HY4_FAMILIES = {
+from strata_control import custom_models, inkling_family, inkling_fit  # noqa: E402
+try:
+    from strata_control import hy4_family, hy4_fit  # noqa: E402
+except ImportError:                                             # a release without upstream's Hy4-Flash plumbing (21.12.): Hy4-Flash is not offered there
+    hy4_family = hy4_fit = None
+HY4_FAMILIES = {} if hy4_family is None else {
     hy4_family.FAMILY: {
         "title": hy4_family.TITLE, "by": hy4_family.BY, "tag": hy4_family.TAG, "name": hy4_family.FAMILY, "arch": hy4_family.ARCH, "hy4": True, "vision": hy4_family.DEFAULT_VISION,
         "about": "a very large 220B-A12B mixture-of-experts model (12B active): runs from RAM and the SSD on a PC with 32 GB or more; the Engram file is read from the SSD",
@@ -4521,11 +4525,15 @@ GFX1103_OPT_IN = os.environ.get("STRATA_EXPERIMENTAL_GFX1103", "1") != "0"
 # Radeon 890M / 880M iGPU (Ryzen AI 300, Strix Point, gfx1150): first-class UMA AMD GPU by default
 # (STRATA_EXPERIMENTAL_GFX1150=0 disables). Uses Wave32 WMMA + coherent UMA GTT allocation + gfx1150 hipBLASLt table.
 GFX1150_OPT_IN = os.environ.get("STRATA_EXPERIMENTAL_GFX1150", "1") != "0"
+# Radeon 680M / 660M iGPU (Ryzen 6000 / 6900HX, Rembrandt, gfx1035): RDNA2 UMA LPDDR5 experimental support
+# (STRATA_EXPERIMENTAL_GFX1035=0 disables). Native sdot4 + fdot2 (no WMMA), unvalidated on real silicon.
+GFX1035_OPT_IN = os.environ.get("STRATA_EXPERIMENTAL_GFX1035", "1") != "0"
 # The Instinct MI50 / MI60 / Radeon VII (gfx906) also runs, from a source build on a system ROCm 6.x (the last line
 # with gfx906 libraries; AMD's wheels hold 7.x families only): setup lists the card but does not drive that build
 # (docs/AMD_HIP.md, the gfx906 section).
 AMD_ARCHS = ("gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1030", "gfx1031", "gfx1032", "gfx1151", "gfx906") \
-            + (("gfx1103",) if GFX1103_OPT_IN else ()) + (("gfx1150",) if GFX1150_OPT_IN else ())
+            + (("gfx1103",) if GFX1103_OPT_IN else ()) + (("gfx1150",) if GFX1150_OPT_IN else ()) \
+            + (("gfx1035",) if GFX1035_OPT_IN else ())
 # The exact (bit-identical) speed switches the engine turns on by default on gfx1151 (src/core/arch_defaults.cpp), less
 # STRATA_HCD_EXACT: that one copies the gfx1151 hipBLASLt table's solutions 1176 / 1177, and the gfx1103 table
 # (tools/hip/gfx1103-hipblaslt-100401.txt) picks others, so it would only report that it cannot run.  A gfx1103 install
@@ -4560,6 +4568,7 @@ AMD_NAMES = {"gfx1100": "AMD Radeon RX 7900 series (gfx1100)",   # when sysfs ha
              "gfx1150": "AMD Radeon 890M / 880M (Ryzen AI 300, Strix Point, gfx1150)",
              "gfx1152": "AMD Radeon 860M / 840M (Ryzen AI 300, Krackan Point, gfx1152)",
              "gfx1103": "AMD Radeon 780M / 760M / 740M (Ryzen 7040 / 8040, Phoenix / Hawk Point, gfx1103)",
+             "gfx1035": "AMD Radeon 680M / 660M (Ryzen 6000 / 6900HX, Rembrandt, gfx1035)",
              "gfx906": "AMD Instinct MI50 / MI60 / Radeon VII (gfx906)"}
 AMD_CARDS = ("the RX 7900 XT / XTX (gfx1100), RX 7800 XT / 7700 XT (gfx1101), RX 9060 XT (gfx1200) and "
              "RX 9070 / 9070 XT / Radeon AI PRO R9700 (gfx1201), and the RX 6800 / 6900 series (gfx1030) and RX 6700 XT "
@@ -4641,7 +4650,7 @@ AMD_IGPU_PCI = {0x1586: "gfx1151",                                    # Strix Ha
                 0x1114: "gfx1152", 0x1902: "gfx1152",                 # Krackan Point (Krackan2): Radeon 840M / 860M
                 0x15BF: "gfx1103", 0x15C8: "gfx1103", 0x164F: "gfx1103",   # Phoenix: Radeon 740M / 760M / 780M
                 0x1900: "gfx1103", 0x1901: "gfx1103",                 # Hawk Point
-                0x1681: "gfx1035",                                    # Rembrandt: Radeon 680M / 660M (unsupported)
+                0x1681: "gfx1035",                                    # Rembrandt: Radeon 680M / 660M (unified LPDDR5, experimental)
                 0x1506: "gfx1036", 0x164E: "gfx1036"}                 # Mendocino / Raphael: Radeon 610M (unsupported)
 STRIX_HALO_BY_SIMDS = {80: "8060S", 64: "8050S", 32: "8040S"}   # KFD simd_count (2 per CU): 40 / 32 / 16 CUs
 UMA_OS_LEFT_GB = 6             # the share of the unified memory kept for the OS: what the engine's device_free_bytes() leaves
@@ -4685,7 +4694,8 @@ def is_uma_apu(g) -> bool:
     arch = g.get("arch") if isinstance(g, dict) else None
     return (is_strix_halo(g)
             or (GFX1150_OPT_IN and gfx_arch_is(arch, "gfx1150"))
-            or (GFX1103_OPT_IN and gfx_arch_is(arch, "gfx1103")))
+            or (GFX1103_OPT_IN and gfx_arch_is(arch, "gfx1103"))
+            or (GFX1035_OPT_IN and gfx_arch_is(arch, "gfx1035")))
 
 
 def apu_hides_chunk_tip(g, line: str) -> bool:
@@ -4924,14 +4934,33 @@ def gfx1150_notes(gpu, ram) -> list[str]:
     return notes
 
 
+def gfx1035_notes(gpu, ram) -> list[str]:
+    """What setup tells the owner of a Radeon 680M / 660M (Ryzen 6000 / 6900HX, Rembrandt, gfx1035, unified LPDDR5)."""
+    notes = [f"  Radeon 680M / 660M class (gfx1035, Ryzen 6000 / 6900HX, Rembrandt): the CPU and the GPU share one LPDDR5 pool "
+             f"({ram:.0f} GB seen by the OS + a {gpu.get('dedicated_gb', 0.0):.1f} GB BIOS carve-out). Compact models "
+             "(SQ-10 / IQ2_XXS / Q4_K small) fit best inside ~25 GB usable LPDDR5."]
+    notes.append("  " + ("The engine is compiled here for gfx1035" if not WIN else
+                         "Windows has no ready-made engine for gfx1035: build one with tools\\windows\\build-windows.ps1 "
+                         "(STRATA_HIP_ARCHS=gfx1035) and start setup with --prebuilt dist\\")
+                 + " with native RDNA2 sdot4 + fdot2 (no WMMA; experimental, unvalidated on real silicon; "
+                   "STRATA_EXPERIMENTAL_GFX1035=0 disables).")
+    if not WIN and gpu.get("shared_gb", 0) < 0.75 * ram - 1:
+        notes.append(f"!the GPU can reach {gpu.get('shared_gb', 0):.0f} GB of shared memory (the GTT pool; the kernel's "
+                     "default is about half of the RAM). The kernel option ttm.pages_limit raises it; setup changes no "
+                     "host setting - a bigger model needs the room, a smaller one runs as it is")
+    return notes
+
+
 def igpu_notes(gpu, ram) -> list[str]:
-    """The unified-memory notes for exactly this chip: Strix Halo (gfx1151) or the gfx1150 / gfx1103 opt-in, nothing else."""
+    """The unified-memory notes for exactly this chip: Strix Halo (gfx1151) or the gfx1150 / gfx1103 / gfx1035 opt-in."""
     if is_strix_halo(gpu):
         return strix_halo_notes(gpu, ram)
     if GFX1150_OPT_IN and gfx_arch_is(gpu.get("arch"), "gfx1150"):
         return gfx1150_notes(gpu, ram)
     if gfx_arch_is(gpu.get("arch"), "gfx1103"):
         return gfx1103_notes(gpu, ram)
+    if GFX1035_OPT_IN and gfx_arch_is(gpu.get("arch"), "gfx1035"):
+        return gfx1035_notes(gpu, ram)
     return []
 
 
@@ -5058,7 +5087,6 @@ def amd_gpus(sysfs="/sys"):
 #: the unsupported architectures a card can be named as exactly, with the reason a user can act on
 AMD_UNSUPPORTED_REASONS = {
     "gfx1034": "Navi 24 (RX 6300 / 6400 / 6500 / Pro W6300 / W6400 / W6500M): too small for the models",
-    "gfx1035": "an integrated Radeon 680M / 660M (Rembrandt) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1036": "an integrated Radeon 610M (Mendocino / Raphael) - integrated Radeons are not supported (only Strix Halo is)",
     "gfx1037": "an integrated Radeon - integrated Radeons are not supported (only Strix Halo is)",
 }
@@ -5161,7 +5189,6 @@ _WIN_AMD_DID = {0x744C: "gfx1100", 0x7448: "gfx1100", 0x745E: "gfx1100",        
 # "unknown (PCI 7421)" (the notebook-issue follow-up; the same table in strata_control/engine_component.py as
 # WIN_AMD_UNSUPPORTED_ARCH, test_engine_component.py keeps the two equal).  Names from /usr/share/hwdata/pci.ids.
 _WIN_AMD_DID_UNSUPPORTED = {0x7421: "gfx1034", 0x7422: "gfx1034", 0x7423: "gfx1034", 0x7424: "gfx1034", 0x743F: "gfx1034",
-                            0x1681: "gfx1035",          # Rembrandt: Radeon 680M / 660M
                             0x1506: "gfx1036",          # Mendocino: Radeon 610M
                             0x164E: "gfx1036"}          # Raphael: Radeon 610M
 _WIN_AMD_NAME = ((re.compile(r"\b80[456]0S\b", re.I), "gfx1151"),                   # Radeon 8060S / 8050S / 8040S
@@ -10380,6 +10407,8 @@ def hy4_offered(a=None) -> bool:
     """Is Hy4-Flash in the menu: a download source is configured (strata_control/hy4_family.py sources), or its files are already in the model folder.  The engine package is
     fetched when the model is chosen (the signed feed); with no source and no file there is nothing to offer yet (the owner decides where the files are published)."""
     try:
+        if hy4_family is None:                                 # a release without upstream's Hy4-Flash plumbing (21.12.): nothing to offer
+            return False
         if hy4_family.sources():
             return True
         return bool(a is not None and hy4_family.local_files(hy4_folder(a)))
@@ -10397,7 +10426,7 @@ def hy4_pc(gpu, ram) -> tuple:
     return effective_vram_gb(g), float(ram), False
 
 
-def hy4_menu_lines(vram_gib, ram_gib, unified, ctx=None, vision=hy4_family.DEFAULT_VISION, extra_vram_gib=0.0) -> list:
+def hy4_menu_lines(vram_gib, ram_gib, unified, ctx=None, vision=getattr(hy4_family, "DEFAULT_VISION", False), extra_vram_gib=0.0) -> list:
     """One line per build for the size menu, best first, with the fit words (at this context, with the image reader's memory when images are on) and the recommended mark."""
     rec = hy4_fit.recommend(vram_gib, ram_gib, unified, ctx, vision, extra_vram_gib=extra_vram_gib)["build"]
     words = {"ram_vram_zero_ssd": "fits in memory", "near_resident_ssd": "fits, a few experts are read from the SSD", "cross_tier_ssd": "streams experts from the SSD: much slower"}
@@ -10590,6 +10619,8 @@ def install_hy4_flash(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     engine program strata-hy4 (its own component, fetched through the signed feed like a model shape's), the build's file and the Engram shard every build shares (pinned sizes
     and SHA-256, from the configured sources or already in the folder), the tokenizer from the model file, the config and the start script.  The engine places the experts itself
     (the numbers written into the config are the rank-cut plan of hy4_fit), so there is no pack, profile, drafter or RAM budget to choose."""
+    if hy4_family is None:                                     # a release without upstream's Hy4-Flash plumbing (21.12.): the installer cannot offer it
+        fail(f"{family} is not in this release of Strata: Tencent Hy4-Flash is not shipped here", "choose another family with --family")
     fam = HY4_FAMILIES[family]
     say()
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
@@ -11799,7 +11830,7 @@ def main() -> int:
                                               and (not _peek("--family") or retired.is_name(_peek("--family")))):
         say("  " + retired.NOT_OFFERED)                # DeepSeek: no longer offered (strata_control/retired.py)
         return 2
-    _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
+    _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in (HY4_FAMILIES.get("hy4-flash") or {}).get("models"))
     _ink_ask = _peek("--family") in INKLING_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in sizes_of_family(INKLING_FAMILIES["inkling-2-mini"]))
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
@@ -12013,7 +12044,7 @@ def main() -> int:
     if a.inspect:                                      # headers only: nothing is installed
         sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "strata_inspect.py"), *a.inspect[:2]]).returncode)
     if sys.platform == "darwin":
-        if a.family in HY4_FAMILIES or (not a.family and a.model in HY4_FAMILIES["hy4-flash"]["models"]):
+        if a.family in HY4_FAMILIES or (not a.family and a.model in (HY4_FAMILIES.get("hy4-flash") or {}).get("models")):
             return mac_hy4_setup(a)
         if a.family in INKLING_FAMILIES or (not a.family and a.model in sizes_of_family(INKLING_FAMILIES["inkling-2-mini"])):
             return mac_inkling_setup(a)

@@ -31,6 +31,17 @@ inline bool gfx_arch_is_discrete_rdna2(const char* gcn) {
     return gfx_arch_is(gcn, "gfx1030") || gfx_arch_is(gcn, "gfx1031") || gfx_arch_is(gcn, "gfx1032");
 }
 
+/// RDNA2 integrated APU (Ryzen 6000 / Rembrandt: Radeon 680M / 660M = gfx1035, 12 CUs max, shared LPDDR5).
+/// Kept separate from gfx_arch_is_discrete_rdna2 so discrete-only PCIe/rocBLAS/VRAM defaults do not fire on UMA.
+inline bool gfx_arch_is_rdna2_apu(const char* gcn) {
+    return gfx_arch_is(gcn, "gfx1035");
+}
+
+/// All supported Wave32 RDNA2 targets (discrete RX 6000 + Rembrandt 680M/660M APU).
+inline bool gfx_arch_is_rdna2_wave32(const char* gcn) {
+    return gfx_arch_is_discrete_rdna2(gcn) || gfx_arch_is_rdna2_apu(gcn);
+}
+
 /// Discrete RDNA3 desktop / workstation GPUs (RX 7900 XTX / XT / GRE / W7900 = gfx1100,
 /// RX 7800 XT / 7700 XT = gfx1101, RX 7600 / 7600 XT = gfx1102).
 inline bool gfx_arch_is_discrete_rdna3(const char* gcn) {

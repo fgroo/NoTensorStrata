@@ -3,12 +3,15 @@
 Configures and builds the stripped Strata-only ROCm distribution (`base`, `compiler`,
 `core-runtime`, `hip-runtime`, `rocBLAS`, `hipBLAS`, plus Linux `rocprofv3`) identically
 for Linux and Windows targeting RDNA1 + RDNA2 (`gfx1010..gfx1012;gfx1030..gfx1032`).
-Supports incremental subproject rebuilds (`--subproject hip-clr|rocr-runtime|rocBLAS`)
+Supports incremental subproject rebuilds (`--subproject hip-clr|rocr-runtime|rocBLAS`),
+SHA-256-pinned patch verification/application (`--verify-patches` / `--apply-patches`),
 and clean dist staging (`--stage-dist`).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -26,10 +29,145 @@ _OPERATOR_PATH_RE = re.compile(
     r"(?:/home/|/mnt/|/run/media/)[A-Za-z0-9_.-]+|[A-Za-z]:\\{1,2}Users\\",
     re.IGNORECASE,
 )
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _norm_path(p: Path | str) -> str:
     return str(p).replace("\\", "/")
+
+
+def find_repo_root(start: Path | None = None) -> Path:
+    here = (start or Path(__file__)).resolve()
+    for cand in (here, *here.parents):
+        if (cand / "therock.lock.json").is_file():
+            return cand
+    return Path(__file__).resolve().parents[2]
+
+
+def load_therock_patch_specs(repo_root: Path) -> list[dict[str, str]]:
+    """Read `source.patches` from `<repo_root>/therock.lock.json` (empty list if absent)."""
+    lock_path = repo_root / "therock.lock.json"
+    if not lock_path.is_file():
+        return []
+    data = json.loads(lock_path.read_text(encoding="utf-8"))
+    raw = data.get("source", {}).get("patches", [])
+    if not isinstance(raw, list):
+        raise ValueError("therock.lock.json source.patches must be a list")
+    specs: list[dict[str, str]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError(f"therock.lock.json source.patches entry must be an object: {entry!r}")
+        specs.append({
+            "path": str(entry.get("path", "")),
+            "target_repo": str(entry.get("target_repo", "")),
+            "sha256": str(entry.get("sha256", "")).lower(),
+            "reason": str(entry.get("reason", "")),
+        })
+    return specs
+
+
+def verify_therock_patches(repo_root: Path) -> list[str]:
+    """Validate pinned TheRock patch entries, LF line endings, operator-path hygiene, and SHA-256."""
+    issues: list[str] = []
+    lock_path = repo_root / "therock.lock.json"
+    if not lock_path.is_file():
+        return [f"missing lockfile: {lock_path}"]
+    try:
+        specs = load_therock_patch_specs(repo_root)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return [f"failed to load source.patches from {lock_path}: {exc}"]
+
+    for idx, spec in enumerate(specs):
+        rel = spec["path"]
+        target_repo = spec["target_repo"]
+        expected_sha = spec["sha256"]
+        if not rel:
+            issues.append(f"source.patches[{idx}] missing 'path'")
+            continue
+        if not target_repo:
+            issues.append(f"source.patches[{idx}] ({rel}) missing 'target_repo'")
+        if not _SHA256_RE.match(expected_sha):
+            issues.append(f"source.patches[{idx}] ({rel}) invalid sha256: {expected_sha!r}")
+        patch_path = repo_root / rel
+        if not patch_path.is_file():
+            issues.append(f"missing patch file: {rel}")
+            continue
+        data = patch_path.read_bytes()
+        if not data:
+            issues.append(f"empty patch file: {rel}")
+            continue
+        if b"\r" in data:
+            issues.append(f"patch file contains CRLF/CR bytes (must be LF-only): {rel}")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            issues.append(f"patch file is not valid UTF-8 ({rel}): {exc}")
+            continue
+        hits = sorted(set(_OPERATOR_PATH_RE.findall(text)))
+        if hits:
+            issues.append(f"patch file contains operator-specific paths ({rel}): {', '.join(hits)}")
+        actual_sha = hashlib.sha256(data).hexdigest()
+        if _SHA256_RE.match(expected_sha) and actual_sha != expected_sha:
+            issues.append(f"patch sha256 mismatch ({rel}): expected {expected_sha}, got {actual_sha}")
+
+    return issues
+
+
+def apply_therock_patches(
+    source_dir: Path,
+    repo_root: Path,
+    *,
+    check_only: bool = False,
+) -> list[str]:
+    """Verify and idempotently apply pinned TheRock patches to `source_dir`."""
+    issues = verify_therock_patches(repo_root)
+    if issues:
+        return issues
+
+    specs = load_therock_patch_specs(repo_root)
+    for spec in specs:
+        rel = spec["path"]
+        target_repo = spec["target_repo"]
+        patch_path = (repo_root / rel).resolve()
+        target_dir = source_dir if target_repo in ("", ".") else (source_dir / target_repo)
+        if not target_dir.is_dir():
+            issues.append(f"patch target directory missing ({rel}): {target_dir}")
+            continue
+
+        rev = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", "--reverse", "--check", "--ignore-space-change", str(patch_path)],
+            capture_output=True,
+            text=True,
+        )
+        if rev.returncode == 0:
+            print(f"[therock_source_build] patch already applied: {patch_path.name}")
+            continue
+
+        chk = subprocess.run(
+            ["git", "-C", str(target_dir), "apply", "--check", "--ignore-space-change", str(patch_path)],
+            capture_output=True,
+            text=True,
+        )
+        if chk.returncode != 0:
+            detail = (chk.stderr or chk.stdout).strip()
+            issues.append(f"patch failed to apply cleanly ({rel} -> {target_dir}): {detail}")
+            continue
+
+        if not check_only:
+            app = subprocess.run(
+                ["git", "-C", str(target_dir), "apply", "--ignore-space-change", str(patch_path)],
+                capture_output=True,
+                text=True,
+            )
+            if app.returncode != 0:
+                detail = (app.stderr or app.stdout).strip()
+                issues.append(f"git apply failed ({rel} -> {target_dir}): {detail}")
+                continue
+            print(f"[therock_source_build] applied patch: {patch_path.name}")
+        else:
+            print(f"[therock_source_build] patch ready to apply: {patch_path.name}")
+
+    return issues
 
 
 def build_therock_source_configure_cmd(
@@ -89,7 +227,10 @@ def build_therock_source_configure_cmd(
         cmd.append("-DTHEROCK_ENABLE_ROCPROFV3=ON")
 
     if python_exe:
-        cmd.append(f"-DPython3_EXECUTABLE={_norm_path(python_exe)}")
+        p = Path(python_exe)
+        if p.is_symlink():
+            p = p.resolve()
+        cmd.append(f"-DPython3_EXECUTABLE={_norm_path(p)}")
 
     cmd.extend(extra_args)
     return cmd
@@ -189,6 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Configure, build, and stage minimal RDNA1+2 TheRock dist.")
     ap.add_argument("--source-dir", default="", help="Path to TheRock source tree")
     ap.add_argument("--build-dir", default="", help="Path to TheRock build tree")
+    ap.add_argument("--repo-root", default="", help="Repository root holding therock.lock.json")
     ap.add_argument("--python", default="", help="Python3 executable for TheRock superbuild")
     ap.add_argument("--targets", default=";".join(STRATA_RDNA12_TARGETS), help="Semicolon-separated AMDGPU targets")
     ap.add_argument("--bundle-name", default=STRATA_BUNDLE_NAME, help="Distribution bundle name")
@@ -199,17 +341,46 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--configure-only", action="store_true", help="Run CMake configure only")
     ap.add_argument("--build-only", action="store_true", help="Run CMake build (+ optional stage) without reconfiguring")
     ap.add_argument("--verify-parity", action="store_true", help="Verify Linux/Windows TheRock source-build parity")
+    ap.add_argument("--verify-patches", action="store_true", help="Verify pinned TheRock patches in therock.lock.json")
+    ap.add_argument("--apply-patches", action="store_true", help="Idempotently apply pinned TheRock patches to --source-dir")
+    ap.add_argument("--skip-patches", action="store_true", help="Skip auto-applying pinned patches before configure")
     ap.add_argument("--extra-arg", action="append", default=[], help="Extra CMake configure argument")
     args = ap.parse_args(argv)
 
-    if args.verify_parity:
-        issues = verify_therock_source_parity()
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else find_repo_root()
+
+    if args.verify_parity or args.verify_patches:
+        failed = False
+        if args.verify_parity:
+            issues = verify_therock_source_parity()
+            for iss in issues:
+                print(f"[therock_source_build] FAIL: {iss}", file=sys.stderr)
+            if issues:
+                failed = True
+            else:
+                print("[therock_source_build] OK: Linux + Windows minimal TheRock source profile parity verified")
+        if args.verify_patches:
+            issues = verify_therock_patches(repo_root)
+            for iss in issues:
+                print(f"[therock_source_build] PATCH FAIL: {iss}", file=sys.stderr)
+            if issues:
+                failed = True
+            else:
+                count = len(load_therock_patch_specs(repo_root))
+                print(f"[therock_source_build] OK: {count} pinned TheRock patch(es) verified")
+        return 2 if failed else 0
+
+    if args.apply_patches:
+        if not args.source_dir:
+            print("[therock_source_build] ERROR: --source-dir is required for --apply-patches", file=sys.stderr)
+            return 2
+        issues = apply_therock_patches(Path(args.source_dir), repo_root)
         for iss in issues:
-            print(f"[therock_source_build] FAIL: {iss}", file=sys.stderr)
+            print(f"[therock_source_build] PATCH FAIL: {iss}", file=sys.stderr)
         if issues:
             return 2
-        print("[therock_source_build] OK: Linux + Windows minimal TheRock source profile parity verified")
-        return 0
+        if not args.build_dir:
+            return 0
 
     if not args.build_dir:
         print("[therock_source_build] ERROR: --build-dir is required", file=sys.stderr)
@@ -220,6 +391,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.source_dir:
             print("[therock_source_build] ERROR: --source-dir is required to configure", file=sys.stderr)
             return 2
+        if not args.skip_patches and not args.apply_patches:
+            patch_issues = apply_therock_patches(Path(args.source_dir), repo_root)
+            for iss in patch_issues:
+                print(f"[therock_source_build] PATCH FAIL: {iss}", file=sys.stderr)
+            if patch_issues:
+                return 2
         targets = [t.strip() for t in re.split(r"[;, ]+", args.targets.strip()) if t.strip()]
         cfg_cmd = build_therock_source_configure_cmd(
             Path(args.source_dir),
@@ -228,7 +405,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             bundle_name=args.bundle_name,
             jobs=args.jobs,
             link_jobs=args.link_jobs,
-            python_exe=args.python or None,
+            python_exe=(
+                args.python
+                or (
+                    Path(sys.executable).resolve()
+                    if not therock.is_windows() and Path(sys.executable).is_symlink()
+                    else None
+                )
+            ),
             extra_args=args.extra_arg,
         )
         print(f"[therock_source_build] configure: {' '.join(cfg_cmd)}")

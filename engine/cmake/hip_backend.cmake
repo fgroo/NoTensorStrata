@@ -12,14 +12,14 @@ endif()
 # same wave32 / 64 KiB LDS / sudot4 family as gfx1100, on a unified-memory APU; experimental.
 set(_strata_hip_validated gfx1030 gfx1100 gfx1103 gfx1151 gfx1201)
 set(_strata_hip_community gfx1101 gfx1150 gfx1200)
-set(_strata_hip_unvalidated gfx1010 gfx1011 gfx1012 gfx1102 gfx1031 gfx1032 gfx1153 gfx1170 gfx1171 gfx1172 gfx1250)   # gfx1103: Radeon 780M iGPU; gfx1150: Strix Point 890M/880M; gfx1151: Strix Halo; ROCm 10.2 adds gfx1153 (Ryzen AI 400), gfx1170/1171/1172 (RDNA3.5+/Medusa), and gfx1250 (wave32/matrix preview)
+set(_strata_hip_unvalidated gfx1010 gfx1011 gfx1012 gfx1102 gfx1031 gfx1032 gfx1035 gfx1153 gfx1170 gfx1171 gfx1172 gfx1250)   # gfx1035: Rembrandt 680M/660M (RDNA2 iGPU, UMA LPDDR5); gfx1103: Radeon 780M iGPU; gfx1150: Strix Point 890M/880M; gfx1151: Strix Halo; ROCm 10.2 adds gfx1153 (Ryzen AI 400), gfx1170/1171/1172 (RDNA3.5+/Medusa), and gfx1250 (wave32/matrix preview)
 # CMake hands HIP a ';' list, but a -DCMAKE_HIP_ARCHITECTURES typed by hand (or ROCm's own Windows tooling) may use
 # spaces, which foreach(IN LISTS) would otherwise treat as one element.
 string(REPLACE " " ";" _strata_hip_norm "${CMAKE_HIP_ARCHITECTURES}")
 set(STRATA_HIP_ARCH_LIST "")
 option(STRATA_HIP_GFX906 "Build for the Instinct MI50 / MI60 / Radeon VII (gfx906; wave64, docs/AMD_HIP.md)" OFF)
 # Rejected targets: named explicitly so CMake/setup/therock stay in lockstep on both Linux and Windows
-set(_strata_hip_igpu_reject gfx1035 gfx1036 gfx1037 gfx1152)   # Rembrandt 680M/660M, Mendocino/Raphael 610M, Krackan 860M/840M
+set(_strata_hip_igpu_reject gfx1036 gfx1037 gfx1152)   # Mendocino/Raphael 610M, Krackan 860M/840M (gfx1035 Rembrandt 680M/660M builds as unvalidated UMA RDNA2)
 foreach(_arch IN LISTS _strata_hip_norm)
   if(_arch STREQUAL "")
     continue()
@@ -195,21 +195,21 @@ if(STRATA_HERMETIC_ROCM)
     endif()
     set(CMAKE_SKIP_RPATH OFF)
     set(CMAKE_SKIP_BUILD_RPATH OFF)
-    set(CMAKE_INSTALL_RPATH "$ORIGIN/rocm/lib;$ORIGIN/rocm/lib/rocm_sysdeps/lib;$ORIGIN/rocm/lib/rocm_sysdeps")
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/rocm/lib;$ORIGIN/rocm/lib/rocm_sysdeps/lib;$ORIGIN/rocm/lib/rocm_sysdeps;$ORIGIN/rocm/lib/llvm/lib")
     if(STRATA_HERMETIC_BUNDLE_RPATH)
       set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
-      set(CMAKE_BUILD_RPATH "$ORIGIN/rocm/lib;$ORIGIN/rocm/lib/rocm_sysdeps/lib;$ORIGIN/rocm/lib/rocm_sysdeps")
+      set(CMAKE_BUILD_RPATH "$ORIGIN/rocm/lib;$ORIGIN/rocm/lib/rocm_sysdeps/lib;$ORIGIN/rocm/lib/rocm_sysdeps;$ORIGIN/rocm/lib/llvm/lib")
     else()
       set(CMAKE_BUILD_RPATH "${_strata_therock_rpath}")
     endif()
     # DT_RPATH (not DT_RUNPATH) beats /etc/ld.so.conf.d/rocm.conf and stray LD_LIBRARY_PATH.
     # TheRock's rocm.cfg appends -Wl,--enable-new-dtags; --no-default-config at link time overrides it.
     add_link_options(
-      "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
+      "$<$<OR:$<LINK_LANG_AND_ID:CXX,Clang>,$<LINK_LANG_AND_ID:HIP,Clang>>:--no-default-config>"
       "LINKER:--disable-new-dtags"
     )
     target_link_options(strata_hip_runtime INTERFACE
-      "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
+      "$<$<OR:$<LINK_LANG_AND_ID:CXX,Clang>,$<LINK_LANG_AND_ID:HIP,Clang>>:--no-default-config>"
       "LINKER:--disable-new-dtags"
     )
   endif()

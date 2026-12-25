@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "description": "Verified NoTensorStrata autotune leaderboard baselines (no local paths or secrets).",
+  "entries": [
+    {
+      "bucket": "gfx1030|linux|qwen4|q3",
+      "fingerprint": {
+        "hardware": {
+          "os": "linux",
+          "gpu_arch": "gfx1030",
+          "arch_family": "rdna2",
+          "gpu_name": "AMD Radeon RX 6800",
+          "cu_count": 30,
+          "vram_total_mib": 16368,
+          "display_active": true
+        },
+        "software": {
+          "engine_sha": "f4595da3833e"
+        },
+        "model_quant": {
+          "model_family": "qwen4",
+          "geometry": "q4_lite",
+          "quant_family": "q3",
+          "drafter": "dflash2"
+        }
+      },
+      "decode_tps": 118.1,
+      "prefill_tps": 2296.0,
+      "winning_env": {
+        "STRATA_EXPDEC_MINB": "2",
+        "STRATA_EXPDEC_GSW_KQ": "1"
+      },
+      "source": "verified-baseline",
+      "contributor": "abrel",
+      "recorded_date": "2026-12-23",
+      "notes": "MODEL-MATRIX-20261223 row 1a: notstratadev q40 (GSQ3XXS), warm decode 114.0/122.2 tok/s (56.5% acc), prefill 2296 +/- 4 tok/s (15,239 tok), fresh 2K/7.4K/43.6K = 1628/2102/2275, engine f4595da3833e."
+    },
+    {
+      "bucket": "gfx1030|linux|glimmer15|q4",
+      "fingerprint": {
+        "hardware": {
+          "os": "linux",
+          "gpu_arch": "gfx1030",
+          "arch_family": "rdna2",
+          "gpu_name": "AMD Radeon RX 6800",
+          "cu_count": 30,
+          "vram_total_mib": 16368,
+          "display_active": true
+        },
+        "software": {
+          "engine_sha": "30d18e60da8f"
+        },
+        "model_quant": {
+          "model_family": "glimmer15",
+          "geometry": "glimmer15",
+          "quant_family": "q4",
+          "drafter": "bundled"
+        }
+      },
+      "decode_tps": 47.5,
+      "prefill_tps": 486.0,
+      "winning_env": {},
+      "source": "verified-baseline",
+      "contributor": "abrel",
+      "recorded_date": "2026-12-23",
+      "notes": "MODEL-MATRIX-20261223 row 4b: notstratadev glimmer15 (fq4-hybrid + bundled drafter, hermetic runtime), warm 1.4K decode 50.8/44.2 tok/s (34% acc), prefill 486 tok/s (15K: 276 tok/s), engine 30d18e60da8f."
+    },
+    {
+      "bucket": "gfx1030|linux|inkling2|iq1",
+      "fingerprint": {
+        "hardware": {
+          "os": "linux",
+          "gpu_arch": "gfx1030",
+          "arch_family": "rdna2",
+          "gpu_name": "AMD Radeon RX 6800",
+          "cu_count": 30,
+          "vram_total_mib": 16368,
+          "display_active": true
+        },
+        "software": {
+          "engine_sha": "6ae04a0ef0a0"
+        },
+        "model_quant": {
+          "model_family": "inkling2",
+          "geometry": "inkling2",
+          "quant_family": "iq1",
+          "drafter": "none"
+        }
+      },
+      "decode_tps": 34.7,
+      "prefill_tps": 166.0,
+      "winning_env": {},
+      "source": "verified-baseline",
+      "contributor": "abrel",
+      "recorded_date": "2026-12-23",
+      "notes": "MODEL-MATRIX-20261223 row 9b: notstrata ink (UD-IQ1_S, release upstream engine), warm decode 34.7/34.7 tok/s, prefill 166 tok/s (20,437 tok), fresh 2.2K/8.4K/50.5K = 179/173/154, engine 6ae04a0ef0a0."
+    },
+    {
+      "bucket": "gfx1030|linux|nemochonk|unknown",
+      "fingerprint": {
+        "hardware": {
+          "os": "linux",
+          "gpu_arch": "gfx1030",
+          "arch_family": "rdna2",
+          "gpu_name": "AMD Radeon RX 6800",
+          "cu_count": 30,
+          "vram_total_mib": 16368,
+          "display_active": true
+        },
+        "software": {
+          "engine_sha": "226756f835bf"
+        },
+        "model_quant": {
+          "model_family": "nemochonk",
+          "geometry": "nemochonk",
+          "quant_family": "unknown",
+          "drafter": "dmtp5"
+        }
+      },
+      "decode_tps": 41.75,
+      "prefill_tps": 760.0,
+      "winning_env": {},
+      "source": "verified-baseline",
+      "contributor": "abrel",
+      "recorded_date": "2026-12-23",
+      "notes": "MODEL-MATRIX-20261223 row 7: notstratadev nemochonk (Ultra + DMTP-5 + Vision, 17% experts in VRAM), warm decode 41.9/41.6 tok/s, prefill 760 +/- 11 tok/s (16,394 tok), engine 226756f835bf."
+    }
+  ]
+}

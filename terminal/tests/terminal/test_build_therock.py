@@ -190,6 +190,8 @@ def test_parity_rejects_reintroduced_724_fallback(tmp_path: Path):
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
         "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/nemochonk/hip/CMakeLists.txt",
+        "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
         "terminal/tools/windows/build-windows.ps1",
         "terminal/bin/notstrata",
@@ -254,6 +256,8 @@ def test_parity_catches_missing_rocm_kpack_and_inkling_flags(tmp_path: Path):
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
         "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/nemochonk/hip/CMakeLists.txt",
+        "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
         "terminal/tools/windows/build-windows.ps1",
         "terminal/bin/notstrata",
@@ -388,6 +392,8 @@ def test_parity_rejects_legacy_ci_workflow_tokens(tmp_path: Path):
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
         "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/nemochonk/hip/CMakeLists.txt",
+        "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
         "terminal/tools/windows/build-windows.ps1",
         "terminal/bin/notstrata",
@@ -479,3 +485,189 @@ def test_pack_and_fetch_private_archive_roundtrip(tmp_path: Path):
             sha256_override=evil_sha,
             extract_dir=tmp_path / "evil-out",
         )
+
+
+def test_therock_patches_pinned_and_verified():
+    repo_root = build_therock.find_repo_root(Path(__file__))
+    specs = therock_source_build.load_therock_patch_specs(repo_root)
+    assert len(specs) == 4
+    assert therock_source_build.verify_therock_patches(repo_root) == []
+
+
+def test_therock_patches_detect_sha_mismatch_and_crlf(tmp_path: Path):
+    src_repo = build_therock.find_repo_root(Path(__file__))
+    lock = json.loads((src_repo / "therock.lock.json").read_text(encoding="utf-8"))
+    first = dict(lock["source"]["patches"][0])
+    repo = tmp_path / "repo"
+    patch_dst = repo / first["path"]
+    patch_dst.parent.mkdir(parents=True, exist_ok=True)
+    orig_bytes = (src_repo / first["path"]).read_bytes()
+    patch_dst.write_bytes(orig_bytes)
+    lock["source"]["patches"] = [first]
+    (repo / "therock.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    assert therock_source_build.verify_therock_patches(repo) == []
+
+    # Mutate content -> SHA mismatch
+    patch_dst.write_bytes(orig_bytes + b"# extra\n")
+    issues_sha = therock_source_build.verify_therock_patches(repo)
+    assert any("sha256 mismatch" in i for i in issues_sha)
+
+    # CRLF bytes -> caught both as CRLF and SHA mismatch
+    patch_dst.write_bytes(orig_bytes.replace(b"\n", b"\r\n"))
+    issues_crlf = therock_source_build.verify_therock_patches(repo)
+    assert any("CRLF/CR" in i for i in issues_crlf)
+    assert any("sha256 mismatch" in i for i in issues_crlf)
+
+
+def test_apply_therock_patches_idempotent(tmp_path: Path):
+    src_repo = build_therock.find_repo_root(Path(__file__))
+    lock = json.loads((src_repo / "therock.lock.json").read_text(encoding="utf-8"))
+    first = dict(lock["source"]["patches"][0])
+    repo = tmp_path / "repo"
+    patch_dst = repo / first["path"]
+    patch_dst.parent.mkdir(parents=True, exist_ok=True)
+    patch_dst.write_bytes((src_repo / first["path"]).read_bytes())
+    lock["source"]["patches"] = [first]
+    (repo / "therock.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+
+    # Build a minimal git repo matching the context of 01-therock-hipblaslt-client-flag.patch
+    fake_src = tmp_path / "therock-src"
+    target_file = fake_src / "math-libs" / "BLAS" / "CMakeLists.txt"
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    lines = [""] * 178 + [
+        "therock_cmake_subproject_declare(hipBLASLt",
+        "    -DHIPBLASLT_ENABLE_BLIS=OFF  # TODO: Evaluate",
+        '    "-DTENSILELITE_BUILD_TESTING=${_tensilelite_build_testing}"',
+        '    "-DTENSILELITE_ENABLE_CLIENT=${_tensilelite_build_testing}"',
+        "    -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}",
+        "    -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}",
+        "    -DROCISA_USE_STABLE_ABI=ON",
+    ]
+    target_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(fake_src), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(fake_src), "config", "user.name", "test"], check=True)
+    subprocess.run(["git", "-C", str(fake_src), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(fake_src), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(fake_src), "commit", "-q", "-m", "base"], check=True)
+
+    # First apply succeeds and inserts the line once
+    assert therock_source_build.apply_therock_patches(fake_src, repo) == []
+    content = target_file.read_text(encoding="utf-8")
+    assert content.count("-DHIPBLASLT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}") == 1
+
+    # Second apply is idempotent (already applied)
+    assert therock_source_build.apply_therock_patches(fake_src, repo) == []
+    content2 = target_file.read_text(encoding="utf-8")
+    assert content2.count("-DHIPBLASLT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}") == 1
+
+
+def test_canonical_rpath_consistency_across_cmake_and_notstrata():
+    repo = Path(__file__).resolve().parents[3]
+    canonical = (
+        "$ORIGIN/rocm/lib",
+        "$ORIGIN/rocm/lib/rocm_sysdeps/lib",
+        "$ORIGIN/rocm/lib/rocm_sysdeps",
+        "$ORIGIN/rocm/lib/llvm/lib",
+    )
+    for rel in (
+        "engine/cmake/hip_backend.cmake",
+        "engine/src/nemochonk/hip/CMakeLists.txt",
+        "terminal/tools/vision/CMakeLists.txt",
+    ):
+        txt = (repo / rel).read_text(encoding="utf-8")
+        for entry in canonical:
+            assert entry in txt, f"{rel} missing {entry}"
+        assert "--no-default-config" in txt, f"{rel} missing --no-default-config"
+        assert "LINKER:--disable-new-dtags" in txt, f"{rel} missing LINKER:--disable-new-dtags"
+    ns = (repo / "terminal/bin/notstrata").read_text(encoding="utf-8")
+    assert 'ncx) printf \'%s\\n\' "${_cc[@]}" -DSTRATA_HERMETIC_ROCM=ON "-DSTRATA_THEROCK_ROOT=$2" "-DSTRATA_HERMETIC_ROCM_DIR=$2" -DSTRATA_HERMETIC_BUNDLE_RPATH=ON;;' in ns
+
+
+def test_therock_source_configure_resolves_symlink_python(tmp_path: Path):
+    from strata_control.therock_source_build import build_therock_source_configure_cmd
+
+    real_py = tmp_path / "real" / "python3.12"
+    real_py.parent.mkdir(parents=True)
+    real_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    link_py = tmp_path / "link" / "python3.12"
+    link_py.parent.mkdir(parents=True)
+    link_py.symlink_to(real_py)
+
+    cmd = build_therock_source_configure_cmd(
+        tmp_path / "src", tmp_path / "build", python_exe=link_py, windows=False
+    )
+    py_flags = [a for a in cmd if a.startswith("-DPython3_EXECUTABLE=")]
+    assert py_flags == [f"-DPython3_EXECUTABLE={real_py.resolve().as_posix()}"]
+
+
+def test_notstrata_hermetic_cmake_flags_binds_therock_clang(tmp_path: Path):
+    import subprocess
+
+    fake_tr = tmp_path / "therock"
+    clang = fake_tr / "lib" / "llvm" / "bin" / "clang"
+    clangxx = fake_tr / "lib" / "llvm" / "bin" / "clang++"
+    clang.parent.mkdir(parents=True)
+    for exe in (clang, clangxx):
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+
+    ns = Path(__file__).resolve().parents[2] / "bin" / "notstrata"
+    txt = ns.read_text(encoding="utf-8")
+    start = txt.index("hermetic_cmake_flags() {")
+    end = txt.index("\n}\n", start) + 3
+    func_def = txt[start:end]
+
+    script = f"set -euo pipefail\ndie() {{ echo \"$*\" >&2; exit 1; }}\n{func_def}\nhermetic_cmake_flags engine \"$1\"\n"
+    proc = subprocess.run(["bash", "-c", script, "_", str(fake_tr)], capture_output=True, text=True, check=True)
+    lines = proc.stdout.splitlines()
+    assert f"-DCMAKE_C_COMPILER={clang}" in lines
+    assert f"-DCMAKE_CXX_COMPILER={clangxx}" in lines
+    assert f"-DCMAKE_HIP_COMPILER={clangxx}" in lines
+    assert f"-DROCM_HOME={fake_tr}" in lines
+    assert f"-DCMAKE_PREFIX_PATH={fake_tr}/lib/cmake" in lines
+    assert "-DSTRATA_HERMETIC_BUNDLE_RPATH=ON" in lines
+
+
+def test_build_cmake_configure_cmd_passes_nc_hip_arch_for_nemochonk(tmp_path: Path):
+    repo_root = build_therock.find_repo_root(Path(__file__))
+    lock = build_therock.load_lockfile(repo_root)
+    lin_tree = _make_locked_tree(tmp_path / "lin", windows=False)
+    lin_stack, _ = build_therock.resolve_locked_therock(lock, explicit_root=lin_tree, env={}, windows=False)
+    assert lin_stack
+    cmd = build_therock.build_cmake_configure_cmd(
+        repo_root, lock, lin_stack, profile="nemochonk", build_dir=tmp_path / "build", archs=["gfx1030"], windows=False
+    )
+    assert "-DNC_HIP_ARCH=gfx1030" in cmd
+    assert "-DGPU_TARGETS=gfx1030" in cmd
+    assert "-DCMAKE_HIP_ARCHITECTURES=gfx1030" in cmd
+
+
+def test_check_source_build_parity_partial_archive_vs_full_tree(tmp_path: Path):
+    repo_root = build_therock.find_repo_root(Path(__file__))
+    files = (
+        "therock.lock.json",
+        "engine/cmake/hip_backend.cmake",
+        "engine/cmake/stage_therock_win.cmake",
+        "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/include/strata/core/rocm_env_report.hpp",
+        "terminal/bin/notstrata",
+        "terminal/tools/hip/therock_build.sh",
+        "terminal/tools/windows/build-windows.ps1",
+        "terminal/strata_control/therock.py",
+        "terminal/strata_control/rocm_check.py",
+        "terminal/strata_control/build_therock.py",
+        "terminal/strata_control/therock_source_build.py",
+    )
+    for rel in files:
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((repo_root / rel).read_bytes())
+
+    # Minimal git-archive extract (no engine/CMakeLists.txt) must pass
+    assert build_therock.check_source_build_parity(tmp_path) == []
+
+    # Full tree (engine/CMakeLists.txt present) must still flag missing nemochonk/vision CMakeLists
+    (tmp_path / "engine" / "CMakeLists.txt").write_text("# full tree\n", encoding="utf-8")
+    issues = build_therock.check_source_build_parity(tmp_path)
+    assert any("engine/src/nemochonk/hip/CMakeLists.txt" in i for i in issues)
+    assert any("terminal/tools/vision/CMakeLists.txt" in i for i in issues)

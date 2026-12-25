@@ -76,6 +76,7 @@ NOT_IN_PACK = {"per_layer_token_embd.weight"}      # the 28.8 GB PLE table: read
 #   F16 / BF16 -> F32                                               exact widening, by default
 # Tensors not named here are written as stored (floats) or served from the GGUF (quantized), as before.
 FORM = {
+    "nextn.eh_proj.weight": "BF16",   # the ThinkingCap tune quantized this dense tensor (Q8_0) - store BF16, else the loader refuses the shape-only row
     "ffn_gate_inp.weight": "BF16", "ffn_gate_inp_shexp.weight": "BF16",
     "hc_attn_down.weight": "BF16", "hc_attn_up.weight": "BF16", "hc_attn_inject.weight": "BF16",
     "hc_ffn_down.weight": "BF16", "hc_ffn_up.weight": "BF16", "hc_ffn_inject.weight": "BF16",
@@ -88,6 +89,7 @@ FORM = {
     "indexer.k_norm.weight": "F32", "ple_norm_conv.weight": "F32", "ple_norm_key.weight": "F32",
     "ple_norm_query.weight": "F32", "ssm_a": "F32", "ssm_conv1d.weight": "F32", "ssm_dt.bias": "F32",
     "ssm_norm.weight": "F32",
+    "attn_qkv.weight": "BF16", "attn_gate.weight": "BF16",   # the fused attn_qkv_gate's split parts: BF16 rows so native_dense's #4741 path serves them as Q8_0
 }
 # PLE key encodings left in the GGUF for the engine's native PLE key: the formats NativeDense serves (Q2_0; Q8_0 in
 # UD-Q4_K_XL; IQ3_XXS and IQ4_XS, #381).  Other quantized keys take the BF16 path (--compat-bf16), as before.
@@ -96,7 +98,13 @@ KIND = {"BF16": "4", "F16": "5", "F32": "2"}
 
 
 def form_of(name: str):
-    return FORM.get(re.sub(r"^blk\.\d+\.", "", name))
+    stripped = re.sub(r"^blk\.\d+\.", "", name)
+    form = FORM.get(stripped)
+    if form is None and stripped.startswith("nextn."):
+        # the ThinkingCap/Swift tunes quantized the whole nextn (MTP) block to Q8_0 - the engine reads
+        # every nextn dense tensor as BF16 from the pack (consistent with the hc_* rows in FORM)
+        form = "BF16"
+    return form
 
 
 def needs_bf16(name: str, type_name: str) -> bool:
@@ -358,8 +366,15 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
         # quantized: served from the GGUF unless the engine reads it from the pack (FORM), which takes
         # --compat-bf16 to dequantize - except the native PLE key encodings
         form = form_of(name)
-        native = t.type_name not in FLOAT and (form is None or (
-            name == "blk.1.ple_key.weight" and t.type_name in NATIVE_PLE_KEY))
+        # the attention's fused QKV is read by the verify window straight from the GGUF mmap:
+        # it must be GGUF-form (native) whenever the GGUF carries it, regardless of the float type
+        # (the ThinkingCap/Swift tunes store attention BF16; the stock stores it Q8_0 - both serve)
+        # the tunes' fused attention is named attn_qkv_gate: the pack maps it to the engine's
+        # attn_qkv name, GGUF-form (the window reads the QKV straight from the GGUF mmap)
+        is_attn_qkv = name.endswith("attn_qkv_gate.weight") or name.endswith("attn_qkv.weight")
+        native = is_attn_qkv or (t.type_name not in FLOAT and (form is None or
+            name.endswith("attn_gate.weight") or
+            (name == "blk.1.ple_key.weight" and t.type_name in NATIVE_PLE_KEY)))
         if t.type_name not in FLOAT and not native and not compat_bf16:
             problems.append(f"{name} is {t.type_name}, but the engine requires {form}; use --compat-bf16")
         todo.append((name, g, t, mm, p, native))
@@ -379,7 +394,17 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
             ne1 = int(t.shape[1]) if len(t.shape) > 1 else 0
             if native:
                 served += 1
-                rows.append([t.name, "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
+                # GGUF-form row: the engine reads this tensor from the GGUF itself (dst_off = the
+                # tensor's offset in the --native GGUF).  NOTHING is written to dense.bin here - a
+                # write without an `at` advance would shift every later row's file position against
+                # its index offset and corrupt the pack.
+                # the "served natively" row: kind 0, dst_off = the tensor's offset in the --native
+                # GGUF — the engine maps native_data into the GGUF mmap at dst_off for the window's
+                # native_mmvq reads (the stock pack's GGUF-form rows carry dst_off exactly so)
+                cb = "0" if t.type_name in FLOAT else "8"
+                ge = "32" if t.type_name == "Q8_0" else "0"
+                rows.append([t.name, "0", "0", "0", "0", str(int(t.offset)), "0",
+                             str(ne0), str(ne1), cb, "0", ge] + ["0"] * 7)
                 continue
             raw = tensor_bytes(mm, g, t)
             try:
@@ -396,7 +421,7 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
                 rec = {"name": name, "shard": p.name, **rec,
                        "source_sha256": hashlib.sha256(raw.tobytes()).hexdigest()}
                 records.append(rec)
-                if "--compat-bf16" in rec["method"]:          # the rounding the flag allowed
+                if isinstance(rec, dict) and "compat-bf16" in (rec.get("method") or ""):
                     converted.append({"name": name, "source_type": t.type_name, "bytes": len(data)})
             rows.append([t.name, "0", kind, str(at), str(len(data)), "0", str(dst_bytes), str(ne0), str(ne1),
                          "0", "0", "1"] + ["0"] * 7)
@@ -416,9 +441,9 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
                 return 1
             for name, shape, kind, data, dst_bytes, rec in parts:
                 ne0, ne1 = int(shape[0]), int(shape[1])
-                rec = {"name": name, "shard": p.name, **rec, "source_tensor": src_name, "source_sha256": src_sha}
+                rec = {"name": name, "shard": p.name, **(rec or {}), "source_tensor": src_name, "source_sha256": src_sha}
                 records.append(rec)
-                if "--compat-bf16" in rec["method"]:
+                if isinstance(rec, dict) and "compat-bf16" in (rec.get("method") or ""):
                     converted.append({"name": name, "source_type": t.type_name, "bytes": len(data)})
                 rows.append([name, "0", kind, str(at), str(len(data)), "0", str(dst_bytes), str(ne0), str(ne1),
                              "0", "0", "0", "1"] + ["0"] * 7)
@@ -441,11 +466,11 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     (out / "index.txt.tmp").replace(out / "index.txt")
     conv.replace(out / "conversions.json")
     if records:
-        exact = sum(1 for r in records if r["exact"])
+        exact = sum(1 for r in records if isinstance(r, dict) and r.get("exact"))
         print("conversions.json: %d tensors converted to the engine's form (%d exact, %d rounded; max |err| %.3g)"
-              % (len(records), exact, len(records) - exact, max(r["max_abs_err"] for r in records)))
+              % (len(records), exact, len(records) - exact, max((r.get("max_abs_err") or 0) for r in records if isinstance(r, dict))))
         for r in records:
-            if r["dst_type"] == "F16":
+            if r.get("dst_type") == "F16":
                 print("narrowed to F16 by the loader: %s (%s, index kind 3)" % (r["name"], r["method"]))
     if compat_bf16:
         (out / "compat-bf16.json").write_text(json.dumps({

@@ -419,7 +419,10 @@ def _fetch_strata_vision(fam_mod, config: Path, cfg: dict, foot: "discovery.Foot
 def _fetch_hy4(config: Path, cfg: dict, foot: "discovery.Footprint", *, data_dir: str | Path | None = None,
                progress: Progress | None = None, cancel: threading.Event | None = None,
                endpoint: str | None = None, online: Callable[[str], bool] | None = None) -> dict:
-    from strata_control import hy4_family
+    try:
+        from strata_control import hy4_family
+    except ImportError:                                       # a release without upstream's Hy4-Flash plumbing (21.12.): this step does not know its files
+        raise PicturesError("unsupported", WORDS["unsupported"]) from None
     return _fetch_strata_vision(hy4_family, config, cfg, foot, data_dir=data_dir, progress=progress, cancel=cancel, endpoint=endpoint, online=online)
 
 

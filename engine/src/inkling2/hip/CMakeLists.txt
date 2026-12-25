@@ -42,9 +42,11 @@ set(_ink_hip_inc
 
 set(_ink_hip_extra_flags "")
 set(_ink_rocm_root "")
-if(STRATA_HERMETIC_ROCM AND DEFINED STRATA_THEROCK_ROOT AND NOT "${STRATA_THEROCK_ROOT}" STREQUAL "")
+if(STRATA_HERMETIC_ROCM AND DEFINED STRATA_THEROCK_ROOT AND NOT "${STRATA_THEROCK_ROOT}" STREQUAL "" AND
+   EXISTS "${STRATA_THEROCK_ROOT}/include/hip/hip_runtime.h")
   set(_ink_rocm_root "${STRATA_THEROCK_ROOT}")
-elseif(STRATA_HERMETIC_ROCM AND DEFINED ROCM_HOME AND NOT "${ROCM_HOME}" STREQUAL "")
+elseif(STRATA_HERMETIC_ROCM AND DEFINED ROCM_HOME AND NOT "${ROCM_HOME}" STREQUAL "" AND
+       EXISTS "${ROCM_HOME}/include/hip/hip_runtime.h")
   set(_ink_rocm_root "${ROCM_HOME}")
 elseif(DEFINED STRATA_ROCM_PATH AND NOT "${STRATA_ROCM_PATH}" STREQUAL "")
   set(_ink_rocm_root "${STRATA_ROCM_PATH}")
@@ -64,6 +66,8 @@ if(DEFINED STRATA_ROCM_BITCODE_PATH AND NOT "${STRATA_ROCM_BITCODE_PATH}" STREQU
   list(APPEND _ink_hip_extra_flags "--rocm-device-lib-path=${STRATA_ROCM_BITCODE_PATH}")
 elseif(NOT "${_ink_rocm_root}" STREQUAL "" AND EXISTS "${_ink_rocm_root}/lib/llvm/amdgcn/bitcode")
   list(APPEND _ink_hip_extra_flags "--rocm-device-lib-path=${_ink_rocm_root}/lib/llvm/amdgcn/bitcode")
+elseif(NOT "${_ink_rocm_root}" STREQUAL "" AND EXISTS "${_ink_rocm_root}/amdgcn/bitcode")
+  list(APPEND _ink_hip_extra_flags "--rocm-device-lib-path=${_ink_rocm_root}/amdgcn/bitcode")
 endif()
 if(UNIX)
   # add_custom_command bypasses CMAKE_POSITION_INDEPENDENT_CODE; PIE linkers (Ubuntu 24.04 / ROCm containers)
@@ -140,7 +144,7 @@ if(UNIX)
   target_link_libraries(strata_inkling_hip PUBLIC ${CMAKE_DL_LIBS})
   if(NOT APPLE AND STRATA_HERMETIC_ROCM)
     target_link_options(strata_inkling_hip PUBLIC
-      "$<$<OR:$<CXX_COMPILER_ID:Clang>,$<HIP_COMPILER_ID:Clang>>:--no-default-config>"
+      "$<$<OR:$<LINK_LANG_AND_ID:CXX,Clang>,$<LINK_LANG_AND_ID:HIP,Clang>>:--no-default-config>"
       "LINKER:--disable-new-dtags")
   endif()
 endif()

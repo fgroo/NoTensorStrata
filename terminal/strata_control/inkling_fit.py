@@ -63,7 +63,7 @@ FAMILY = "inkling-2-mini"
 FAMILY_NAME = "inkling-2-mini"
 
 #: AMD iGPU architectures that auto-select SQ-10 via coherent UMA/GTT allocation (even with small BIOS VRAM carve-out).
-IGPU_SQ10_ARCHS = frozenset({"gfx1103", "gfx1150"})
+IGPU_SQ10_ARCHS = frozenset({"gfx1035", "gfx1103", "gfx1150"})
 #: High-bandwidth unified-memory GPUs (DGX Spark GB10 sm_121, Strix Halo gfx1151) that scale to SQ-20 on >= 32 GiB UMA.
 BIG_UMA_ARCHS = frozenset({"121", "sm_121", "gfx1151"})
 

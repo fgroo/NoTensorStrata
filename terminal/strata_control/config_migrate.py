@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -57,7 +57,7 @@ class Change:
 @dataclass
 class FileReport:
     path: str
-    kind: str  # "setup-q40" | "setup-q38" | "setup-ink" | "serve"
+    kind: str  # "setup-q40" | "setup-q38" | "setup-ink" | "setup-glimmer15" | "setup-nemochonk" | "serve"
     changes: list[Change] = field(default_factory=list)
     recommendations: list[Change] = field(default_factory=list)
     applied: bool = False
@@ -139,6 +139,10 @@ def _detect_file_kind(path: Path, data: dict[str, Any]) -> str:
         return "setup-q38"
     if name.startswith("ink-setup"):
         return "setup-ink"
+    if name.startswith("glimmer15-setup"):
+        return "setup-glimmer15"
+    if name.startswith("nemochonk-setup"):
+        return "setup-nemochonk"
     if "args" in data and isinstance(data.get("args"), list):
         return "serve"
     model = str(data.get("model") or "").lower()
@@ -148,6 +152,8 @@ def _detect_file_kind(path: Path, data: dict[str, Any]) -> str:
         return "setup-q38"
     if model == "ink":
         return "setup-ink"
+    if model in model_state.ENGINE_FAMILIES:
+        return f"setup-{model}"
     return "unknown"
 
 
@@ -225,6 +231,30 @@ def _migrate_env(
                 "Windows discrete RDNA2 defaults to STRATA_SH_STREAM=0 (+47% Qwen4 TG, avoids 333 MiB graph bloat)",
             )
         )
+
+    # Adopted Qwen4 EXPDEC posture (benches/expdec-minb-ab-20261220, benches/expdec-gsw-20261220)
+    if geometry == "q4_lite":
+        if str(env.get("STRATA_EXPDEC_MINB", "")) == "4":
+            env["STRATA_EXPDEC_MINB"] = "2"
+            changes.append(
+                Change(
+                    f"{prefix}.STRATA_EXPDEC_MINB",
+                    "4",
+                    "2",
+                    "Qwen4 adopted posture: MINB 4 -> 2 (fixes Q4_K T=1 loss; bitwise identical on IQ mix)",
+                )
+            )
+        if str(env.get("STRATA_EXPDEC", "")) == "1" and str(env.get("STRATA_EXPDEC_GSW_KQ", "")) in ("", "0"):
+            old_gsw = env.get("STRATA_EXPDEC_GSW_KQ")
+            env["STRATA_EXPDEC_GSW_KQ"] = "1"
+            changes.append(
+                Change(
+                    f"{prefix}.STRATA_EXPDEC_GSW_KQ",
+                    old_gsw,
+                    "1",
+                    "Qwen4 adopted posture: STRATA_EXPDEC_GSW_KQ=1 fuses K-quant gate/up when STRATA_EXPDEC=1",
+                )
+            )
     return env
 
 
@@ -255,7 +285,7 @@ def plan_file_migration(
     hw = out.get("hardware") if isinstance(out.get("hardware"), dict) else {}
     arch = str(hw.get("gpu_arch") or "gfx1030").split(":", 1)[0]
     family = str(hw.get("gpu_family") or ("rdna2" if arch.startswith("gfx103") else ""))
-    is_uma = family in ("rdna35_apu",) or arch in ("gfx1103", "gfx1150", "gfx1151")
+    is_uma = family in ("rdna35_apu",) or arch in ("gfx1035", "gfx1103", "gfx1150", "gfx1151")
 
     if kind == "setup-q40":
         prev_ver = int(out.get("schema_version") or 0)
@@ -352,6 +382,14 @@ def plan_file_migration(
                 changes=report.changes,
             )
 
+    elif kind in ("setup-glimmer15", "setup-nemochonk"):
+        # the engine families' setup: only the schema stamp - their env is their own (STRATA_GLIMMER_ROCBLAS_TUNING is not
+        # the Qwen engines' STRATA_ROCBLAS_TUNING, and NCX_KV_TYPE is deliberately never written)
+        prev_ver = int(out.get("schema_version") or 0)
+        if prev_ver < SCHEMA_VERSION:
+            out["schema_version"] = SCHEMA_VERSION
+            report.changes.append(Change("schema_version", prev_ver or None, SCHEMA_VERSION, "upgrade setup schema to v2"))
+
     elif kind == "serve":
         geom = _detect_serve_geometry(out)
         lib_dirs = out.get("lib_dirs")
@@ -382,16 +420,36 @@ def plan_file_migration(
                 )
 
         if isinstance(out.get("env"), dict):
-            out["env"] = _migrate_env(
-                out["env"],
-                tools_hip_dir=tools_hip_dir,
-                arch=arch,
-                family=family,
-                geometry=geom,
-                rocblas_version=rocblas_version,
-                os_tag=eff_os,
-                changes=report.changes,
-            )
+            fam_key = str(out.get("family") or "").strip().lower()
+            if fam_key not in model_state.ENGINE_FAMILIES:
+                out["env"] = _migrate_env(
+                    out["env"],
+                    tools_hip_dir=tools_hip_dir,
+                    arch=arch,
+                    family=family,
+                    geometry=geom,
+                    rocblas_version=rocblas_version,
+                    os_tag=eff_os,
+                    changes=report.changes,
+                )
+            elif fam_key == "nemochonk":
+                # Keep NCX_KV_TYPE untouched; refresh stale STRATA_ROCBLAS_TUNING and arm RDNA2 HHS.
+                nenv = out["env"]
+                if family == "rdna2" and "NCX_RDNA2_HHS" not in nenv:
+                    nenv["NCX_RDNA2_HHS"] = "1"
+                    report.changes.append(
+                        Change("env.NCX_RDNA2_HHS", None, "1", "enable RDNA2 rocBLAS HHS table lookup on NemoChonk")
+                    )
+                out["env"] = _migrate_env(
+                    nenv,
+                    tools_hip_dir=tools_hip_dir,
+                    arch=arch,
+                    family=family,
+                    geometry="nemochonk",
+                    rocblas_version=rocblas_version,
+                    os_tag=eff_os,
+                    changes=report.changes,
+                )
 
         args = list(out.get("args") or [])
         if _is_qwen4_serve(out):
@@ -446,7 +504,8 @@ def discover_config_files(state_dir: Path) -> list[Path]:
     found: list[Path] = []
     if not state_dir.is_dir():
         return found
-    for pattern in ("q40-setup*.json", "q4-setup.json", "q38-setup.json", "ink-setup.json"):
+    for pattern in ("q40-setup*.json", "q4-setup.json", "q38-setup.json", "ink-setup.json",
+                    "glimmer15-setup.json", "nemochonk-setup.json"):
         for p in sorted(state_dir.glob(pattern)):
             if p.is_file() and ".bak" not in p.name:
                 found.append(p)
@@ -544,6 +603,74 @@ def format_reports_human(reports: list[FileReport]) -> str:
     return "\n".join(lines)
 
 
+def archive_stale_autotune_profiles(
+    state_dir: Path,
+    *,
+    current_rocblas_hash: str = "",
+    current_engine_sha: str = "",
+    apply: bool = False,
+) -> list[Change]:
+    """Non-destructively move mismatched autotune/*.json profiles to autotune/archive/."""
+    want_rb = current_rocblas_hash.strip().lower()
+    want_sha = current_engine_sha.strip().lower()
+    if not want_rb and not want_sha:
+        return []
+    at_dir = Path(state_dir) / "autotune"
+    if not at_dir.is_dir():
+        return []
+    archive_dir = at_dir / "archive"
+    changes: list[Change] = []
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    for path in sorted(at_dir.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        fp = data.get("fingerprint") if isinstance(data.get("fingerprint"), dict) else {}
+        sw = fp.get("software") if isinstance(fp.get("software"), dict) else {}
+
+        prof_rb = str(
+            sw.get("rocblas_hash")
+            or sw.get("rocblas_sha256")
+            or data.get("rocblas_hash")
+            or data.get("rocblas_sha256")
+            or ""
+        ).strip().lower()
+        prof_sha = str(
+            sw.get("engine_sha")
+            or sw.get("git_sha")
+            or data.get("engine_sha")
+            or data.get("git_sha")
+            or ""
+        ).strip().lower()
+
+        reasons: list[str] = []
+        if want_rb and prof_rb and not (prof_rb.startswith(want_rb) or want_rb.startswith(prof_rb)):
+            reasons.append(f"rocBLAS hash mismatch ({prof_rb[:12]} != {want_rb[:12]})")
+        if want_sha and prof_sha and not (prof_sha.startswith(want_sha) or want_sha.startswith(prof_sha)):
+            reasons.append(f"engine SHA mismatch ({prof_sha[:12]} != {want_sha[:12]})")
+        if not reasons:
+            continue
+
+        dest = archive_dir / path.name
+        if dest.exists():
+            dest = archive_dir / f"{path.stem}.{stamp}{path.suffix}"
+            n = 1
+            while dest.exists():
+                dest = archive_dir / f"{path.stem}.{stamp}.{n}{path.suffix}"
+                n += 1
+        changes.append(Change(str(path), str(path), str(dest), "; ".join(reasons)))
+        if apply:
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            path.replace(dest)
+    return changes
+
+
 def check_stale_shims(repo_root: Path) -> list[str]:
     """Return warning lines for dead or cross-tree wrappers in ~/.local/bin."""
     warnings: list[str] = []
@@ -583,6 +710,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-dir", type=Path, default=None, help="Override state directory (default: $NOTENSOR_STATE_DIR or ~/.notensor)")
     ap.add_argument("--file", type=Path, action="append", default=[], help="Migrate specific JSON file(s) instead of scanning state dir")
     ap.add_argument("--tools-hip-dir", type=Path, default=None, help="Override terminal/tools/hip directory")
+    ap.add_argument("--archive-stale-autotune", action="store_true", help="Move stale autotune/*.json profiles to autotune/archive/")
+    ap.add_argument("--current-rocblas-hash", default="", help="Expected rocBLAS hash for --archive-stale-autotune")
+    ap.add_argument("--current-engine-sha", default="", help="Expected engine git SHA for --archive-stale-autotune")
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     ap.add_argument("--quiet-ok", action="store_true", help="Print nothing when everything is up to date")
     args = ap.parse_args(argv)
@@ -604,14 +734,33 @@ def main(argv: list[str] | None = None) -> int:
             apply_recommended=bool(args.apply_recommended),
         )
 
-    pending = sum(len(r.changes) for r in reports if not r.applied)
+    archived: list[Change] = []
+    if args.archive_stale_autotune:
+        eff_state = (args.state_dir or model_state.state_dir()).expanduser()
+        archived = archive_stale_autotune_profiles(
+            eff_state,
+            current_rocblas_hash=args.current_rocblas_hash,
+            current_engine_sha=args.current_engine_sha,
+            apply=do_apply,
+        )
+
+    pending = sum(len(r.changes) for r in reports if not r.applied) + (0 if do_apply else len(archived))
     if args.json:
-        print(json.dumps({"schema_version": SCHEMA_VERSION, "applied": do_apply, "pending": pending, "files": [asdict(r) for r in reports]}, indent=2))
+        print(json.dumps({
+            "schema_version": SCHEMA_VERSION,
+            "applied": do_apply,
+            "pending": pending,
+            "files": [asdict(r) for r in reports],
+            "archived_autotune": [asdict(c) for c in archived],
+        }, indent=2))
     else:
-        if args.quiet_ok and pending == 0 and not any(r.applied or r.error or r.recommendations for r in reports):
+        if args.quiet_ok and pending == 0 and not archived and not any(r.applied or r.error or r.recommendations for r in reports):
             pass
         else:
             print(format_reports_human(reports))
+            for ch in archived:
+                verb = "archived" if do_apply else "would archive"
+                print(f"  {verb}: {ch.old} -> {ch.new} ({ch.reason})")
     if do_apply:
         return 1 if any(r.error for r in reports) else 0
     return 1 if pending > 0 else 0

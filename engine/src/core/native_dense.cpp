@@ -184,7 +184,8 @@ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
     // fallback.
     if (name == "blk.1.ple_key.weight")
         return include_ple_key && (tensor.type == 42 || tensor.type == 18 || tensor.type == 23 || tensor.type == 8);
-    static const char* suffixes[] = {".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
+    static const char* suffixes[] = {".attn_qkv_gate.weight",   // the tunes' fused attention: serves its two pack splits
+        ".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
         ".attn_q.weight", ".attn_k.weight", ".attn_v.weight", ".attn_output.weight",
         ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight"};
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
@@ -265,6 +266,21 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
                     if (l < lb || l >= le) continue;
                 }
                 if (!seen.insert(tensor.name).second) continue;
+                // the tunes' fused attention: blk.N.attn_qkv_gate prices its two pack splits (the parts are
+                // the matrix's contiguous row ranges, served in the file's own quantization); before the
+                // find - the fused name has no canonical table ref of its own
+                if (tensor.name.ends_with(".attn_qkv_gate.weight") && tensor.shape.size() == 2 &&
+                    strata::kernels::native_mmvq_supported(tensor.type)) {
+                    for (const char* part : {"attn_qkv.weight", "attn_gate.weight"}) {
+                        const std::string pn = tensor.name.substr(0, tensor.name.size() - strlen("attn_qkv_gate.weight")) + part;
+                        const auto pf = table.table_.find(pn);
+                        if (pf != table.table_.end() && pf->second.ne0 > 0 && pf->second.ne0 % 32 == 0 &&
+                            pf->second.ne1 > 0)
+                            total += alloc_bytes(strata::kernels::native_mmvq_weight_bytes(
+                                tensor.type, (int) pf->second.ne0, (int) pf->second.ne1));
+                    }
+                    continue;
+                }
                 auto found = table.table_.find(tensor.name);
                 if (found == table.table_.end()) {
                     err = "native dense: tensor absent from canonical table: " + tensor.name;
@@ -431,6 +447,48 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 if (!in_range(tensor.name) && tensor.name.find("ple") == std::string::npos) continue;
                 if (!seen.insert(tensor.name).second) {
                     err = "native dense: duplicate tensor " + tensor.name; return false;
+                }
+                // the tunes' fused attention: blk.N.attn_qkv_gate serves its two pack splits in the file's
+                // own quantization - the parts are the matrix's contiguous row ranges, so each part's blocks
+                // are a byte range of the tensor's.  Before the find - the fused name has no table ref of its own.
+                if (tensor.name.ends_with(".attn_qkv_gate.weight") && tensor.shape.size() == 2) {
+                    const uint64_t rows = tensor.shape[0];   // the fused matrix's inner dim (ne0)
+                    if (!strata::kernels::native_mmvq_supported(tensor.type)) {
+                        err = "native dense: fused " + tensor.name + ": type " + std::to_string(tensor.type) +
+                              " has no native kernel for its pack splits";
+                        return false;
+                    }
+                    const uint64_t row_bytes = strata::kernels::native_mmvq_weight_bytes(tensor.type, (int) rows, 1);
+                    const uint8_t* base = (const uint8_t*) gguf.tensor_data(tensor);
+                    static const char* const part_names[2] = {"attn_qkv.weight", "attn_gate.weight"};
+                    for (int pi = 0; pi < 2; ++pi) {
+                        const std::string pn = tensor.name.substr(0, tensor.name.size() - strlen("attn_qkv_gate.weight")) + part_names[pi];
+                        const auto pf = table.table_.find(pn);
+                        if (pf == table.table_.end() || pf->second.ne0 != rows || pf->second.ne1 <= 0 ||
+                            pf->second.ne1 > INT_MAX || pf->second.native_data) {
+                            err = "native dense: fused " + tensor.name + " has no pack split to serve (" + pn + ")";
+                            return false;
+                        }
+                        const uint64_t part_ne1 = (uint64_t) pf->second.ne1;
+                        const auto bytes = strata::kernels::native_mmvq_weight_bytes(tensor.type, (int) rows, (int) part_ne1);
+                        void* allocation = nullptr;
+                        auto status = cudaMalloc(&allocation, bytes);
+                        DevicePtr data(allocation);
+                        if (status == cudaSuccess) status = cudaMemcpy(data.get(), base, bytes, cudaMemcpyHostToDevice);
+                        if (status != cudaSuccess) {
+                            err = "native dense upload " + tensor.name + " (" + part_names[pi] + "): " + cudaGetErrorString(status);
+                            return false;
+                        }
+                        max_in = (std::max)(max_in, (int) rows);
+                        total += bytes;
+                        allocated += alloc_bytes(bytes);
+                        std::fprintf(stderr, "native dense: %s.%s served from the fused %s (type %d)\n",
+                                     tensor.name.substr(0, tensor.name.rfind('.')).c_str(), part_names[pi],
+                                     tensor.name.c_str(), tensor.type);
+                        base += (uint64_t) part_ne1 * row_bytes;   // the gate's rows follow the qkv's contiguously
+                        pending.push_back(Pending{&pf->second, (int) tensor.type, bytes, std::move(data), DevicePtr()});
+                    }
+                    continue;
                 }
                 auto found = table.table_.find(tensor.name);
                 if (found == table.table_.end()) {

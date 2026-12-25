@@ -1935,7 +1935,7 @@ struct IlQ4K {
         const uint32_t hi = uint32_t(-int32_t(j >= 2));
         r.aux[0] = uint16_t(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
         r.aux[1] = uint16_t(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
-        { half2 h; std::memcpy(&h, &dm, 4); r.dm = h; }
+        r.dm = __builtin_bit_cast(half2, dm);
         return r;
     }
     __device__ static int xb(int iqs) { return 2 * ((iqs / 2) / 4); }   // the lane's q8_1 block and int within a 256-chunk
@@ -2026,7 +2026,7 @@ struct IlQ5K {
         const uint32_t hi = uint32_t(-int32_t(j >= 2));
         r.aux[0] = uint16_t(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
         r.aux[1] = uint16_t(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
-        { half2 h; std::memcpy(&h, &dm, 4); r.dm = h; }
+        r.dm = __builtin_bit_cast(half2, dm);
         return r;
     }
     __device__ static int xb(int iqs) { return 2 * ((iqs / 2) / 4); }

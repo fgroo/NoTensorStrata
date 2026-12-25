@@ -753,12 +753,29 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         }
         if (k > 0) (void) PrefetchVirtualMemory(GetCurrentProcess(), k, ranges, 0);
 #else
+        std::vector<std::pair<uintptr_t, uintptr_t>> spans;
+        spans.reserve(b > a ? (b - a) : 0);
         for (size_t i = a; i < b; ++i) {
             if (rows[i] >= impl_->n_rows) continue;
             const uintptr_t r0 = (uintptr_t) (impl_->data + (size_t) rows[i] * impl_->rb);
             const uintptr_t p0 = r0 & ~(uintptr_t) 4095;
-            (void) madvise((void*) p0, (size_t) (r0 + impl_->rb - p0), MADV_WILLNEED);
+            const uintptr_t p1 = (r0 + impl_->rb + (uintptr_t) 4095) & ~(uintptr_t) 4095;
+            spans.push_back({p0, p1});
         }
+        if (spans.empty()) return;
+        std::sort(spans.begin(), spans.end());
+        uintptr_t cur_p0 = spans[0].first;
+        uintptr_t cur_p1 = spans[0].second;
+        for (size_t i = 1; i < spans.size(); ++i) {
+            if (spans[i].first <= cur_p1) {
+                if (spans[i].second > cur_p1) cur_p1 = spans[i].second;
+            } else {
+                (void) madvise((void*) cur_p0, (size_t) (cur_p1 - cur_p0), MADV_WILLNEED);
+                cur_p0 = spans[i].first;
+                cur_p1 = spans[i].second;
+            }
+        }
+        (void) madvise((void*) cur_p0, (size_t) (cur_p1 - cur_p0), MADV_WILLNEED);
 #endif
     };
     // Parallelize large in-memory/mmap prompt batches (n >= 2048 rows = >= 128 tokens) across up to 8 CPU threads:
@@ -803,7 +820,12 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         }
         hint(0, std::min(n, kWin));
         for (size_t w = 0; w < n; w += kWin) {
-            if (w + kWin < n) hint(w + kWin, std::min(n, w + 2 * kWin));
+            std::thread hint_thr;
+            if (w + kWin < n) {
+                const size_t ha = w + kWin;
+                const size_t hb = std::min(n, w + 2 * kWin);
+                hint_thr = std::thread([&, ha, hb] { hint(ha, hb); });
+            }
             const size_t e = std::min(n, w + kWin);
             const size_t cnt = e - w;
             const unsigned use_thr = std::min<unsigned>(n_thr, (unsigned) ((cnt + 255) / 256));
@@ -825,6 +847,7 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
                 work(0u);
                 for (auto& th : workers) th.join();
             }
+            if (hint_thr.joinable()) hint_thr.join();
             strata::core::progress_beat();
         }
         impl_->bytes_read += valid_rows.load(std::memory_order_relaxed) * (uint64_t) rb;

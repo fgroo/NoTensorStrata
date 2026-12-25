@@ -5,7 +5,35 @@
     "repo": "https://github.com/ROCm/TheRock",
     "commit": "7202007ee",
     "rocm_libraries_commit": "cd3e9b1",
-    "profile": "strata-minimal"
+    "profile": "strata-minimal",
+    "rocm_systems_commit": "be2d0cfbda5",
+    "amd_llvm_commit": "5f9fa83246b",
+    "patches": [
+      {
+        "path": "terminal/tools/hip/therock-patches/01-therock-hipblaslt-client-flag.patch",
+        "target_repo": ".",
+        "sha256": "8fa67cec271cedfa28d28422d0b5e667c0376323b30d16113a073c3cf4ef0e37",
+        "reason": "Disable hipBLASLt test client when THEROCK_BUILD_TESTING=OFF"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/02-rocm-libraries-amdisa-cstdint.patch",
+        "target_repo": "rocm-libraries",
+        "sha256": "59a44d779e658901f10f47b57928e1b6c26e65ae65475cb04f83114f6c13d957",
+        "reason": "Add missing <cstdint> include in amdisa_structures.h for GCC 15/16"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/03-rocm-systems-host-defines-noinline.patch",
+        "target_repo": "rocm-systems",
+        "sha256": "4cac810f9bfcebeb288758284a37cb1d8263a1c57ad6275eecc0c6281203886e",
+        "reason": "Guard __noinline__ macro in host_defines.h for GCC/Clang host builds"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/04-amd-llvm-clang-codegenoptions-qualify.patch",
+        "target_repo": "compiler/amd-llvm",
+        "sha256": "40f57dcf9ed4d6607d93641a73920b013b4d861124a657df1029e29d36b42f24",
+        "reason": "Qualify clang::CodeGenOptions in Clang CodeGen for MSVC/Windows builds"
+      }
+    ]
   },
   "target_families": {
     "active": [
@@ -33,8 +61,9 @@
     "linux": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "",
-      "sha256": "",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261224/strata-linux-rdna12-runtime-93fafc991.tar.zst",
+      "sha256": "cb0d7b5383b9c01806cdec301a56b246bebdc19abf3321e2e9b61cfc01bcbdc4",
+      "archive_name": "strata-linux-rdna12-runtime-93fafc991.tar.zst",
       "lib_rel_dirs": [
         "lib",
         "lib/rocm_sysdeps/lib",
@@ -52,11 +81,13 @@
     "windows": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "",
-      "sha256": "",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261224/strata-windows-rdna12-prebuilt-release-20261224.zip",
+      "sha256": "9eeb559f95c6bbafd249e48df0e3b679a4f2f80187e10259257c32b1a7cf231f",
+      "archive_name": "strata-windows-rdna12-prebuilt-release-20261224.zip",
       "lib_rel_dirs": [
         "bin",
-        "lib"
+        "lib",
+        "runtime/bin"
       ],
       "kpack_rel_dir": ".kpack",
       "required_libs": [
@@ -115,6 +146,28 @@
       },
       "targets": [
         "strata-vision"
+      ]
+    },
+    "glimmer": {
+      "source_dir": "engine",
+      "geometry": "",
+      "cmake_defines": {
+        "STRATA_ENABLE_HIP": "ON",
+        "STRATA_HERMETIC_ROCM": "ON",
+        "STRATA_BUILD_MUSE_GLIMMER": "ON"
+      },
+      "targets": [
+        "strata-glimmer"
+      ]
+    },
+    "nemochonk": {
+      "source_dir": "engine/src/nemochonk/hip",
+      "geometry": "",
+      "cmake_defines": {
+        "STRATA_HERMETIC_ROCM": "ON"
+      },
+      "targets": [
+        "ncx"
       ]
     }
   }

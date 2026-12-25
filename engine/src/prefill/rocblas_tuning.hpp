@@ -119,9 +119,23 @@ public:
                     return false;
                 }
                 if (hdr_ver == 2 && !expected_lib_hash.empty() && expected_lib_hash != "unknown" &&
-                    parsed_lib != "unknown" && parsed_lib != expected_lib_hash) {
-                    err = "rocBLAS tuning library hash mismatch: file=" + parsed_lib + " runtime=" + expected_lib_hash;
-                    return false;
+                    parsed_lib != "unknown") {
+                    bool hash_ok = false;
+                    size_t hp = 0;
+                    while (hp <= parsed_lib.size()) {
+                        const size_t comma = parsed_lib.find(',', hp);
+                        const std::string tok = parsed_lib.substr(hp, comma == std::string::npos ? std::string::npos : comma - hp);
+                        if (!tok.empty() && tok == expected_lib_hash) {
+                            hash_ok = true;
+                            break;
+                        }
+                        if (comma == std::string::npos) break;
+                        hp = comma + 1;
+                    }
+                    if (!hash_ok) {
+                        err = "rocBLAS tuning library hash mismatch: file=" + parsed_lib + " runtime=" + expected_lib_hash;
+                        return false;
+                    }
                 }
                 arch_ = std::move(arch);
                 version_ = std::move(version);

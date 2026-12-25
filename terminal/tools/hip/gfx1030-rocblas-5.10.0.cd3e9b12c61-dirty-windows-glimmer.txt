@@ -1,0 +1,16 @@
+# Windows gfx1030 rocBLAS HHS (FP16->FP16, FP32 compute) tuned table (deterministic)
+# Swept with win_hhs_sweep (atomics=not_allowed, top-32, 4x bit-det + row-perm check, >=1.5% faster & max_err<0.05)
+# Columns: type N K ldy T_bucket solution
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=windows lib=1b5926c5e7aaf848 mp=30
+f16o 6656 19968 6656 512 -1086328254  # def=11.5188ms best=6.25947ms
+f16o 6656 19968 6656 1024 -1086328271  # def=20.7886ms best=11.8506ms
+f16o 6656 19968 6656 2048 -1086328271  # def=39.9417ms best=23.1432ms
+f16o 19968 6656 19968 512 default  # def=5.74288ms best=5.74288ms
+f16o 19968 6656 19968 1024 -1086328238  # def=13.0802ms best=11.1824ms
+f16o 19968 6656 19968 2048 -1086328254  # def=26.1094ms best=23.0726ms
+f16o 4096 6656 4096 512 -1086328280  # def=1.45501ms best=1.15274ms
+f16o 4096 6656 4096 1024 -1086328245  # def=2.42868ms best=2.38828ms
+f16o 4096 6656 4096 2048 default  # def=4.25294ms best=4.25294ms
+f16o 6656 4096 6656 512 default  # def=1.29854ms best=1.29854ms
+f16o 6656 4096 6656 1024 default  # def=2.80167ms best=2.80167ms
+f16o 6656 4096 6656 2048 default  # def=4.61674ms best=4.61674ms

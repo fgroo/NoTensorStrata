@@ -10,6 +10,8 @@
 
 #ifdef STRATA_USE_HIP
 #include "wmma_gemm.h"
+#include "strata/kernels/gfx_arch.hpp"
+#include "strata/kernels/rdna2_sdot4_dense.hpp"
 #endif
 
 #include <cublas_v2.h>
@@ -834,6 +836,7 @@ Gemm::~Gemm() {
     if (tc_w_) cudaFree(tc_w_);
     if (tc_x_) cudaFree(tc_x_);
     if (unpadded_x_) cudaFree(unpadded_x_);
+    if (sdot4_xq_) cudaFree(sdot4_xq_);
     if (!external_) {
         if (scratch_) cudaFree(scratch_);
         if (workspace_) cudaFree(workspace_);
@@ -1623,6 +1626,54 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     }
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
     if (beta == 0.0f && (ldx == 0 || ldx == K) && native_mmq(X, ggml_type, W_blocks, Y, T, N, K, ldy)) return;
+#endif
+#ifdef STRATA_USE_HIP
+    {
+        static const int sdot4_kb = []() -> int {
+            const char* v = std::getenv("STRATA_RDNA2_SDOT4_DENSE");
+            if (!v || !*v || v[0] == '0') return 0;
+            if (std::strcmp(v, "32") == 0) return 32;
+            if (std::strcmp(v, "64") == 0) return 64;
+            if (std::strcmp(v, "256") == 0) return 256;
+            return 128;  // "1" or "128"
+        }();
+        static const int64_t sdot4_min_t = []() -> int64_t {
+            const char* v = std::getenv("STRATA_RDNA2_SDOT4_MIN_T");
+            return (v && *v) ? (int64_t)std::atoll(v) : (int64_t)128;
+        }();
+        static const bool sdot4_verbose = std::getenv("STRATA_RDNA2_SDOT4_VERBOSE") != nullptr;
+        if (sdot4_kb > 0 && beta == 0.0f && (ldx == 0 || ldx == K) &&
+            T >= sdot4_min_t && N >= 256 && (K & 255) == 0 &&
+            strata::kernels::rdna2_sdot4_dense_supported(ggml_type)) {
+            static bool arch_checked = false, arch_ok = false;
+            if (!arch_checked) {
+                arch_checked = true;
+                int dev = 0;
+                hipDeviceProp_t prop{};
+                if (hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess) {
+                    arch_ok = strata::kernels::gfx_arch_is_discrete_rdna2(prop.gcnArchName);
+                }
+            }
+            if (arch_ok) {
+                const int64_t ldy_eff = ldy > 0 ? ldy : N;
+                if (strata::kernels::rdna2_sdot4_dense_gemm(
+                        ggml_type, X, W_blocks, Y, T, N, K, ldy_eff,
+                        scratch_, (size_t)scratch_elems_ * 2,
+                        sdot4_xq_, sdot4_xq_bytes_, sdot4_kb, stream_)) {
+                    if (sdot4_verbose) {
+                        static int logged = 0;
+                        if (logged < 20) {
+                            ++logged;
+                            std::fprintf(stderr, "prefill gemm: rdna2_sdot4 K=%d type=%d T=%lld N=%lld K=%lld\n",
+                                         sdot4_kb, ggml_type, (long long)T, (long long)N, (long long)K);
+                        }
+                    }
+                    if (side_scratch_) (void)cudaEventRecord((cudaEvent_t)side_free_[0], (cudaStream_t)stream_);
+                    return;
+                }
+            }
+        }
+    }
 #endif
 #if !defined(__HIPCC__)
     if (ggml_type == 40 && (ldx == 0 || ldx == K) &&

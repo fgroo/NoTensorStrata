@@ -162,7 +162,10 @@ def fit_placement(cfg: dict, vram_gib: float | None, ram_gib: float, ctx: int | 
     if fam == "inkling-2-mini":
         from strata_control import inkling_fit as module
     elif fam == "hy4-flash":
-        from strata_control import hy4_fit as module
+        try:
+            from strata_control import hy4_fit as module
+        except ImportError:                                   # a release without upstream's Hy4-Flash plumbing (21.12.): no placement for it
+            return None
     else:
         return None
     if base not in module.BUILDS:

@@ -267,3 +267,145 @@ def test_system_rocm_fallback_migrates_stale_table_to_dir_auto(tmp_path: Path):
     updated2 = json.loads(cfg2.read_text(encoding="utf-8"))
     assert updated2["env"]["STRATA_ROCBLAS_TUNING"].endswith("gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-q4lite.txt")
 
+
+
+def test_qwen4_expdec_env_migration(tmp_path: Path) -> None:
+    cfg = tmp_path / "strata-qwen4.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "exe": "qwen4_lite/strata",
+                "model_name": "qwen4-35b-a3b",
+                "args": [],
+                "env": {
+                    "STRATA_EXPDEC": "1",
+                    "STRATA_EXPDEC_MINB": "4",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    report, updated = cm.plan_file_migration(cfg, tools_hip_dir=tmp_path)
+    assert updated is not None
+    assert updated["env"]["STRATA_EXPDEC_MINB"] == "2"
+    assert updated["env"]["STRATA_EXPDEC_GSW_KQ"] == "1"
+    keys = {c.field for c in report.changes}
+    assert "env.STRATA_EXPDEC_MINB" in keys
+    assert "env.STRATA_EXPDEC_GSW_KQ" in keys
+
+    # GSW_KQ=0 also migrates to 1 when EXPDEC=1
+    cfg2 = tmp_path / "strata-qwen4-gsw0.json"
+    cfg2.write_text(
+        json.dumps(
+            {
+                "exe": "qwen4_lite/strata",
+                "model_name": "qwen4-35b-a3b",
+                "args": [],
+                "env": {
+                    "STRATA_EXPDEC": "1",
+                    "STRATA_EXPDEC_MINB": "2",
+                    "STRATA_EXPDEC_GSW_KQ": "0",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, updated2 = cm.plan_file_migration(cfg2, tools_hip_dir=tmp_path)
+    assert updated2 is not None
+    assert updated2["env"]["STRATA_EXPDEC_GSW_KQ"] == "1"
+
+    # EXPDEC=0 must NOT force GSW_KQ=1
+    cfg3 = tmp_path / "strata-qwen4-off.json"
+    cfg3.write_text(
+        json.dumps(
+            {
+                "exe": "qwen4_lite/strata",
+                "model_name": "qwen4-35b-a3b",
+                "args": [],
+                "env": {
+                    "STRATA_EXPDEC": "0",
+                    "STRATA_EXPDEC_MINB": "2",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    report3, _ = cm.plan_file_migration(cfg3, tools_hip_dir=tmp_path)
+    assert "env.STRATA_EXPDEC_GSW_KQ" not in {c.field for c in report3.changes}
+
+
+def test_archive_stale_autotune_profiles(tmp_path: Path) -> None:
+    at_dir = tmp_path / "autotune"
+    at_dir.mkdir()
+    stale_rb = at_dir / "old_rb.json"
+    stale_sha = at_dir / "old_sha.json"
+    good = at_dir / "good.json"
+    stale_rb.write_text(
+        json.dumps({"fingerprint": {"software": {"rocblas_hash": "aaaa1111", "engine_sha": "deadbeef"}}}),
+        encoding="utf-8",
+    )
+    stale_sha.write_text(
+        json.dumps({"fingerprint": {"software": {"rocblas_hash": "cd3e9b1", "engine_sha": "11112222"}}}),
+        encoding="utf-8",
+    )
+    good.write_text(
+        json.dumps({"fingerprint": {"software": {"rocblas_hash": "cd3e9b1234", "engine_sha": "deadbeef00"}}}),
+        encoding="utf-8",
+    )
+
+    # Dry-run reports 2 changes without moving anything
+    dry = cm.archive_stale_autotune_profiles(
+        tmp_path, current_rocblas_hash="cd3e9b1", current_engine_sha="deadbeef", apply=False
+    )
+    assert len(dry) == 2
+    assert stale_rb.exists() and stale_sha.exists() and good.exists()
+
+    # Apply moves mismatched profiles into autotune/archive/ and preserves matching
+    applied = cm.archive_stale_autotune_profiles(
+        tmp_path, current_rocblas_hash="cd3e9b1", current_engine_sha="deadbeef", apply=True
+    )
+    assert len(applied) == 2
+    assert not stale_rb.exists()
+    assert not stale_sha.exists()
+    assert (at_dir / "archive" / "old_rb.json").exists()
+    assert (at_dir / "archive" / "old_sha.json").exists()
+    assert good.exists()
+
+    # Collision-safe archive (never overwrites existing archived file)
+    stale_rb.write_text(json.dumps({"rocblas_hash": "bbbb2222"}), encoding="utf-8")
+    cm.archive_stale_autotune_profiles(tmp_path, current_rocblas_hash="cd3e9b1", apply=True)
+    assert not stale_rb.exists()
+    archived_rb = list((at_dir / "archive").glob("old_rb*.json"))
+    assert len(archived_rb) == 2
+
+
+def test_nemochonk_serve_migrates_stale_tuning_and_adds_hhs_without_touching_kv(tmp_path: Path):
+    hip = _make_hip_dir(tmp_path)
+    (hip / "gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-nemochonk.txt").write_text(
+        "# tuned-on: 76a286461816ba05\n"
+        "STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30\n",
+        encoding="utf-8",
+    )
+    cfg = tmp_path / "serve-nemochonk.json"
+    cfg.write_text(
+        json.dumps({
+            "family": "nemochonk",
+            "arch": "nemochonk",
+            "backend": "hip",
+            "args": [],
+            "lib_dirs": ["/opt/rocm/lib"],
+            "env": {
+                "NCX_KV_TYPE": "q4_0",
+                "STRATA_ROCBLAS_TUNING": "/other/checkout/terminal/tools/hip/gfx1030-rocblas-5.8.0-nemochonk.txt",
+            },
+        }),
+        encoding="utf-8",
+    )
+    rep, updated = cm.plan_file_migration(
+        cfg, tools_hip_dir=hip, rocblas_version="5.10.0.cd3e9b12c61-dirty", os_tag="linux",
+    )
+    assert updated is not None
+    assert updated["env"]["NCX_KV_TYPE"] == "q4_0"
+    assert updated["env"]["NCX_RDNA2_HHS"] == "1"
+    assert updated["env"]["STRATA_ROCBLAS_TUNING"].endswith("5.10.0.cd3e9b12c61-dirty-nemochonk.txt")
+    assert updated["lib_dirs"] == []

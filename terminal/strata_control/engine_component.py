@@ -716,13 +716,13 @@ WIN_AMD_DEVICE_ARCH = {0x744C: "gfx1100", 0x7448: "gfx1100", 0x745E: "gfx1100", 
 #: PCI ids of cards Strata knows by exact arch but has no build for: a rejected card is named by what it is, never
 #: "unknown (PCI ...)" (the same table in setup.py as _WIN_AMD_DID_UNSUPPORTED; test_engine_component.py keeps the two equal)
 WIN_AMD_UNSUPPORTED_ARCH = {0x7421: "gfx1034", 0x7422: "gfx1034", 0x7423: "gfx1034", 0x7424: "gfx1034", 0x743F: "gfx1034",
-                            0x1681: "gfx1035",          # Rembrandt: Radeon 680M / 660M
                             0x1506: "gfx1036",          # Mendocino: Radeon 610M
                             0x164E: "gfx1036"}          # Raphael: Radeon 610M
 WIN_AMD_UMA_IDS = {0x1586: "gfx1151",                                   # Strix Halo (8060S/8050S/8040S): unified memory, supported
                    0x150E: "gfx1150",                                   # Strix Point (890M/880M): unified memory, supported
                    0x15BF: "gfx1103", 0x15C8: "gfx1103", 0x164F: "gfx1103",  # Phoenix (780M/760M/740M): unified memory, supported
-                   0x1900: "gfx1103", 0x1901: "gfx1103"}                # Hawk Point (780M/760M): unified memory, supported
+                   0x1900: "gfx1103", 0x1901: "gfx1103",                # Hawk Point (780M/760M): unified memory, supported
+                   0x1681: "gfx1035"}                                   # Rembrandt (680M/660M, Ryzen 6000/6900HX): unified LPDDR5, experimental
 WIN_AMD_IGPU_IDS = {0x1114, 0x1902, 0x164E, 0x1681, 0x1506, 0x1638, 0x1636, 0x15D8, 0x15E7}
 _WIN_DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 
@@ -905,7 +905,7 @@ def windows_amd_cards(adapters: list[dict] | None = None) -> list[dict]:
             continue
         if device not in WIN_AMD_IGPU_IDS:
             guess = gfx_from_name(adapter.get("name", ""))              # a card whose id is not in the table: its name says
-            if guess in ("gfx1151", "gfx1150", "gfx1103"):
+            if guess in ("gfx1151", "gfx1150", "gfx1103", "gfx1035"):
                 uma.append({"arch": guess, "name": adapter.get("name", ""), "device": device})
                 continue
             if guess == "gfx1152":                                      # Krackan Point: still unvalidated
@@ -1123,7 +1123,7 @@ def driver_notice(have: str | None, need: str) -> str:
 #: The AMD card families a person knows by the box they bought, for the one plain line when a build is for another family.
 HIP_FAMILIES = (("RX 9000", ("gfx1200", "gfx1201")), ("RX 7000", ("gfx1100", "gfx1101", "gfx1102")),
                 ("RX 6000", ("gfx1030", "gfx1031", "gfx1032")), ("RX 5000", ("gfx1010", "gfx1011", "gfx1012")),
-                ("Ryzen AI Max", ("gfx1151",)), ("Ryzen AI 300", ("gfx1150",)), ("Radeon 780M", ("gfx1103",)))
+                ("Ryzen AI Max", ("gfx1151",)), ("Ryzen AI 300", ("gfx1150",)), ("Radeon 780M", ("gfx1103",)), ("Radeon 680M", ("gfx1035",)))
 
 
 def hip_family(arch: str) -> str:

@@ -1,0 +1,19 @@
+# rocBLAS solution indices for the prompt path's FP16-out GEMMs (glimmer geometry); valid for this architecture and rocBLAS build only.
+# rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
+# solution: rocBLAS's solution index, or `default` where its own choice measured best at that bucket (keeps T-bucket boundaries intact).
+# 25.12. (beryl): RE-TUNED on silicon against the rocBLAS the engines actually load (dist-linux-rdna12-7202007ee, lib sha16
+# 76a286461816ba05) with tune_rocblas (--min-gain 1.05, 12 rows).
+# tuned-on: 76a286461816ba05
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30
+f16o 6656 19968 6656 512 -1086326315   # 12.1188 5.9156 ms (2.05x) [re-tuned 25.12.]
+f16o 6656 19968 6656 1024 -1086326315   # 21.8636 10.5349 ms (2.08x) [re-tuned 25.12.]
+f16o 6656 19968 6656 2048 -1086326299   # 39.8389 23.0729 ms (1.73x) [re-tuned 25.12.]
+f16o 19968 6656 19968 512 default   # 5.3297 ms (default wins; bounds neighbouring buckets)
+f16o 19968 6656 19968 1024 -1086326299   # 11.8026 9.9578 ms (1.19x) [re-tuned 25.12.]
+f16o 19968 6656 19968 2048 -1086326315   # 23.2329 22.0707 ms (1.05x) [re-tuned 25.12.]
+f16o 4096 6656 4096 512 -1086326318   # 1.4654 1.1701 ms (1.25x) [re-tuned 25.12.]
+f16o 4096 6656 4096 1024 default   # 2.3736 ms (default wins; bounds neighbouring buckets)
+f16o 4096 6656 4096 2048 default   # 4.2239 ms (default wins; bounds neighbouring buckets)
+f16o 6656 4096 6656 512 -1086326504   # 1.2657 1.1073 ms (1.14x) [re-tuned 25.12.]
+f16o 6656 4096 6656 1024 -1086326283   # 2.8987 2.0556 ms (1.41x) [re-tuned 25.12.]
+f16o 6656 4096 6656 2048 -1086326283   # 4.5743 4.0417 ms (1.13x) [re-tuned 25.12.]

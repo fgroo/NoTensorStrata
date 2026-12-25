@@ -11,7 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from serve import appendlog, frontend as F, hy4_kind, inkling_kind, responses, server
+from serve import appendlog, frontend as F, inkling_kind, responses, server
+try:
+    from serve import hy4_kind                                # upstream's Hy4-Flash plumbing: its test skips in a release without it (21.12.)
+except ImportError:
+    hy4_kind = None
 from serve.server_parts import engines
 
 
@@ -265,6 +269,7 @@ class Issue6497ThreadLimitTests(unittest.TestCase):
             env2 = server.child_env({"args": ["--pool-workers", "7"], "env": {"OMP_NUM_THREADS": "4"}})
             self.assertEqual(env2.get("OMP_NUM_THREADS"), "4")
 
+    @unittest.skipIf(hy4_kind is None, "serve/hy4_kind.py is not in this release")
     def test_hy4_and_inkling_translate_pool_workers_to_threads(self):
         with mock.patch.object(hy4_kind, "probe", return_value={"drafter": "dfly2", "images": "1"}):
             out = hy4_kind.engine_args({"args": ["--native", "m.strata", "--pool-workers", "7"], "drafting": "off"})

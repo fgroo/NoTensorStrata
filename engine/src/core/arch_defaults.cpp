@@ -33,6 +33,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_SMALL_UNR", "3"},   // Unroll constant-trip router BF16 + GDN a/b reads
         {"STRATA_GDN_SPLIT", "1"},   // GDN step split over 4 blocks per head (bitwise exact, 128 blocks vs 32)
         {"STRATA_RDNA_KQ_ALL", "1"}, // Enable RDNA KQ across all NCOLS shapes
+        {"STRATA_PLE_BATCH", "1"},   // S25 batched PLE verify (+2.85 tok/s, bitwise exact on RX 6800)
 #if defined(_WIN32)
         // Explicit off on Windows RDNA2 (verify.cpp already defaults HIP off; prevents accidental fork overhead & graph bloat)
         {"STRATA_SH_STREAM", "0"},
@@ -424,7 +425,7 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     if (!set.empty()) {
         std::fprintf(stderr,
             "strata: %s: %zu arch defaults active [prompt: GDN_HEAD GDN_PP=2 GDN_CONVL2 GDN_NOY CVEC_FUSE | "
-            "decode: FUSE_HITS HC_PERSIST] (STRATA_GFX1030_DEFAULTS=0 disables; active:",
+            "decode: FUSE_HITS HC_PERSIST PLE_BATCH] (STRATA_GFX1030_DEFAULTS=0 disables; active:",
             gcn_arch != nullptr ? gcn_arch : "gfx103x", set.size());
         for (size_t i = 0; i < set.size(); ++i) {
             std::fprintf(stderr, " %s", set[i].c_str() + 7);

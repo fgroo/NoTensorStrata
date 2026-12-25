@@ -12,6 +12,8 @@ engine/bench/micro/*.txt
 build*/
 /terminal/qwen38-flash-next/
 /terminal/qwen4_lite/
+/terminal/glimmer/
+/terminal/nemochonk/
 # root-level q4lite build dir on the Windows box (CMake output ~197 MB: strata.exe, .lib, .ninja state)
 /qwen4_lite/
 pack/
@@ -142,3 +144,7 @@ node_modules/
 # local Windows builds & accidentally committed legacy build dir
 /build-win-*/
 /terminal/terminal/qwen4_lite_therock/
+
+# ROCm GPU crash dumps and local rocprofv3 caches
+gpucore.*.gpu
+/.rocprofv3/

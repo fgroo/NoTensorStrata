@@ -942,10 +942,13 @@ public:
         }
         // Fused zero-DRAM-write 2-launch INT8/FP16 WMMA Grouped-MoE beats unpack-once on both R9700 & Strix Halo
         // (10x less memory traffic, 300x fewer launches!). Keep unpack-once env-tunable via STRATA_HIPBLASLT_MOE_MIN_B.
-        blaslt_moe_min_b_ = 999999;
+        blaslt_moe_min_b_ = (mem_info_.gen == AmdGen::Rdna2 && blaslt_.ready() && blaslt_.is_rocblas()) ? 64 : 999999;
         if (const char* ev = std::getenv("STRATA_HIPBLASLT_MOE_MIN_B")) {
             const int v = std::atoi(ev);
             if (v >= 16) blaslt_moe_min_b_ = v;
+        }
+        if (mem_info_.gen == AmdGen::Rdna2 && blaslt_.ready() && blaslt_.is_rocblas()) {
+            std::fprintf(stderr, "[ink-hip] RDNA2 rocBLAS HHS GEMM + Fast Path A2 MoE active (moe_min_b=%d)\n", blaslt_moe_min_b_);
         }
         // RDNA4 (gfx120x) has true 2x-rate 16x16x32 iu8 WMMA; RDNA3/3.5 (gfx11xx) wins with double-buffered FP16 WMMA!
         use_i8_moe_wmma_ = (mem_info_.gen == AmdGen::Rdna4);
@@ -1685,11 +1688,13 @@ public:
         layer_all_ep2_.assign(c_.n_phys, true);
         layer_gu_class_.assign(c_.n_phys, 3);
         layer_dn_class_.assign(c_.n_phys, 3);
+        layer_gu_gguf_type_.assign(c_.n_phys, 0u);
+        layer_dn_gguf_type_.assign(c_.n_phys, 0u);
         for (int il = 0; il < c_.n_phys; ++il) {
             std::vector<GpuExpertDesc> tbl(c_.n_experts);
             std::vector<GpuExpertDesc> peer_tbl(ep2_active_ ? c_.n_experts : 0);
-            bool all_gu_sk = true, all_gu_sf4 = true, all_gu_mx8 = true;
-            bool all_dn_sk = true, all_dn_sf4 = true, all_dn_mx8 = true;
+            bool all_gu_sk = true, all_gu_sf4 = true, all_gu_mx8 = true, all_gu_gguf = true;
+            bool all_dn_sk = true, all_dn_sf4 = true, all_dn_mx8 = true, all_dn_gguf = true;
             for (int e = 0; e < c_.n_experts; ++e) {
                 const int dir_idx = model.dir_index_of[il * c_.n_experts + e];
                 GpuExpertDesc d{};
@@ -1705,26 +1710,33 @@ public:
                     if (d.gu_code != CODE_SF4) all_gu_sf4 = false;
                     if (d.gu_code != CODE_MX8) all_gu_mx8 = false;
                     if (d.gu_code == CODE_SF4 || d.gu_code == CODE_MX8 || d.gu_code == CODE_GGUF_RAW) all_gu_sk = false;
+                    if (d.gu_code != CODE_GGUF_RAW) all_gu_gguf = false;
                     if (d.dn_code != CODE_SF4) all_dn_sf4 = false;
                     if (d.dn_code != CODE_MX8) all_dn_mx8 = false;
                     if (d.dn_code == CODE_SF4 || d.dn_code == CODE_MX8 || d.dn_code == CODE_GGUF_RAW) all_dn_sk = false;
+                    if (d.dn_code != CODE_GGUF_RAW) all_dn_gguf = false;
                 } else if (ep2_active_ && dir_idx >= 0 && peer_expert_gpu_offset_[dir_idx] != static_cast<size_t>(-1)) {
                     pd.body = peer_expert_gpu_arena_.dev_ptr + peer_expert_gpu_offset_[dir_idx];
                     pd.dn_offset = dir[dir_idx].dn_offset;
                     pd.gu_code = dir[dir_idx].gu_code_id;
                     pd.dn_code = dir[dir_idx].dn_code_id;
                     layer_all_gpu_[il] = false;
-                    all_gu_sk = all_gu_sf4 = all_gu_mx8 = all_dn_sk = all_dn_sf4 = all_dn_mx8 = false;
+                    all_gu_sk = all_gu_sf4 = all_gu_mx8 = all_gu_gguf = all_dn_sk = all_dn_sf4 = all_dn_mx8 = all_dn_gguf = false;
                 } else {
                     layer_all_gpu_[il] = false;
                     layer_all_ep2_[il] = false;
-                    all_gu_sk = all_gu_sf4 = all_gu_mx8 = all_dn_sk = all_dn_sf4 = all_dn_mx8 = false;
+                    all_gu_sk = all_gu_sf4 = all_gu_mx8 = all_gu_gguf = all_dn_sk = all_dn_sf4 = all_dn_mx8 = all_dn_gguf = false;
                 }
                 tbl[e] = d;
                 if (ep2_active_) peer_tbl[e] = pd;
             }
             layer_gu_class_[il] = all_gu_sk ? 0 : (all_gu_sf4 ? 1 : (all_gu_mx8 ? 2 : 3));
             layer_dn_class_[il] = all_dn_sk ? 0 : (all_dn_sf4 ? 1 : (all_dn_mx8 ? 2 : 3));
+            if (model.kind == ModelSourceKind::Gguf && model.gguf_adapter &&
+                il < static_cast<int>(model.gguf_adapter->layers.size())) {
+                if (all_gu_gguf) layer_gu_gguf_type_[il] = static_cast<uint32_t>(model.gguf_adapter->layers[il].gu_type);
+                if (all_dn_gguf) layer_dn_gguf_type_[il] = static_cast<uint32_t>(model.gguf_adapter->layers[il].dn_type);
+            }
             h_layer_exps_[il] = tbl;
             if (!upload_raw(d_layer_exps_[il], tbl.data(), tbl.size() * sizeof(GpuExpertDesc), err)) return false;
             if (ep2_active_) {
@@ -2236,6 +2248,106 @@ public:
                 }
             }
             if (!hip_ok(hipStreamSynchronize(stream_), "halo init transcode sync", err)) return false;
+        }
+        // RDNA2 Q8_G32 trunk shadow (Wave32 sdot4_i32, default ON; STRATA_INK_RDNA2_TRUNK_Q8=0 disables).
+        if (mem_info_.gen == AmdGen::Rdna2 && !halo_ &&
+            (c_.hidden & 31) == 0 && ((c_.n_head * c_.head_dim) & 31) == 0) {
+            bool want_q8 = true;
+            if (const char* ev = std::getenv("STRATA_INK_RDNA2_TRUNK_Q8")) {
+                want_q8 = (std::atoi(ev) != 0);
+            }
+            if (want_q8) {
+                const int D = c_.hidden;
+                const int q_dim = c_.n_head * c_.head_dim;
+                const int kv_dim = c_.n_kv * c_.head_dim;
+                const int r_dim = c_.n_head * c_.d_rel;
+                const int tot_qkvrg = 2 * q_dim + r_dim + 2 * kv_dim;
+                size_t need_b = 0;
+                int n_eligible = 0;
+                for (int il = 0; il < c_.n_phys; ++il) {
+                    if (il < static_cast<int>(trunk_qkvrg_.size()) && trunk_qkvrg_[il].dev_ptr != nullptr &&
+                        trunk_qkvrg_[il].bytes == static_cast<size_t>(tot_qkvrg) * D * sizeof(uint16_t)) {
+                        need_b += static_cast<size_t>(tot_qkvrg) * D + static_cast<size_t>(tot_qkvrg) * (D >> 5) * sizeof(half_t);
+                        ++n_eligible;
+                    }
+                    const std::string wo_k = "model.llm.layers." + std::to_string(il) + ".attn.wo_ud.weight";
+                    if (trunk_bf16_.count(wo_k) > 0 &&
+                        trunk_bf16_[wo_k].bytes == static_cast<size_t>(D) * q_dim * sizeof(uint16_t)) {
+                        need_b += static_cast<size_t>(D) * q_dim + static_cast<size_t>(D) * (q_dim >> 5) * sizeof(half_t);
+                    }
+                }
+                const size_t xq_b = 48u * static_cast<size_t>(std::max(D, q_dim));
+                const size_t xd_b = 48u * static_cast<size_t>(std::max(D, q_dim) >> 5) * sizeof(float);
+                need_b += xq_b + xd_b;
+                size_t free_b = 0, total_b = 0;
+                (void)hipMemGetInfo(&free_b, &total_b);
+                if (n_eligible > 0 && free_b >= need_b + (1024ULL << 20)) {
+                    bool ok_all = (alloc_gpu_buffer(rdna2_q8_.d_q8_xq, xq_b, mem_info_.is_uma) == hipSuccess &&
+                                   alloc_gpu_buffer(rdna2_q8_.d_q8_xd, xd_b, mem_info_.is_uma) == hipSuccess);
+                    if (ok_all) {
+                        rdna2_q8_.qkvrg.resize(c_.n_phys);
+                        rdna2_q8_.wo.resize(c_.n_phys);
+                        size_t alloc_b = xq_b + xd_b;
+                        int built_layers = 0;
+                        for (int il = 0; il < c_.n_phys && ok_all; ++il) {
+                            if (il < static_cast<int>(trunk_qkvrg_.size()) && trunk_qkvrg_[il].dev_ptr != nullptr &&
+                                trunk_qkvrg_[il].bytes == static_cast<size_t>(tot_qkvrg) * D * sizeof(uint16_t)) {
+                                auto& qm = rdna2_q8_.qkvrg[il];
+                                const size_t qb = static_cast<size_t>(tot_qkvrg) * D;
+                                const size_t sb = static_cast<size_t>(tot_qkvrg) * (D >> 5) * sizeof(half_t);
+                                if (alloc_gpu_buffer(qm.d_q8, qb, mem_info_.is_uma) == hipSuccess &&
+                                    alloc_gpu_buffer(qm.d_sc, sb, mem_info_.is_uma) == hipSuccess) {
+                                    const int ng = tot_qkvrg * (D >> 5);
+                                    k_quant_bf16_to_q8_g32<<<(ng + 255) / 256, 256, 0, stream_>>>(
+                                        reinterpret_cast<const uint16_t*>(trunk_qkvrg_[il].dev_ptr),
+                                        reinterpret_cast<int8_t*>(qm.d_q8.dev_ptr),
+                                        reinterpret_cast<half_t*>(qm.d_sc.dev_ptr),
+                                        tot_qkvrg, D);
+                                    qm.N = tot_qkvrg; qm.K = D; qm.ready = true;
+                                    alloc_b += qb + sb;
+                                    ++built_layers;
+                                } else { qm.release(); (void)hipGetLastError(); ok_all = false; }
+                            }
+                            const std::string wo_k = "model.llm.layers." + std::to_string(il) + ".attn.wo_ud.weight";
+                            if (ok_all && trunk_bf16_.count(wo_k) > 0 &&
+                                trunk_bf16_[wo_k].bytes == static_cast<size_t>(D) * q_dim * sizeof(uint16_t)) {
+                                auto& qm = rdna2_q8_.wo[il];
+                                const size_t qb = static_cast<size_t>(D) * q_dim;
+                                const size_t sb = static_cast<size_t>(D) * (q_dim >> 5) * sizeof(half_t);
+                                if (alloc_gpu_buffer(qm.d_q8, qb, mem_info_.is_uma) == hipSuccess &&
+                                    alloc_gpu_buffer(qm.d_sc, sb, mem_info_.is_uma) == hipSuccess) {
+                                    const int ng = D * (q_dim >> 5);
+                                    k_quant_bf16_to_q8_g32<<<(ng + 255) / 256, 256, 0, stream_>>>(
+                                        reinterpret_cast<const uint16_t*>(trunk_bf16_[wo_k].dev_ptr),
+                                        reinterpret_cast<int8_t*>(qm.d_q8.dev_ptr),
+                                        reinterpret_cast<half_t*>(qm.d_sc.dev_ptr),
+                                        D, q_dim);
+                                    qm.N = D; qm.K = q_dim; qm.ready = true;
+                                    alloc_b += qb + sb;
+                                } else { qm.release(); (void)hipGetLastError(); ok_all = false; }
+                            }
+                        }
+                        if (ok_all && hipStreamSynchronize(stream_) == hipSuccess) {
+                            rdna2_q8_.enabled = true;
+                            std::fprintf(stderr,
+                                         "[ink-hip] RDNA2 Q8_G32 trunk active (%d layers, %.0f MiB, M<=16 sdot4_i32)\n",
+                                         built_layers, static_cast<double>(alloc_b) / 1048576.0);
+                        } else {
+                            rdna2_q8_.release();
+                            (void)hipGetLastError();
+                            std::fprintf(stderr, "[ink-hip] RDNA2 Q8_G32 trunk allocation failed; falling back to BF16 trunk\n");
+                        }
+                    } else {
+                        rdna2_q8_.release();
+                        (void)hipGetLastError();
+                        std::fprintf(stderr, "[ink-hip] RDNA2 Q8_G32 trunk scratch allocation failed; falling back to BF16 trunk\n");
+                    }
+                } else {
+                    std::fprintf(stderr,
+                                 "[ink-hip] RDNA2 Q8_G32 trunk skipped (free=%.0f MiB < need=%.0f MiB + 1024 MiB headroom); using BF16 trunk\n",
+                                 static_cast<double>(free_b) / 1048576.0, static_cast<double>(need_b) / 1048576.0);
+                }
+            }
         }
         return true;
     }
@@ -6051,6 +6163,8 @@ private:
                                            ip < static_cast<int>(halo_->sf4_qkvrg.size()) && halo_->sf4_qkvrg[ip].ready);
             const bool use_halo_q8_qkv = (!use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
                                           ip < static_cast<int>(halo_->q8_qkvrg.size()) && halo_->q8_qkvrg[ip].ready);
+            const bool use_rdna2_q8_qkv = (!use_halo_sf4_qkv && !use_halo_q8_qkv && rdna2_q8_.enabled && B <= 32 &&
+                                           ip < static_cast<int>(rdna2_q8_.qkvrg.size()) && rdna2_q8_.qkvrg[ip].ready);
             if (use_halo_sf4_qkv) {
                 const bool three_in = (has_msgs || !is_swa);
                 const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
@@ -6064,6 +6178,17 @@ private:
                 const bool three_in = (has_msgs || !is_swa);
                 const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
                 launch_halo_q8_qkvrg_split(
+                    reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
+                    reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
+                    q_in, k_in, v_in, three_in, w_sink,
+                    q, r_raw, gatea, k_raw, v_raw, sinks,
+                    B, q_dim, r_dim, kv_dim, c_.n_head, D);
+                if (sink_is_f32) sink_done = true;
+            } else if (use_rdna2_q8_qkv) {
+                const auto& qm = rdna2_q8_.qkvrg[ip];
+                const bool three_in = (has_msgs || !is_swa);
+                const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
+                launch_rdna2_q8_qkvrg_split(
                     reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
                     reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
                     q_in, k_in, v_in, three_in, w_sink,
@@ -6499,7 +6624,9 @@ private:
                                           ip < static_cast<int>(halo_->sf4_wo.size()) && halo_->sf4_wo[ip].ready);
             const bool use_halo_q8_wo = (!use_halo_sf4_wo && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
                                          ip < static_cast<int>(halo_->q8_wo.size()) && halo_->q8_wo[ip].ready);
-            if (!use_halo_sf4_wo && !use_halo_q8_wo && B == 1 && all_distinct_slots && rec_slot < 0 && q_dim <= 4096 && (q_dim & 7) == 0 && trunk_bf16_.count(wo_key) > 0) {
+            const bool use_rdna2_q8_wo = (!use_halo_sf4_wo && !use_halo_q8_wo && rdna2_q8_.enabled && B <= 32 &&
+                                          ip < static_cast<int>(rdna2_q8_.wo.size()) && rdna2_q8_.wo[ip].ready);
+            if (!use_halo_sf4_wo && !use_halo_q8_wo && !use_rdna2_q8_wo && B == 1 && all_distinct_slots && rec_slot < 0 && q_dim <= 4096 && (q_dim & 7) == 0 && trunk_bf16_.count(wo_key) > 0) {
                 const size_t vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(D) * sizeof(uint16_t);
                 float* bsave = nullptr;
                 if (ip % c_.block_size == 0) {
@@ -6521,6 +6648,11 @@ private:
                     launch_halo_q8_gemv(reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
                                         reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
                                         aout, oproj, B, D, q_dim);
+                } else if (use_rdna2_q8_wo) {
+                    const auto& qm = rdna2_q8_.wo[ip];
+                    launch_rdna2_q8_gemv(reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
+                                         reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
+                                         aout, oproj, B, D, q_dim);
                 } else {
                     launch_trunk_linear(wo_key, aout, oproj, B, D, q_dim);
                 }
@@ -6655,7 +6787,10 @@ private:
                     r9700::k_r9700_moe_direct_w13_situ_nt<<<dim3((c_.inter + 3) / 4, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, mlpf16, reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
                         B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb);
-                } else {
+                } else if (layer_gu_gguf_type_[ip] == 0u ||
+                           !launch_moe_direct_w13_situ_gguf(layer_gu_gguf_type_[ip], d_exps, tk_i, mlpf16,
+                                                             reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
+                                                             B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb, stream_)) {
                     k_moe_direct_w13_situ<<<dim3((c_.inter + 3) / 4, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, mlpf16, reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
                         B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb);
@@ -6666,7 +6801,10 @@ private:
                     r9700::k_r9700_moe_direct_w2_par_nt<<<dim3((D + 7) / 8, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
                         y_part, B, c_.top_k, D, c_.inter);
-                } else {
+                } else if (layer_dn_gguf_type_[ip] == 0u ||
+                           !launch_moe_direct_w2_par_gguf(layer_dn_gguf_type_[ip], d_exps, tk_i,
+                                                          reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
+                                                          y_part, B, c_.top_k, D, c_.inter, stream_)) {
                     k_moe_direct_w2_par<<<dim3((D + 7) / 8, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
                         y_part, B, c_.top_k, D, c_.inter);
@@ -6694,23 +6832,27 @@ private:
                 half_t*  d_act = reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr);
                 float*   d_by  = reinterpret_cast<float*>(sc_bucket_y_.dev_ptr);
 
+                const int tot_pairs = B * c_.top_k;
+                // Deterministic ascending-order CSR bucket builder: Tensile M-tile edge shifts
+                // in Fast Path A2 require stable row placement across runs for bit-exact parity.
                 k_moe_build_buckets<<<1, 128, 0, stream_>>>(tk_i, d_off, d_btk, d_s2b, B, c_.top_k);
-                k_gather_rows_f16<<<(B * c_.top_k * D + 255) / 256, 256, 0, stream_>>>(
-                    mlpin, d_btk, d_bx, B * c_.top_k, D);
+                k_gather_rows_f16<<<(tot_pairs * D + 255) / 256, 256, 0, stream_>>>(
+                    mlpin, d_btk, d_bx, tot_pairs, D);
 
                 int32_t h_off[129];
                 if (!hip_ok(hipMemcpyAsync(h_off, d_off, 129 * sizeof(int32_t), hipMemcpyDeviceToHost, stream_), "moe off D2H", err) ||
                     !hip_ok(hipStreamSynchronize(stream_), "moe off sync", err)) {
                     return false;
                 }
+                pmark(6);
                 const auto& dir = adj_dir_;
                 for (int eid = 0; eid < c_.n_experts; ++eid) {
                     const int beg = h_off[eid];
                     const int m_e = h_off[eid + 1] - beg;
                     if (m_e <= 0) continue;
-                    if (beg < 0 || beg + m_e > B * c_.top_k || sc_moe_gu_cap_ <= 0) {
+                    if (beg < 0 || beg + m_e > tot_pairs || sc_moe_gu_cap_ <= 0) {
                         err = "[ink-hip] Fast Path A2 MoE bucket out of bounds (beg=" + std::to_string(beg) +
-                              ", m_e=" + std::to_string(m_e) + ", pairs=" + std::to_string(B * c_.top_k) + ")";
+                              ", m_e=" + std::to_string(m_e) + ", pairs=" + std::to_string(tot_pairs) + ")";
                         return false;
                     }
                     const int dir_idx = model_->dir_index_of[ip * c_.n_experts + eid];
@@ -6727,6 +6869,7 @@ private:
                         d_gu, d_act, d_by + static_cast<size_t>(beg) * D,
                         m_e, sc_moe_gu_cap_, D, c_.inter);
                 }
+                pmark(7);
 
                 k_moe_reduce_buckets<<<dim3((D + 255) / 256, B), 256, 0, stream_>>>(
                     d_by, d_s2b, tk_w, moeout, B, c_.top_k, D);
@@ -6973,7 +7116,9 @@ private:
                     }
                 } else {
                     k_f32_to_f16<<<(B * D + 255) / 256, 256, 0, stream_>>>(mlpin, mlpf16, B * D);
+                    pmark(6);
                     launch_moe_w13_rdna2(d_exps, d_off, d_btk, mlpf16, d_act, B, D, c_.inter, c_.n_experts, c_.situ_beta, c_.situ_lb, stream_);
+                    pmark(7);
                     launch_moe_w2_rdna2(d_exps, d_off, d_act, d_by, B, D, c_.inter, c_.n_experts, stream_);
                 }
 
@@ -7958,6 +8103,8 @@ private:
                                            ip < static_cast<int>(halo_->sf4_qkvrg.size()) && halo_->sf4_qkvrg[ip].ready);
             const bool use_halo_q8_qkv = (!use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
                                           ip < static_cast<int>(halo_->q8_qkvrg.size()) && halo_->q8_qkvrg[ip].ready);
+            const bool use_rdna2_q8_qkv = (!use_halo_sf4_qkv && !use_halo_q8_qkv && rdna2_q8_.enabled && B <= 32 &&
+                                           ip < static_cast<int>(rdna2_q8_.qkvrg.size()) && rdna2_q8_.qkvrg[ip].ready);
             if (use_halo_sf4_qkv) {
                 const bool three_in = (has_msgs || !is_swa);
                 const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
@@ -7971,6 +8118,17 @@ private:
                 const bool three_in = (has_msgs || !is_swa);
                 const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
                 launch_halo_q8_qkvrg_split(
+                    reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
+                    reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
+                    q_in, k_in, v_in, three_in, w_sink,
+                    q, r_raw, gatea, k_raw, v_raw, sinks,
+                    B, q_dim, r_dim, kv_dim, c_.n_head, D);
+                if (sink_is_f32) sink_done = true;
+            } else if (use_rdna2_q8_qkv) {
+                const auto& qm = rdna2_q8_.qkvrg[ip];
+                const bool three_in = (has_msgs || !is_swa);
+                const float* w_sink = sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr;
+                launch_rdna2_q8_qkvrg_split(
                     reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
                     reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
                     q_in, k_in, v_in, three_in, w_sink,
@@ -8126,7 +8284,15 @@ private:
             // O-proj + Tree post-attn ShortConv + AttnRes block boundary
             if (visit == 0) { dbg_hash(196, aout, B, q_dim); dbg_hash(193, q, B, q_dim); dbg_hash(194, k_cv, B, kv_dim); dbg_hash(195, v_cv, B, kv_dim); dbg_hash(197, k_raw, B, kv_dim); dbg_hash(198, sinks, B, c_.n_head); dbg_hash(199, gatea, B, q_dim); dbg_hash(200, rbias, B, c_.n_head * c_.rel_extent); dbg_hash(201, r_raw, B, c_.n_head * c_.d_rel); }
             pm(4);
-            launch_trunk_linear(p + ".attn.wo_ud.weight", aout, oproj, B, D, q_dim);
+            if (rdna2_q8_.enabled && B <= 32 &&
+                ip < static_cast<int>(rdna2_q8_.wo.size()) && rdna2_q8_.wo[ip].ready) {
+                const auto& qm = rdna2_q8_.wo[ip];
+                launch_rdna2_q8_gemv(reinterpret_cast<const int8_t*>(qm.d_q8.dev_ptr),
+                                     reinterpret_cast<const half_t*>(qm.d_sc.dev_ptr),
+                                     aout, oproj, B, D, q_dim);
+            } else {
+                launch_trunk_linear(p + ".attn.wo_ud.weight", aout, oproj, B, D, q_dim);
+            }
             const size_t h_vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(D) * sizeof(uint16_t);
             const size_t h_trec_st = static_cast<size_t>(kTreeMaxM) * static_cast<size_t>(D);
             k2_shortconv4_tree<<<dim3((D + 255) / 256, B), 256, 0, stream_>>>(
@@ -8188,7 +8354,10 @@ private:
                     r9700::k_r9700_moe_direct_w13_situ_nt<<<dim3((c_.inter + 3) / 4, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, mlpf16, reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
                         B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb);
-                } else {
+                } else if (layer_gu_gguf_type_[ip] == 0u ||
+                           !launch_moe_direct_w13_situ_gguf(layer_gu_gguf_type_[ip], d_exps, tk_i, mlpf16,
+                                                             reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
+                                                             B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb, stream_)) {
                     k_moe_direct_w13_situ<<<dim3((c_.inter + 3) / 4, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, mlpf16, reinterpret_cast<half_t*>(sc_moe_act_.dev_ptr),
                         B, c_.top_k, D, c_.inter, c_.situ_beta, c_.situ_lb);
@@ -8199,7 +8368,10 @@ private:
                     r9700::k_r9700_moe_direct_w2_par_nt<<<dim3((D + 7) / 8, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
                         y_part, B, c_.top_k, D, c_.inter);
-                } else {
+                } else if (layer_dn_gguf_type_[ip] == 0u ||
+                           !launch_moe_direct_w2_par_gguf(layer_dn_gguf_type_[ip], d_exps, tk_i,
+                                                          reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
+                                                          y_part, B, c_.top_k, D, c_.inter, stream_)) {
                     k_moe_direct_w2_par<<<dim3((D + 7) / 8, B * c_.top_k), 256, 0, stream_>>>(
                         d_exps, tk_i, reinterpret_cast<const half_t*>(sc_moe_act_.dev_ptr),
                         y_part, B, c_.top_k, D, c_.inter);
@@ -8420,6 +8592,64 @@ private:
     // AMD Strix Halo (gfx1151) Opt-In Helpers: Q8 Trunk GEMV, WS4 Pass-0 Prune, WS5 1-Graph Greedy &
     // Sampled Tree Speculative Decode, and WS7 PLD Suffix Grafting (ONLY called when halo_ != nullptr!)
     // =================================================================================================
+    void launch_rdna2_q8_gemv(const int8_t* W_q8, const half_t* W_sc,
+                              const float* X, float* Y, int M, int N, int K) {
+        int8_t* xq = reinterpret_cast<int8_t*>(rdna2_q8_.d_q8_xq.dev_ptr);
+        float*  xd = reinterpret_cast<float*>(rdna2_q8_.d_q8_xd.dev_ptr);
+        const int grid = (N + 7) / 8;
+        for (int off = 0; off < M; off += 16) {
+            const int cur_m = std::min(16, M - off);
+            const float* X_s = X + static_cast<size_t>(off) * K;
+            float* Y_s = Y + static_cast<size_t>(off) * N;
+            const int ng_tot = cur_m * (K >> 5);
+            k_halo_q8_quant_x_g32<<<(ng_tot + 255) / 256, 256, 0, stream_>>>(X_s, xq, xd, cur_m, K);
+            if (cur_m == 1)      k_q8_g32_gemv_halo<1><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, Y_s, cur_m, N, K);
+            else if (cur_m <= 4) k_q8_g32_gemv_halo<4><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, Y_s, cur_m, N, K);
+            else if (cur_m <= 8) k_q8_g32_gemv_halo<8><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, Y_s, cur_m, N, K);
+            else                 k_q8_g32_gemv_halo<16><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, Y_s, cur_m, N, K);
+        }
+    }
+
+    void launch_rdna2_q8_qkvrg_split(
+        const int8_t* W_q8, const half_t* W_sc,
+        const float* q_in, const float* k_in, const float* v_in, bool three_in,
+        const float* W_sink, float* q_out, float* r_out, float* g_out,
+        float* k_out, float* v_out, float* sinks_out,
+        int M, int q_dim, int r_dim, int kv_dim, int n_sink, int K) {
+        int8_t* xq = reinterpret_cast<int8_t*>(rdna2_q8_.d_q8_xq.dev_ptr);
+        float*  xd = reinterpret_cast<float*>(rdna2_q8_.d_q8_xd.dev_ptr);
+        const int tot_n = 2 * q_dim + r_dim + 2 * kv_dim;
+        const int ns = (W_sink && sinks_out) ? n_sink : 0;
+        const int grid = (tot_n + ns + 7) / 8;
+        for (int off = 0; off < M; off += 16) {
+            const int cur_m = std::min(16, M - off);
+            const float* q_in_s = q_in + static_cast<size_t>(off) * K;
+            const float* k_in_s = k_in ? (k_in + static_cast<size_t>(off) * K) : nullptr;
+            const float* v_in_s = v_in ? (v_in + static_cast<size_t>(off) * K) : nullptr;
+            float* qo = q_out + static_cast<size_t>(off) * q_dim;
+            float* ro = r_out + static_cast<size_t>(off) * r_dim;
+            float* go = g_out + static_cast<size_t>(off) * q_dim;
+            float* ko = k_out + static_cast<size_t>(off) * kv_dim;
+            float* vo = v_out + static_cast<size_t>(off) * kv_dim;
+            float* so = sinks_out ? (sinks_out + static_cast<size_t>(off) * n_sink) : nullptr;
+            const int ng_tot = cur_m * (K >> 5);
+            if (three_in) {
+                k_halo_q8_quant_x3_g32<<<dim3((ng_tot + 255) / 256, 3), 256, 0, stream_>>>(q_in_s, k_in_s, v_in_s, xq, xd, cur_m, K);
+            } else {
+                k_halo_q8_quant_x_g32<<<(ng_tot + 255) / 256, 256, 0, stream_>>>(q_in_s, xq, xd, cur_m, K);
+            }
+            auto dispatch = [&](auto tag_three) {
+                constexpr bool TI = decltype(tag_three)::value;
+                if (cur_m == 1)      k_q8_g32_qkvrg_split_halo<1, TI><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, q_in_s, W_sink, qo, ro, go, ko, vo, so, cur_m, q_dim, r_dim, kv_dim, ns, K);
+                else if (cur_m <= 4) k_q8_g32_qkvrg_split_halo<4, TI><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, q_in_s, W_sink, qo, ro, go, ko, vo, so, cur_m, q_dim, r_dim, kv_dim, ns, K);
+                else if (cur_m <= 8) k_q8_g32_qkvrg_split_halo<8, TI><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, q_in_s, W_sink, qo, ro, go, ko, vo, so, cur_m, q_dim, r_dim, kv_dim, ns, K);
+                else                 k_q8_g32_qkvrg_split_halo<16, TI><<<grid, 256, 0, stream_>>>(W_q8, W_sc, xq, xd, q_in_s, W_sink, qo, ro, go, ko, vo, so, cur_m, q_dim, r_dim, kv_dim, ns, K);
+            };
+            if (three_in) dispatch(std::true_type{});
+            else          dispatch(std::false_type{});
+        }
+    }
+
     void launch_halo_q8_gemv(const int8_t* W_q8, const half_t* W_sc,
                              const float* X, float* Y, int M, int N, int K) {
         int8_t* xq = reinterpret_cast<int8_t*>(halo_->d_q8_xq.dev_ptr);
@@ -9812,6 +10042,7 @@ private:
             r9700_->release();
             r9700_.reset();
         }
+        rdna2_q8_.release();
         halo_.reset();
         if (df2_) { df2_->free_all(); df2_.reset(); }
         has_df2_ = false;
@@ -10042,6 +10273,8 @@ private:
     std::vector<bool> layer_all_gpu_;
     std::vector<uint8_t> layer_gu_class_;
     std::vector<uint8_t> layer_dn_class_;
+    std::vector<uint32_t> layer_gu_gguf_type_;
+    std::vector<uint32_t> layer_dn_gguf_type_;
     size_t vram_experts_loaded_ = 0;
     size_t ram_experts_loaded_ = 0;
 
@@ -10142,6 +10375,23 @@ private:
     int tctx_graph_B_[9]{};
     std::unique_ptr<r9700::R9700State> r9700_;
     std::unique_ptr<StrixHaloState> halo_;
+    struct Rdna2Q8Trunk {
+        bool enabled = false;
+        std::vector<Q8TrunkMatrix> qkvrg;
+        std::vector<Q8TrunkMatrix> wo;
+        GpuBuffer d_q8_xq;
+        GpuBuffer d_q8_xd;
+        void release() {
+            for (auto& m : qkvrg) m.release();
+            for (auto& m : wo) m.release();
+            qkvrg.clear();
+            wo.clear();
+            free_gpu_buffer(d_q8_xq);
+            free_gpu_buffer(d_q8_xd);
+            enabled = false;
+        }
+    };
+    Rdna2Q8Trunk rdna2_q8_;
 };
 
 }  // namespace

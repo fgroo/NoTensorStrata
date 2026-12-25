@@ -24,7 +24,10 @@ _OPERATOR_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-_REQUIRED_PROFILES = ("q4_lite", "flash_next", "vision_hip")
+# The minimum every lock must carry; the VALIDATION walks every profile the lock defines (23.12.2026: glimmer and
+# nemochonk were added to the lock + build-windows.ps1 but not here, so neither was ever validated - a wrong define
+# would only have surfaced on a Windows box). _REQUIRED_PROFILES stays the floor the lock-check demands.
+_REQUIRED_PROFILES = ("q4_lite", "flash_next", "vision_hip", "glimmer", "nemochonk")
 _ENGINE_TEST_TARGETS = (
     "rocm_env_report_test",
     "kpack_path_test",
@@ -400,6 +403,11 @@ def build_cmake_configure_cmd(
     if profile == "vision_hip":
         if arch_str:
             cmd.append(f"-DSTRATA_VISION_HIP_ARCHS={arch_str}")
+    elif profile == "nemochonk":
+        if arch_str:
+            cmd.append(f"-DNC_HIP_ARCH={arch_str}")
+            cmd.append(f"-DGPU_TARGETS={arch_str}")
+            cmd.append(f"-DCMAKE_HIP_ARCHITECTURES={arch_str}")
     else:
         if arch_str:
             cmd.append(f"-DCMAKE_HIP_ARCHITECTURES={arch_str}")
@@ -703,9 +711,26 @@ def check_source_build_parity(repo_root: Path) -> list[str]:
         issues.append("missing engine/cmake/hip_backend.cmake")
     else:
         hc_text = hip_cmake.read_text(encoding="utf-8")
-        for token in ("STRATA_HERMETIC_ROCM", "LINKER:--disable-new-dtags", "strata_stage_therock_windows_dlls"):
+        for token in (
+            "STRATA_HERMETIC_ROCM",
+            "--no-default-config",
+            "LINKER:--disable-new-dtags",
+            "$ORIGIN/rocm/lib/llvm/lib",
+            "strata_stage_therock_windows_dlls",
+        ):
             if token not in hc_text:
                 issues.append(f"engine/cmake/hip_backend.cmake missing {token}")
+    is_full_tree = (repo_root / "engine" / "CMakeLists.txt").is_file()
+    for rel_cmake in ("engine/src/nemochonk/hip/CMakeLists.txt", "terminal/tools/vision/CMakeLists.txt"):
+        cp = repo_root / rel_cmake
+        if not cp.is_file():
+            if is_full_tree:
+                issues.append(f"missing {rel_cmake}")
+            continue
+        ct = cp.read_text(encoding="utf-8")
+        for token in ("$ORIGIN/rocm/lib/llvm/lib", "--no-default-config", "LINKER:--disable-new-dtags"):
+            if token not in ct:
+                issues.append(f"{rel_cmake} missing {token}")
 
     sh_wrapper = repo_root / "terminal" / "tools" / "hip" / "therock_build.sh"
     ps_wrapper = repo_root / "terminal" / "tools" / "windows" / "build-windows.ps1"
@@ -735,7 +760,7 @@ def check_source_build_parity(repo_root: Path) -> list[str]:
         hip_lib_minor=19,
         rocblas_version=str(lock["expected_versions"].get("rocblas") or ""),
     )
-    for prof_name in _REQUIRED_PROFILES:
+    for prof_name in sorted(profiles):            # every profile the lock defines, not just the required floor
         if prof_name not in profiles:
             continue
         lin_cmd = build_cmake_configure_cmd(

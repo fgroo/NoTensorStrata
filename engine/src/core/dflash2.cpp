@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -712,7 +713,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         stamp("gemm:candidate_selector.hidden_projection");
         df2_select(hsel_, topval_, toptok_, reinterpret_cast<const uint16_t*>(blob_ + find("candidate_selector.predecessor_codebook").off),
                    reinterpret_cast<const uint16_t*>(blob_ + find("candidate_selector.successor_codebook").off), rank_, ndraft_, d_meta_ + 16, out_tok_,
-                   out_prob_, cs, find("candidate_selector.predecessor_codebook").dtype == "q4_0");
+                   out_prob_, cs, find("candidate_selector.predecessor_codebook").dtype == "q4_0", (int) vocab_);
     } catch (const std::exception& e) {
         err = e.what();
         return false;
@@ -1356,8 +1357,15 @@ bool Dflash2Drafter::draft_finish(int32_t* drafts, float* probs, std::string& er
     log_flush();
     for (int i = 0; i < kDrafts; ++i) {
         const bool made = i < ndraft_;
-        drafts[i] = made ? ((volatile int32_t*) h_out_)[i] : 0;
-        if (probs) probs[i] = made ? ((volatile float*) h_out_)[16 + i] : 0.0f;
+        const int32_t id = made ? ((volatile int32_t*) h_out_)[i] : 0;
+        const float pr = made ? ((volatile float*) h_out_)[16 + i] : 0.0f;
+        if (made && (id < 0 || (int64_t) id >= vocab_)) {
+            err = "dflash2: selector emitted invalid token id " + std::to_string(id) + " at slot " + std::to_string(i) +
+                  " (vocab=" + std::to_string(vocab_) + ")";
+            return false;
+        }
+        drafts[i] = id;
+        if (probs) probs[i] = std::isfinite(pr) ? pr : 0.0f;
     }
     if (timing_) {
         float ms = 0;

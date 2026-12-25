@@ -285,7 +285,10 @@ def _is_inkling_target_name(target: str) -> bool:
 
 
 def _is_hy4_target_name(target: str) -> bool:
-    from serve import hy4_kind
+    try:
+        from serve import hy4_kind                                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+    except ImportError:
+        hy4_kind = None
     t = (target or "").strip().lower()
     if t.startswith("hy4-flash") or "/hy4-flash" in t or t in ("sq-32", "sq-64", "sq-96", "sq-128"):
         return True
@@ -297,7 +300,7 @@ def _is_hy4_target_name(target: str) -> bool:
         p = Path(target).expanduser()
         if p.is_file():
             raw = json.loads(p.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, dict) and hy4_kind.is_hy4(raw):
+            if isinstance(raw, dict) and hy4_kind is not None and hy4_kind.is_hy4(raw):
                 return True
     except (OSError, ValueError):
         pass
@@ -307,9 +310,13 @@ def _is_hy4_target_name(target: str) -> bool:
 # --------------------------------------------------------------------------- tune auto
 
 def auto(a: argparse.Namespace) -> int:
-    from serve import hy4_kind, inkling_kind
+    from serve import inkling_kind
     from strata_control import autotune, engine_component, presets, tune_knobs, tuning
     from strata_control.tune_session import WorkerSession
+    try:
+        from serve import hy4_kind                                # upstream's Hy4-Flash plumbing: absent in a release without it (21.12.)
+    except ImportError:
+        hy4_kind = None
 
     machine = a.output == "json"
     try:
@@ -321,7 +328,7 @@ def auto(a: argparse.Namespace) -> int:
         if _is_inkling_target_name(getattr(a, "target", "")):
             return _fail(INKLING_NO_TUNING, 2, machine)
         return _fail(str(e), getattr(e, "exit_code", 2), machine)
-    if hy4_kind.is_hy4(cfg) or _is_hy4_target_name(getattr(a, "target", "")):
+    if (hy4_kind is not None and hy4_kind.is_hy4(cfg)) or _is_hy4_target_name(getattr(a, "target", "")):
         return _fail(HY4_NO_TUNING, 2, machine)
     if inkling_kind.is_inkling(cfg) or _is_inkling_target_name(getattr(a, "target", "")):
         return _fail(INKLING_NO_TUNING, 2, machine)

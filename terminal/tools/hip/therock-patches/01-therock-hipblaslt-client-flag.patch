@@ -1,0 +1,12 @@
+diff --git a/math-libs/BLAS/CMakeLists.txt b/math-libs/BLAS/CMakeLists.txt
+index a6d99d039..f315003f0 100644
+--- a/math-libs/BLAS/CMakeLists.txt
++++ b/math-libs/BLAS/CMakeLists.txt
+@@ -182,6 +182,7 @@ therock_cmake_subproject_declare(hipBLASLt
+     -DHIPBLASLT_ENABLE_BLIS=OFF  # TODO: Evaluate
+     "-DTENSILELITE_BUILD_TESTING=${_tensilelite_build_testing}"
+     "-DTENSILELITE_ENABLE_CLIENT=${_tensilelite_build_testing}"
++    -DHIPBLASLT_ENABLE_CLIENT=${THEROCK_BUILD_TESTING}
+     -DHIPBLASLT_BUILD_TESTING=${THEROCK_BUILD_TESTING}
+     -DHIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS=${THEROCK_BUILD_TESTING}
+     -DROCISA_USE_STABLE_ABI=ON

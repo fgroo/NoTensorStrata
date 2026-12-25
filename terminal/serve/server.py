@@ -336,10 +336,46 @@ from serve import expert_heat  # noqa: E402
 from serve import commit_limit  # noqa: E402
 from serve import oomd_pacer  # noqa: E402
 from serve import lastrun  # noqa: E402
-from serve import hy4_kind  # noqa: E402
-from serve import hy4_dialect  # noqa: E402
+import importlib  # noqa: E402
+
+
+class _OptionalModule:
+    """One of upstream's `serve` modules (the Hy4-Flash plumbing: hy4_kind, hy4_dialect), imported on first use, so a
+    release that ships without it still starts (21.12.).  Absent, every attribute answers `False` to a call - 'not a Hy4
+    engine': is_hy4 / is_hy4_exe / is_hy4_model_path are false, so no Hy4 dialect, engine-argument or refusal path is
+    ever taken (`present` says which it is).  Present, it is the module: every attribute, mock.patch.object included."""
+
+    def __init__(self, name: str):
+        self._name, self._mod = name, False        # _mod: False not looked up yet, None absent, else the module
+
+    def _load(self):
+        if self._mod is False:
+            try:
+                self._mod = importlib.import_module(self._name)
+            except ImportError:
+                self._mod = None
+        return self._mod
+
+    def __getattr__(self, attr: str):
+        mod = self._load()
+        if mod is None:
+            return lambda *_a, **_k: False
+        return getattr(mod, attr)
+
+    @property
+    def present(self) -> bool:
+        """The module is there (a Hy4-Flash engine can be run); False in a release without it."""
+        return self._load() is not None
+
+
+hy4_kind = _OptionalModule("serve.hy4_kind")
+hy4_dialect = _OptionalModule("serve.hy4_dialect")
 from serve import inkling_kind  # noqa: E402
 from serve import inkling_dialect  # noqa: E402
+from serve import glimmer_kind  # noqa: E402
+from serve import nemochonk_kind  # noqa: E402
+from serve import nemochonk_dialect  # noqa: E402
+from serve import nemochonk_images  # noqa: E402
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
 from strata_control import tls  # noqa: E402
@@ -1223,8 +1259,10 @@ class StrataEngine:
         self.split_engine = os.path.basename(str(exe)).startswith("strata-split")
         self.hy4_engine = hy4_kind.is_hy4_exe(exe)     # the Hy4-Flash engine (serve/hy4_kind.py): one request at a time, no logprobs, no logit bias
         self.inkling_engine = inkling_kind.is_inkling_exe(exe)   # Inkling-2-Mini (serve/inkling_kind.py): 1..64 continuous batching, DSpark, in-process Vision
+        self.glimmer_engine = glimmer_kind.is_glimmer_exe(exe)   # Muse Glimmer 1.5 (serve/glimmer_kind.py): one request at a time, no logprobs, no penalties, in-process pictures
+        self.nemochonk_engine = nemochonk_kind.is_nemochonk_exe(exe)   # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): one request at a time, no logprobs, no penalties; min_p is taken
         self.session_save_reclaim = '--session-save-reclaim' in args
-        paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack")}
+        paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack") or ((self.glimmer_engine or self.nemochonk_engine) and k == "--model")}
         self.model_path = paths.get("--native") or paths.get("--pack", "pack/full")
         self.log_path = log
         self.proc, self.pump, self.log = None, None, None
@@ -1755,6 +1793,8 @@ class StrataEngine:
                     self.last[key] = int(value)
                 except ValueError:
                     pass
+        if getattr(self, "nemochonk_engine", False):     # strata-nemochonk (ncx_serve.inc:787): its own column order, and `stopped` for a STOP (serve's word: cancel)
+            self.last = nemochonk_kind.parse_done(f)
 
     @contextlib.contextmanager
     def _exclusive_control(self):
@@ -1869,12 +1909,13 @@ class StrataEngine:
     def pen_from_key(self, orig_len: int, prompt_len: int) -> str:
         """` pen_from=N` for a leg that continues a request (prompt + what it generated): where the reply began, Strata's penalty window start. The all-cards split engine
         (sFNX) and Hy4-Flash (`strata-hy4`) refuse the key (GEN: unknown/unsupported key pen_from): it is not sent."""
-        if getattr(self, "split_engine", False) or getattr(self, "hy4_engine", False) or getattr(self, "inkling_engine", False) or prompt_len <= orig_len:
+        if getattr(self, "split_engine", False) or getattr(self, "hy4_engine", False) or getattr(self, "inkling_engine", False) \
+                or getattr(self, "glimmer_engine", False) or getattr(self, "nemochonk_engine", False) or prompt_len <= orig_len:
             return ""
         return f" pen_from={orig_len - 1}"
 
     @staticmethod
-    def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False) -> str:
+    def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, glimmer: bool = False, nemochonk: bool = False) -> str:
         keys = ""
         t = sampling.get("temperature")
         if isinstance(t, (int, float)) and float(t) > 0.0:
@@ -1911,6 +1952,10 @@ class StrataEngine:
         seed = sampling.get("seed")
         if isinstance(seed, int) and seed > 0:
             keys += f" seed={seed}"
+        if nemochonk:                                    # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): ncx's own keys, the card's sampling where nothing was said, its picture files
+            return nemochonk_kind.sampling_keys(sampling)
+        if glimmer:                                      # Muse Glimmer 1.5 (serve/glimmer_kind.py): the keys it reads, the card's sampling where nothing was said, its picture files
+            return glimmer_kind.sampling_keys(sampling)
         if hy4 or inkling:
             # Hy4-Flash & Inkling-2-Mini: strip Flash-Next-only keys; pass image=<path> keys cleanly
             for p in sampling.get("strata_hy4_images") or []:
@@ -2606,7 +2651,9 @@ class StrataEngine:
         hold = (sampling or {}).get(HOLD_KEY)           # the thinking budget's hold (P2b): the reasoning tokens left when this pass starts, and </think>'s id
         keys0 = self.sampling_keys({k: v for k, v in (sampling or {}).items() if k != HOLD_KEY},
                                    hy4=getattr(self, "hy4_engine", False),
-                                   inkling=getattr(self, "inkling_engine", False))   # (the hold's key goes on per leg: leg_keys below)
+                                   inkling=getattr(self, "inkling_engine", False),
+                                   glimmer=getattr(self, "glimmer_engine", False),
+                                   nemochonk=getattr(self, "nemochonk_engine", False))   # (the hold's key goes on per leg: leg_keys below)
         # logprobs: only an admission's token can have an LP line here (the slot's "BT" lines carry none), so the
         # server refuses these requests unless max_tokens is 1.  The lines go to the request itself, through its
         # cancel Event: several requests read control lines at once, and the engine's lp_lines is one attribute.
@@ -3222,8 +3269,10 @@ class StrataEngine:
         self.lp_lines = LPLines(cancel)
         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False))} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self.sampling_keys(sampling or {}, hy4=getattr(self, 'hy4_engine', False), inkling=getattr(self, 'inkling_engine', False))}"
+        kinds = dict(hy4=getattr(self, "hy4_engine", False), inkling=getattr(self, "inkling_engine", False),
+                     glimmer=getattr(self, "glimmer_engine", False), nemochonk=getattr(self, "nemochonk_engine", False))
+        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {}, **kinds)} {embeddings}" if embeddings else \
+            f"GEN {int(max_new)}{self.sampling_keys(sampling or {}, **kinds)}"
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
@@ -3686,6 +3735,22 @@ class Vision:
             self.promote_free_mib = 0 if raw_promote is None or raw_promote == "" else max(0, int(raw_promote))
         except (TypeError, ValueError):
             self.promote_free_mib = 0
+        # On Linux elastic GPU vision (AMDGPU/KFD), leaving the GPU encoder alive while the LLM runs long
+        # prefills triggers ~60 s queue stalls ("waiting for the GPU (attention, router) at layer 1").
+        # Default to unloading the GPU encoder + settling right before LLM prefill; override with
+        # vision.unload_after_encode: false or vision.unload_settle_s: 0.
+        if "unload_after_encode" in cfg and cfg["unload_after_encode"] is not None:
+            self.unload_after_encode = bool(cfg["unload_after_encode"])
+        else:
+            self.unload_after_encode = bool(self.elastic and not self.cpu_only and sys.platform.startswith("linux"))
+        raw_settle = cfg.get("unload_settle_s")
+        if raw_settle is None or raw_settle == "":
+            self.unload_settle_s = 1.0 if self.unload_after_encode else 0.0
+        else:
+            try:
+                self.unload_settle_s = max(0.0, float(raw_settle))
+            except (TypeError, ValueError):
+                self.unload_settle_s = 1.0 if self.unload_after_encode else 0.0
         if not lazy and not self.elastic:
             try:
                 self._start()
@@ -4293,6 +4358,9 @@ def apply_ready_timeout(cfg: dict) -> None:
     global ENGINE_READY_S
     v = cfg.get("engine_ready_s")
     if v is None:
+        window = nemochonk_kind.ready_window(cfg) if nemochonk_kind.is_nemochonk(cfg) else None   # a NemoChonk start fills its expert store before READY (a 47 GiB pack off the disk): 1800 s unless the config names its own; any other engine: nothing changes
+        if window:
+            ENGINE_READY_S = max(ENGINE_READY_S, window)
         return
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not v > 0:
         raise ValueError(f'"engine_ready_s" must be a number of seconds above 0, not {v!r}')
@@ -4333,7 +4401,7 @@ def mtp_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = None) -
     """The arguments to start again with when an Auto start that picked DFlash2 ends before the engine is ready: the same start with the MTP (or no drafter, when
     the MTP layer is not on this computer). None when there is nothing to retry: the person named DFlash2 themselves (that start fails with its reason, as it
     should), the choice was not DFlash2, or the MTP arguments are the same. Builds the arguments without any line or note (engine_args announce=False)."""
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or glimmer_kind.is_glimmer(cfg) or nemochonk_kind.is_nemochonk(cfg):
         return None
     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
         return None
@@ -4351,7 +4419,7 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
     """The arguments to start again with when an Auto start ends before the engine is ready because a card ran out of memory: the same start with no drafter
     (the draft layer and DFlash2's buffers are the biggest optional part on a card that is short), never the MTP in place of DFlash2.  None when the drafting
     was not Auto (the person named a drafter: that start fails with the engine's reason), when the first start has no drafter anyway, or when nothing differs."""
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or glimmer_kind.is_glimmer(cfg) or nemochonk_kind.is_nemochonk(cfg):
         return None
     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
         return None
@@ -4375,6 +4443,10 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         return hy4_kind.engine_args(cfg, exe, announce=announce)
     if inkling_kind.is_inkling(cfg):             # the Inkling-2-Mini engine takes its own flags (serve/inkling_kind.py)
         return inkling_kind.engine_args(cfg, exe, announce=announce)
+    if glimmer_kind.is_glimmer(cfg):             # the Muse Glimmer 1.5 engine takes none of the Flash-Next flags (serve/glimmer_kind.py)
+        return glimmer_kind.engine_args(cfg, exe, announce=announce)
+    if nemochonk_kind.is_nemochonk(cfg):         # the NemoChonk-Nano-95B-A7B engine takes its own flags (serve/nemochonk_kind.py)
+        return nemochonk_kind.engine_args(cfg, exe, announce=announce)
     args = list(cfg["args"])
     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
@@ -4761,7 +4833,7 @@ def pre26_metal_defaults(env: dict, cfg: dict, *, platform_name: str | None = No
     supports_metal4(), Hy4 compiles with a fallback) and are left alone.  Says why, once per process and macOS version.  Returns the names added."""
     if (platform_name or sys.platform) != "darwin" or cfg.get("backend") != "metal":
         return []
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or glimmer_kind.is_glimmer(cfg) or nemochonk_kind.is_nemochonk(cfg):
         return []
     from strata_control import mac_fit
     ver = mac_fit.macos_version() if version is None else version
@@ -4934,6 +5006,8 @@ def vision_env(cfg: dict, env: dict, archs: dict[int, str] | None = None) -> dic
 def refuse_for_split(engine, req: dict) -> None:
     hy4_kind.refuse(engine, req)
     inkling_kind.refuse(engine, req)
+    glimmer_kind.refuse(engine, req)
+    nemochonk_kind.refuse(engine, req)
     if not getattr(engine, "split_engine", False):
         return
     if top_logprobs(req) is not None:
@@ -5140,12 +5214,20 @@ class Service:
         self.stop_ids = end_token_ids(tokenizer)
         self.hy4 = getattr(engine, "hy4_engine", False) is True      # the Hy4-Flash engine: its end tokens, its tagged texts that stay text in a message
         self.inkling = getattr(engine, "inkling_engine", False) is True   # the Inkling-2-Mini engine: its end tokens & channel tags
+        self.glimmer = getattr(engine, "glimmer_engine", False) is True     # Muse Glimmer 1.5 (serve/glimmer_kind.py): <|eot|> ends a turn; Harmony's tags are control tokens
+        self.nemochonk = getattr(engine, "nemochonk_engine", False) is True   # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): </s> ends a turn; every control token's text typed into a message stays text
         if self.hy4:
             self.stop_ids |= hy4_kind.end_ids(tokenizer)
             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + hy4_kind.literal_tags(tokenizer))
         elif self.inkling:
             self.stop_ids |= inkling_kind.end_ids(tokenizer)
             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + inkling_kind.literal_tags(tokenizer))
+        elif self.glimmer:
+            self.stop_ids |= glimmer_kind.end_ids(tokenizer)
+            self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + glimmer_kind.literal_tags(tokenizer))
+        elif self.nemochonk:
+            self.stop_ids |= nemochonk_kind.end_ids(tokenizer)
+            self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + nemochonk_kind.literal_tags(tokenizer))
         self.family = None                            # the model family: set_family() below (None: the Qwen form)
         self.parser_cls = parser_for_template(getattr(template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
@@ -5412,12 +5494,12 @@ class Service:
         return asked if isinstance(asked, str) and asked in self.aliases else self.model
 
     _STRATA_MODEL_PREFIXES = (
-        "inkling-2-mini", "hy4-flash", "qwen3.8-flash-next", "qwen3.6-", "qwen3.5-", "ornith-1.5-",
+        "inkling-2-mini", "hy4-flash", "muse-glimmer", "nemochonk", "qwen3.8-flash-next", "qwen3.6-", "qwen3.5-", "ornith-1.5-",
     )
     # #6778: the catalog's own size names ("iq3_s", "q2_0", "ud-q4_k_xl", "ud-iq4_xs-v31", "sq-15", "gyro-s") are Strata ids
     # too: a client set to one of them while another size is loaded gets the error, not the loaded model's answer.
     _STRATA_SIZE_NAME = re.compile(r"(?:(?:ud-)?i?q\d_[0-9a-z_]+(?:-v\d+)?|sq-\d+|gyro-[a-z])\Z")
-    _FAMILY_PREFIX = re.compile(r"(?:qwen3\.8-flash-next|qwen3\.6-35b-a3b|ornith-1\.5-35b-a3b|hy4-flash|inkling-2-mini)-")
+    _FAMILY_PREFIX = re.compile(r"(?:qwen3\.8-flash-next|qwen3\.6-35b-a3b|ornith-1\.5-35b-a3b|hy4-flash|inkling-2-mini|muse-glimmer-1\.5-30b|nemochonk-nano-95b-a7b)-")
 
     @classmethod
     def is_strata_model_id(cls, asked_l: str) -> bool:
@@ -5445,7 +5527,9 @@ class Service:
         if not self.strict_model:
             if any(n.startswith(asked_l + "-") for n in loaded_l):
                 return None
-            if (self.hy4 and asked_l == "hy4-flash") or (self.inkling and asked_l == "inkling-2-mini"):
+            if ((self.hy4 and asked_l == "hy4-flash") or (self.inkling and asked_l == "inkling-2-mini")
+                    or (self.glimmer and asked_l in ("glimmer15", "muse-glimmer", "muse-glimmer-1.5"))
+                    or (self.nemochonk and asked_l in ("nemochonk", "nemochonk-nano-95b-a7b"))):
                 return None
         is_strata_id = self.is_strata_model_id(asked_l)
         if not self.strict_model and not is_strata_id:
@@ -5478,10 +5562,10 @@ class Service:
 
     def has_vision(self) -> bool:
         """Whether this server can read images: either a separate vision encoder (Flash-Next)
-        or an in-process Hy4-Flash / Inkling-2-Mini engine that reported `images=1`."""
+        or an in-process Hy4-Flash / Inkling-2-Mini / Muse Glimmer / NemoChonk engine that reported `images=1`."""
         if self.vision is not None:
             return True
-        return bool((self.hy4 or self.inkling) and (getattr(self.engine, "info", None) or {}).get("images") == 1)
+        return bool((self.hy4 or self.inkling or self.glimmer or self.nemochonk) and (getattr(self.engine, "info", None) or {}).get("images") == 1)
 
     def video_misses(self) -> list[str]:
         """The native-video capability check's misses in words ([] = native is ready) - the plan §2C-1 gate, ALL of
@@ -5702,6 +5786,45 @@ class Service:
         elif note:
             print(f"[strata] images: the expert cache did not make room for the image encoder{note}; starting it anyway", flush=True)
 
+    def _vision_release_for_llm(self) -> bool:
+        """Unload an active GPU picture reader and settle before LLM prefill (caller holds self.fifo).
+        Prevents two-process AMDGPU/KFD queue stalls during long LLM prefills after an image request."""
+        v = self.vision
+        if v is None or not getattr(v, "unload_after_encode", False) or getattr(v, "on_cpu", False):
+            return False
+        if not (v.alive() or self.vision_held):
+            return False
+        v.unload()
+        back = ""
+        if self.vision_held and self.loaded():
+            if getattr(self, "vision_pad_out", False) and hasattr(self.engine, "elastic_arm"):
+                try:
+                    out = self.engine.elastic_arm()
+                    self.vision_pad_out = False
+                    self.vision_held = False
+                    back = f"; the picture reader's pad is back ({out.get('vram_free_mib')} MiB free)"
+                except ValueError as e:
+                    # keep vision_held + vision_pad_out so janitor retries
+                    back = f"; the pad did not come back ({e})"
+            elif hasattr(self.engine, "vram"):
+                try:
+                    out = self.engine.vram(self._engine_reserve())
+                    self.vision_held = False
+                    back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
+                            f"{out.get('expert_cache_full_mib')} MiB)")
+                except ValueError as e:
+                    back = f"; the expert cache did not come back ({e})"
+            else:
+                self.vision_held = False
+        elif not self.vision_held:
+            self.vision_pad_out = False
+        settle = float(getattr(v, "unload_settle_s", 0.0) or 0.0)
+        if settle > 0.0:
+            time.sleep(settle)
+        print(f"[strata] images: unloaded GPU picture reader before LLM prefill{back} (settle {settle:.2f}s)",
+              flush=True)
+        return True
+
     def _vision_idle_down(self, force: bool = False) -> str:
         """An elastic encoder idle for elastic_idle_s (or force) stops, and the expert cache takes its VRAM back:
         "down", "busy" (a request holds the turn, or a picture came more recently) or "nothing" (not elastic or not
@@ -5777,13 +5900,17 @@ class Service:
         v = self.vision
         if not v.can_promote_to_gpu():
             return False
-        floor = getattr(v, "shed_free_mib", 0) or 1200
-        hi = int(getattr(v, "promote_free_mib", 0) or 0) or floor + 512
+        raw_floor = getattr(v, "shed_free_mib", None)
+        floor = 1200 if raw_floor is None else int(raw_floor)
+        hi = int(getattr(v, "promote_free_mib", 0) or 0) or (floor + 512 if floor > 0 else 0)
         free = self.free_vram_mib()
         if free is None or free < hi or not self.fifo.acquire(blocking=False):
             return False
         try:
             v.promote_to_gpu()
+            if getattr(v, "unload_after_encode", False):
+                print("[strata] images: VRAM headroom is back - next picture will use the GPU reader", flush=True)
+                return True
             self._vision_up()
             print("[strata] images: VRAM headroom is back - the GPU picture reader is promoted", flush=True)
             return True
@@ -5812,6 +5939,14 @@ class Service:
                     print(f"[strata] images: stopping the idle image encoder: {e}", flush=True)
         threading.Thread(target=loop, daemon=True).start()
 
+    @staticmethod
+    def _read_live_update_status():
+        try:
+            from strata_control import update_status
+            return update_status.read_live_status(STATE_DIR)
+        except Exception:
+            return None
+
     def take_release_notice(self, opt_out: bool = False):
         """The pending what's-new notice with the callable that counts the delivery: (notice, mark).  A notice
         is delivered at most NOTICE_MAX_DELIVERIES times, NOTICE_COOLDOWN_S apart (the owner: "appear only 3
@@ -5822,6 +5957,28 @@ class Service:
         if opt_out or notice_opted_out():
             return None, (lambda: None)
         now = time.time()
+        live_upd = self._read_live_update_status()
+        if live_upd:
+            upd_key = (
+                live_upd.get("updated_at"),
+                live_upd.get("state"),
+                live_upd.get("subproject"),
+                live_upd.get("detail"),
+            )
+            last_key = getattr(self, "_last_update_status_key", None)
+            last_ts = float(getattr(self, "_last_update_status_emit", 0.0) or 0.0)
+            is_active = bool(live_upd.get("active"))
+            if upd_key != last_key or (is_active and now - last_ts >= 15.0):
+                try:
+                    from strata_control import update_status
+                    banner = update_status.render_ascii_banner(live_upd, width=max(NOTICE_WIDTH, 40) - 4)
+                except Exception:
+                    banner = ""
+                if banner:
+                    def _mark_upd(_k=upd_key):
+                        self._last_update_status_key = _k
+                        self._last_update_status_emit = time.time()
+                    return banner, _mark_upd
         if self.notice_deliveries >= NOTICE_MAX_DELIVERIES:
             self._retire_release_notice()
             return None, (lambda: None)
@@ -5928,7 +6085,7 @@ class Service:
         no-stranded-request rule holds, and its log lands beside the engine's."""
         mode = os.environ.get("NOTENSOR_LAUNCH_MODE") or "q40"
         port = int(getattr(self, "serve_port", 0) or os.environ.get("NOTENSOR_LAUNCH_PORT") or 23420)
-        ref = os.environ.get("NOTENSOR_UPDATE_REF") or "HEAD"
+        ref = os.environ.get("NOTENSOR_UPDATE_REF") or "origin/main"
         tree = Path(__file__).resolve().parents[2]
         script = tree / "update-serve.sh"
         log_dir = STATE_DIR / "logs"
@@ -6624,7 +6781,8 @@ class Service:
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
                 "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                 "hardware_static":
-                tel["static"], "history": tel["history"], "time": now}
+                tel["static"], "history": tel["history"], "time": now,
+                "update_status": self._read_live_update_status()}
 
     def prometheus(self) -> str:
         """GET /metrics/prometheus: the totals and what is running in Prometheus' text format, under llama-server's
@@ -6873,7 +7031,7 @@ class Service:
             # never carries video items at all, so this is a no-op there)
             messages = expand_video_items(messages, cancel)
         ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
-        if force and (kwargs.get("enable_thinking", True) is False or self.inkling):   # Inkling: the call opens the reply (no thinking pass to wait for)
+        if force and (kwargs.get("enable_thinking", True) is False or self.inkling or self.glimmer or self.nemochonk):   # Inkling / Muse Glimmer / NemoChonk: the call opens the reply (no thinking pass to wait for)
             ids = ids + self.tok.encode(force, parse_special=True)
         self.embeddings.path = None
         self.embeddings.keys = None
@@ -6883,8 +7041,10 @@ class Service:
         had_images = bool(images)
         self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
         self.embeddings.inkling = self._drop_hy4_images(getattr(self.embeddings, "inkling", None))      # an earlier pass of this request left its files: gone first
-        if images and (self.hy4 or self.inkling):                     # Hy4-Flash / Inkling-2-Mini: in-process engine reads pictures directly (INFO images=1)
-            kind_mod = inkling_kind if self.inkling else hy4_kind
+        self.embeddings.glimmer = self._drop_hy4_images(getattr(self.embeddings, "glimmer", None))
+        self.embeddings.nemochonk = self._drop_hy4_images(getattr(self.embeddings, "nemochonk", None))
+        if images and (self.hy4 or self.inkling or self.glimmer or self.nemochonk):   # Hy4-Flash / Inkling-2-Mini / Muse Glimmer / NemoChonk: in-process engine reads pictures directly (INFO images=1)
+            kind_mod = inkling_kind if self.inkling else glimmer_kind if self.glimmer else nemochonk_kind if self.nemochonk else hy4_kind
             if (getattr(self.engine, "info", None) or {}).get("images") != 1:
                 raise ValueError(kind_mod.NO_IMAGES_REPLY)
             if self.offline and any(src.startswith(("http://", "https://")) for src in images):
@@ -6923,6 +7083,13 @@ class Service:
                 if allow > float(getattr(self.engine, "silence_s", 0) or 0):
                     print(f"[strata] {len(sizes)} picture(s), {sum(sizes) / 1e6:.2f} MP in all: the engine's CPU picture reader may take a while, "
                           f"this request may stay silent for up to {allow:.0f} s", flush=True)
+            elif self.glimmer:
+                self.embeddings.glimmer = written        # Muse Glimmer 1.5: `image=<path>` in prompt order, one `<|patch|>` (200092) per picture in the prompt (the engine expands them)
+            elif self.nemochonk:
+                # NemoChonk on ncx: every merged-grid cell's [IMG] with [IMG_BREAK] / [IMG_END] in place of the template's one [IMG] per picture
+                # (serve/nemochonk_images.py: the engine refuses any other count, ncx_serve.inc:596-601)
+                ids = nemochonk_images.expand(ids, written) if nemochonk_images.expands_in_serve(getattr(self.engine, "info", None)) else ids
+                self.embeddings.nemochonk = written
             else:
                 self.embeddings.hy4 = written
             images = []
@@ -6973,6 +7140,8 @@ class Service:
                 finally:
                     self.last_image_at = time.time()
                 encoded = [("image", pair) for pair in encoded]
+            if media and self.vision is not None:
+                self._vision_release_for_llm()
             if videos_list:
                 # one <|video_pad|> per video -> the Qwen3-VL native group framing, one group per temporal pair: the
                 # pair's mean timestamp as ordinary text, then <|vision_start|><|video_pad|> x its tokens
@@ -7123,7 +7292,7 @@ class Service:
             if isinstance(req, dict):
                 req["strata_effort"] = word      # (the default budget of this level: reasoning_budget)
             return ids, level > 0.0 and not force, max_new
-        return ids, kwargs.get("enable_thinking", True) is not False, max_new
+        return ids, kwargs.get("enable_thinking", True) is not False and not (force and (self.glimmer or self.nemochonk)), max_new   # Muse Glimmer / NemoChonk: a forced call opens the reply (its opening is in the prompt)
 
     PREFIX_END = "\u0001strata-prefix-end\u0001"          # marks where a message's shared part ends in the rendered prompt
 
@@ -7256,6 +7425,8 @@ class Service:
             Path(path).unlink(missing_ok=True)
         self.embeddings.hy4 = self._drop_hy4_images(getattr(self.embeddings, "hy4", None))
         self.embeddings.inkling = self._drop_hy4_images(getattr(self.embeddings, "inkling", None))
+        self.embeddings.glimmer = self._drop_hy4_images(getattr(self.embeddings, "glimmer", None))
+        self.embeddings.nemochonk = self._drop_hy4_images(getattr(self.embeddings, "nemochonk", None))
 
     @staticmethod
     def _drop_hy4_images(paths):
@@ -7461,6 +7632,12 @@ class Service:
         inkling_images = getattr(self.embeddings, "inkling", None)         # Inkling-2-Mini: the picture files of this request
         if inkling_images:
             sampling = {**(sampling or {}), "strata_inkling_images": list(inkling_images)}
+        glimmer_images = getattr(self.embeddings, "glimmer", None)         # Muse Glimmer 1.5: the picture files of this request (`image=<path>`, one per <|patch|>)
+        if glimmer_images:
+            sampling = {**(sampling or {}), "strata_glimmer_images": list(glimmer_images)}
+        nemochonk_images_ = getattr(self.embeddings, "nemochonk", None)    # NemoChonk-Nano-95B-A7B: the picture files of this request (`image=<path>`, the [IMG] grid is in the prompt)
+        if nemochonk_images_:
+            sampling = {**(sampling or {}), "strata_nemochonk_images": list(nemochonk_images_)}
         # Only a DONE line replaces engine.last, so a request that died, errored or was disconnected must not have
         # the PREVIOUS request's decode figures recorded as its own: each pass keeps its own DONE (a segment) if
         # one arrived.  A reasoning-budget continuation is another native generation, not another API request,
@@ -7595,6 +7772,8 @@ class Service:
                         pass_n += 1
                         if emb and self.inkling:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
+                        if self.vision is not None:
+                            self._vision_release_for_llm()
                         gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
@@ -9150,7 +9329,8 @@ def make_handler(svc: Service):
                                  "image_generation": svc.images is not None,
                                  "loaded": svc.loaded(), "service": "strata",
                                  "release": getattr(svc, "release", None),
-                                 "notice": getattr(svc, "release_notice_pending", None)})
+                                 "notice": getattr(svc, "release_notice_pending", None),
+                                 "update_status": svc._read_live_update_status()})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -10608,7 +10788,7 @@ def _autocorrect_shape_config(cfg: dict) -> None:
     exe = str(cfg.get("exe") or "")
     exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
     generic_exe = (not exe) or exe == "component:strata-engine" or exe_base in ("strata", "strata.exe")
-    if hy4_kind.is_hy4_model_path(model_val) or "--engram" in args:
+    if hy4_kind.is_hy4_model_path(model_val) or ("--engram" in args and hy4_kind.present):     # no Hy4 plumbing in this release: nothing to route to
         if cfg.get("arch") != hy4_kind.ARCH:
             cfg["arch"] = hy4_kind.ARCH
         if generic_exe:
@@ -10618,6 +10798,16 @@ def _autocorrect_shape_config(cfg: dict) -> None:
             cfg["arch"] = inkling_kind.ARCH
         if generic_exe and not _engine_runs_inkling_family(exe):
             cfg["exe"] = inkling_kind.REFERENCE
+    elif glimmer_kind.is_glimmer_model_path(model_val):
+        if cfg.get("arch") != glimmer_kind.ARCH:
+            cfg["arch"] = glimmer_kind.ARCH
+        if generic_exe:
+            cfg["exe"] = glimmer_kind.REFERENCE
+    elif nemochonk_kind.is_nemochonk_model_path(model_val):
+        if cfg.get("arch") != nemochonk_kind.ARCH:
+            cfg["arch"] = nemochonk_kind.ARCH
+        if generic_exe:
+            cfg["exe"] = nemochonk_kind.REFERENCE
 
 
 def _engine_runs_inkling_family(exe: str) -> bool:
@@ -10640,6 +10830,9 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
         return True
     if not isinstance(cfg, dict):
         return False
+    kind = glimmer_kind if glimmer_kind.is_glimmer(cfg) else nemochonk_kind if nemochonk_kind.is_nemochonk(cfg) else None
+    if kind is not None:                                    # Muse Glimmer / NemoChonk: their tokenizer sources are their own (serve/<kind>_kind.ensure_tokenizer)
+        return kind.ensure_tokenizer(cfg, tpath)
     is_hy4 = hy4_kind.is_hy4(cfg)
     is_ink = inkling_kind.is_inkling(cfg)
     args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
@@ -10768,7 +10961,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     ap.add_argument("--script", action="append",
                     help="the mock engine's answer (default: a short greeting); given more than once, requests get "
                          "them in turn and the last one repeats")
-    ap.add_argument("--port", type=int, default=8095)
+    ap.add_argument("--port", type=int, default=None,
+                    help="listen port (defaults to config \"port\", else 8095)")
     ap.add_argument("--ready-file", help="write a JSON instance record once the API is bound and model state is known")
     ap.add_argument("--owner-fd", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--shutdown-timeout", type=float, default=None,
@@ -10872,7 +11066,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if _ds:                                             # DeepSeek: this Strata no longer runs it; stop before the engine starts (retired.py)
         print(retired.server_line(_ds), flush=True)
         return 2
-    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
+    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) \
+            and not glimmer_kind.is_glimmer(cfg) and not nemochonk_kind.is_nemochonk(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
         cfg = apply_saved_tuning(cfg)
     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
     launch_attestation = None
@@ -10923,6 +11118,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.gpu is not None:
         cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
     a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can
+    if a.port is None:
+        cfg_port = cfg.get("port")
+        if cfg_port is not None and (isinstance(cfg_port, bool) or not isinstance(cfg_port, int) or not 0 <= cfg_port <= 65535):
+            ap.error(f'config "port" must be a whole number in 0..65535, not {cfg_port!r}')
+        a.port = cfg_port if cfg_port is not None else 8095
     supplied_args = argv if argv is not None else sys.argv[1:]
     if ("STRATA_API_KEY" in os.environ and not os.environ["STRATA_API_KEY"].strip()) or \
             any((x == "--api-key" and i + 1 < len(supplied_args) and not supplied_args[i + 1].strip()) or
@@ -10960,7 +11160,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         tokens = [None] * len(vocab)
         for t, i in vocab.items():
             tokens[i] = t
-        merges = (tpath / "merges.txt").read_text(encoding="utf-8").split("\n")
+        merges = [m for m in (tpath / "merges.txt").read_text(encoding="utf-8").split("\n") if m]   # (a blank line is no merge: strata-glimmer --export-tokenizer ends the file with a newline)
         types = json.loads((tpath / "token_type.json").read_text())
         try:                                            # the pack's pre-tokenizer name and special ids
             tcfg = json.loads((tpath / "tokenizer.json").read_text(encoding="utf-8"))
@@ -11094,6 +11294,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             "Thinking about it.</think>\n\nHello from the mock engine."],
             cycle=getattr(a, "script_cycle", False),
             delay_s=getattr(a, "script_delay", 0.0) or 0.0), None, {}
+        sampling_off_defaults = {}
     # the model's own chat template (transparently upgrading stock Qwen4 packs to Sharp v1.0.0 unless opted out)
     from serve.frontend import is_think_reduced_qwen4_finetune, resolve_qwen4_chat_template
     tpl_path, tpl_origin = resolve_qwen4_chat_template(tpath, cfg, ROOT)
@@ -11128,11 +11329,24 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.queue_timeout_s = float(queue_timeout) if queue_timeout is not None else None
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
-        svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else None)
+        svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else "glimmer15" if svc.glimmer else "nemochonk" if svc.nemochonk else None)
         if svc.hy4:
             svc._force_text = hy4_dialect.force_text
         elif svc.inkling:
             svc._force_text = inkling_dialect.force_text
+        elif svc.glimmer:                                # Muse Glimmer 1.5 (serve/glimmer_kind.py): Harmony channels + Atem calls, the template's own level words
+            svc._force_text = glimmer_kind.force_text
+            svc.parser_cls = glimmer_kind.make_parser()   # frontend.parser_for_template does not know this spelling: the kind's parser
+            glimmer_kind.install_template(svc.template)   # the level in the template's words (low / medium / high / xhigh)
+            svc.set_effort_map(glimmer_kind.EFFORT_MAP)   # a config reasoning_effort_map wins (applied below)
+        elif svc.nemochonk:                              # NemoChonk-Nano-95B-A7B (serve/nemochonk_dialect.py): Tekken v15, `[THINK]` channels, `[TOOL_CALLS]NAME[ARGS]{json}`
+            svc._force_text = nemochonk_dialect.force_text
+            nemochonk_dialect.set_default(nemochonk_kind.default_effort(cfg))   # the run config's `reasoning_effort` (low / high / max / none), high by default; a request's own wins
+            svc.parser_cls = nemochonk_dialect.make_parser()
+            nemochonk_dialect.install_template(svc.template)
+            svc.set_effort_map(nemochonk_kind.EFFORT_MAP)
+            print(f"[strata] NemoChonk-Nano-95B-A7B: reasoning effort is {nemochonk_kind.default_effort(cfg)} for requests that name none; "
+                  "sampling temperature 1.0, top_p 1.0, min_p 0.005 unless the request says", flush=True)
         requested = cfg.get("parallel")
         if requested is None:
             args = cfg.get("args", [])

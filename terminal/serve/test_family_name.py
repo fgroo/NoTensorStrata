@@ -23,7 +23,13 @@ class FamilyName(unittest.TestCase):
     def test_old_configs(self):
         self.assertEqual(default_model_name({}), "qwen3.8-flash-next")
         self.assertEqual(default_model_name({"arch": "something-else"}), "qwen3.8-flash-next")
-        self.assertEqual(set(FAMILY_MODEL_NAMES), {"qwen4exp", "qwen35moe"})
+        self.assertEqual(set(FAMILY_MODEL_NAMES), {"qwen4exp", "qwen35moe", "glimmer15", "nemochonk"})
+
+    def test_shape_kinds(self):
+        # Muse Glimmer 1.5 and NemoChonk-Nano-95B-A7B (serve/glimmer_kind.py, serve/nemochonk_kind.py): the family's name when the config names none
+        self.assertEqual(default_model_name({"arch": "glimmer15"}), "muse-glimmer-1.5")
+        self.assertEqual(default_model_name({"arch": "nemochonk"}), "nemochonk-nano-95b-a7b")
+        self.assertEqual(default_model_name({"arch": "nemochonk", "model_name": "nemochonk-ultra"}), "nemochonk-ultra")
 
 
 if __name__ == "__main__":

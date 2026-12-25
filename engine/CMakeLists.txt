@@ -1017,11 +1017,31 @@ if(STRATA_BUILD_HY4)
   endif()
 endif()
 
+# Mica wave-scheduler kernel scaffold (bench/mica_wave_expert_run.hip.cpp): wave-wide expert
+# dedup across 3 diagonal loop lanes, per-lane P0/P1 plane masks, Q2_0-class 2-bit unpack ->
+# v_dot4c_i32_i8 (wave32, gfx103x). Self-contained (HIP runtime only, no strata libs);
+# EXCLUDE_FROM_ALL so normal builds never touch it. Proof = its own self-test (run the binary;
+# phases 0-4 incl. mixed and P0-only plane plans; integer mode bit-exact vs the scalar
+# reference; RX 6800, 2026-12-19/20). Synthetic-trace dedup numbers are properties of the
+# harness traces, not of the GPU. ISA on gfx103x (and RDNA 1.1/1.2): v_dot4c_i32_i8 is the best
+# int8 dot (dp4a.hpp dispatches it); int4 dots exist as v_dot8_i32_i4 (sdot8) and v_dot8_u32_u4
+# (udot8) — only the compact v_dot8c_i32_i4 is gfx11-only (phase-2 option, not used here).
+if(STRATA_ENABLE_HIP AND NOT STRATA_ENABLE_CUDA AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/mica_wave_expert_run.hip.cpp")
+  set(_mica_wave_srcs bench/mica_wave_expert_run.hip.cpp)
+  set_source_files_properties(${_mica_wave_srcs} PROPERTIES LANGUAGE HIP)
+  add_executable(mica_wave_expert_run EXCLUDE_FROM_ALL ${_mica_wave_srcs})
+endif()
+
 # ---- strata-inkling: standalone Inkling-2-Mini (.strata v1.1) shape-engine binary (CMake component `inkling2`) ----
 option(STRATA_BUILD_INKLING "Build strata-inkling: Inkling-2-Mini (.strata v1.1) looped MoE engine (alias of STRATA_BUILD_INKLING2)" ON)
 option(STRATA_BUILD_INKLING2 "Build strata-inkling: Inkling-2-Mini (.strata v1.1) looped MoE engine + Vision + 1..64 continuous batching" ON)
 if((STRATA_BUILD_INKLING AND STRATA_BUILD_INKLING2) AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/inkling2/CMakeLists.txt")
   add_subdirectory(src/inkling2)
+endif()
+
+option(STRATA_BUILD_MUSE_GLIMMER "Build strata-glimmer: Muse-Glimmer 1.5 GGUF + DFlash-2 NVFP4 engine" OFF)
+if(STRATA_BUILD_MUSE_GLIMMER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/glimmer/CMakeLists.txt")
+  add_subdirectory(src/glimmer)
 endif()
 
 # What this configure registered, so a missing capability is a stated skip (tools/check prints this line too).

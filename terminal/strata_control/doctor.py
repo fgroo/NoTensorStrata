@@ -405,6 +405,7 @@ def inspect(config_path: Path | None, *, profile_id: str | None = None, live: bo
     cpu_pack = _cpu_pack_issue(cfg, config_path)
     if cpu_pack:
         report["issues"].append(cpu_pack)
+    report["issues"].extend(silicon_preflight(cfg, exe=exe, config_path=config_path))
     if live:
         report["live_gpu_probe"], live_issues = _live_probe(cfg, report["backend"])
         report["issues"].extend(live_issues)
@@ -484,3 +485,276 @@ def _monitor_component() -> dict:
                 "reason": f"interactive monitor was qualified with Textual {MONITOR_TEXTUAL_VERSION}"}
     return {**component, "status": "ok", "version": version,
             "check": "package_version_only"}
+
+
+_RPATH_RE = re.compile(r"\(RPATH\)\s+Library rpath:\s*\[(?P<val>[^\]]*)\]")
+_RUNPATH_RE = re.compile(r"\(RUNPATH\)\s+Library runpath:\s*\[(?P<val>[^\]]*)\]")
+_NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library:\s*\[(?P<val>[^\]]*)\]")
+
+
+def _default_readelf_dynamic(exe: Path) -> str | None:
+    tool = shutil.which("readelf")
+    if tool is None:
+        return None
+    try:
+        res = subprocess.run(
+            [tool, "-d", str(exe)],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0 or not res.stdout:
+        return None
+    return res.stdout
+
+
+def _elf_preflight_issues(
+    exe: Path | None,
+    backend: str | None = None,
+    *,
+    readelf_fn=None,
+    is_linux: bool | None = None,
+) -> list[dict]:
+    """Zero-GPU Linux `readelf -d` pre-flight on a built engine binary.
+
+    Checks:
+      - DT_RUNPATH vs DT_RPATH (RUNPATH is ignored for transitive shared libs)
+      - `/opt/rocm` leak in RPATH/RUNPATH
+      - Missing sibling `rocm` directory/symlink next to the engine binary
+      - `libgomp.so` linkage in DT_NEEDED
+    """
+    linux = sys.platform.startswith("linux") if is_linux is None else bool(is_linux)
+    if not linux or exe is None or not exe.is_file():
+        return []
+    raw = (readelf_fn or _default_readelf_dynamic)(exe)
+    if not raw:
+        return []
+
+    rpath_vals: list[str] = []
+    runpath_vals: list[str] = []
+    needed_vals: list[str] = []
+    for line in raw.splitlines():
+        m = _RPATH_RE.search(line)
+        if m:
+            rpath_vals.append(m.group("val"))
+            continue
+        m = _RUNPATH_RE.search(line)
+        if m:
+            runpath_vals.append(m.group("val"))
+            continue
+        m = _NEEDED_RE.search(line)
+        if m:
+            needed_vals.append(m.group("val"))
+
+    issues: list[dict] = []
+    all_paths = ":".join(rpath_vals + runpath_vals)
+
+    if runpath_vals and not rpath_vals:
+        issues.append({
+            "code": "ELF_USES_RUNPATH",
+            "severity": "warning",
+            "component": str(exe.name),
+            "message": (
+                f"{exe} uses DT_RUNPATH ({'; '.join(runpath_vals)}) instead of DT_RPATH; "
+                "DT_RUNPATH does not apply to transitive shared-library dependencies "
+                "(relink with -Wl,--disable-new-dtags)"
+            ),
+        })
+
+    if "/opt/rocm" in all_paths:
+        issues.append({
+            "code": "ELF_OPT_ROCM_LEAK",
+            "severity": "warning",
+            "component": str(exe.name),
+            "message": (
+                f"{exe} embeds /opt/rocm in its RPATH/RUNPATH ({all_paths}); "
+                "system ROCm libraries risk ABI mismatch with the bundled TheRock runtime"
+            ),
+        })
+
+    uses_origin_rocm = "$ORIGIN/rocm" in all_paths
+    if uses_origin_rocm or (backend == "hip" and any("libamdhip64" in n or "librocblas" in n for n in needed_vals)):
+        sibling_rocm = exe.parent / "rocm"
+        if not sibling_rocm.exists():
+            issues.append({
+                "code": "ROCM_SIBLING_LINK_MISSING",
+                "severity": "warning",
+                "component": str(exe.name),
+                "message": (
+                    f"{exe} expects a sibling runtime at {sibling_rocm}, which is missing or broken"
+                ),
+            })
+
+    libgomp = [n for n in needed_vals if n.startswith("libgomp.so")]
+    if libgomp:
+        issues.append({
+            "code": "ELF_LINKS_LIBGOMP",
+            "severity": "warning",
+            "component": str(exe.name),
+            "message": (
+                f"{exe} links {', '.join(libgomp)}; check for OpenMP runtime conflicts "
+                "with bundled LLVM/ROCm libraries"
+            ),
+        })
+
+    return issues
+
+
+def _resolved_os_tag(os_tag: str | None) -> str:
+    if os_tag:
+        return os_tag.strip().lower()
+    if os.name == "nt" or sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "darwin"
+    return sys.platform.lower()
+
+
+def _windows_sh_stream_issue(cfg: dict, *, os_tag: str | None = None) -> dict | None:
+    """Flag Windows `STRATA_SH_STREAM=1`, which regresses RDNA2 decode throughput by ~47%."""
+    if _resolved_os_tag(os_tag) != "windows":
+        return None
+    env = cfg.get("env")
+    if not isinstance(env, dict):
+        return None
+    if str(env.get("STRATA_SH_STREAM", "")).strip() != "1":
+        return None
+    arch_candidates = [str(cfg.get("gpu_arch") or ""), str(cfg.get("gpu_family") or "")]
+    raw_arch = str(cfg.get("arch") or "")
+    if raw_arch.lower().startswith(("gfx", "rdna")):
+        arch_candidates.append(raw_arch)
+    arch_blob = " ".join(arch_candidates).lower()
+    if arch_blob.strip() and not any(tok in arch_blob for tok in ("gfx103", "rdna2")):
+        return None
+    return {
+        "code": "WINDOWS_RDNA2_SH_STREAM_REGRESSION",
+        "severity": "warning",
+        "message": (
+            "Windows config sets STRATA_SH_STREAM=1, which regresses RDNA2 decode (-47%) "
+            "(and can bloat graph memory); set STRATA_SH_STREAM=0"
+        ),
+    }
+
+
+def _rocblas_tuning_issues(
+    cfg: dict,
+    config_path: Path | None = None,
+    *,
+    os_tag: str | None = None,
+    expected_arch: str | None = None,
+    expected_version: str | None = None,
+    expected_lib_hash: str | None = None,
+) -> list[dict]:
+    """Read-only validation of rocBLAS V2 tuning table headers referenced by `env.STRATA_ROCBLAS_TUNING`."""
+    env = cfg.get("env")
+    if not isinstance(env, dict):
+        return []
+    raw_target = env.get("STRATA_ROCBLAS_TUNING")
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        return []
+
+    target = Path(raw_target.strip()).expanduser()
+    if not target.is_absolute():
+        cwd = cfg.get("cwd")
+        base = Path(cwd) if isinstance(cwd, str) and cwd else (config_path.parent if config_path else Path.cwd())
+        target = base / target
+
+    if target.is_file():
+        files = [target]
+    elif target.is_dir():
+        files = sorted(p for p in target.glob("*rocblas*.txt") if p.is_file())
+    else:
+        return [{
+            "code": "ROCBLAS_TUNING_MISSING",
+            "severity": "warning",
+            "message": f"STRATA_ROCBLAS_TUNING target does not exist: {target}",
+        }]
+
+    from strata_control import tuning_fingerprint
+
+    exp_os = _resolved_os_tag(os_tag)
+    raw_cfg_arch = str(cfg.get("gpu_arch") or "").strip()
+    if not raw_cfg_arch:
+        cand_arch = str(cfg.get("arch") or "").strip()
+        if cand_arch.lower().startswith("gfx"):
+            raw_cfg_arch = cand_arch
+    exp_arch = expected_arch or (raw_cfg_arch or None)
+    issues: list[dict] = []
+
+    for fpath in files:
+        try:
+            hdr = tuning_fingerprint.parse_tuning_header(fpath)
+        except (OSError, ValueError) as exc:
+            issues.append({
+                "code": "ROCBLAS_TUNING_HEADER_INVALID",
+                "severity": "warning",
+                "component": fpath.name,
+                "message": f"rocBLAS tuning table {fpath} lacks a valid V2 header: {exc}",
+            })
+            continue
+
+        if hdr.header_version == 1:
+            issues.append({
+                "code": "ROCBLAS_TUNING_HEADER_V1",
+                "severity": "warning",
+                "component": fpath.name,
+                "message": (
+                    f"rocBLAS tuning table {fpath} uses legacy V1 header (no os=/lib= fingerprint); "
+                    "recalibrate or upgrade to STRATA_ROCBLAS_TUNING_V2"
+                ),
+            })
+
+        # Validate OS tag and any caller-known arch/version/lib_hash fields.
+        if hdr.header_version == 2 and exp_os and hdr.os_tag != exp_os:
+            issues.append({
+                "code": "ROCBLAS_TUNING_OS_MISMATCH",
+                "severity": "warning",
+                "component": fpath.name,
+                "message": f"rocBLAS tuning table {fpath} targets os={hdr.os_tag}, expected os={exp_os}",
+            })
+
+        if exp_arch or expected_version or expected_lib_hash:
+            _ok, errs, _warns = tuning_fingerprint.validate_tuning_header(
+                hdr,
+                expected_arch=exp_arch or hdr.arch,
+                expected_version=expected_version or hdr.rocblas_version,
+                expected_os=exp_os,
+                expected_lib_hash=expected_lib_hash or "",
+                allow_v1_windows=False,
+            )
+            for err in errs:
+                if "os mismatch" in err or "V1 tuning table lacks" in err:
+                    continue
+                issues.append({
+                    "code": "ROCBLAS_TUNING_MISMATCH",
+                    "severity": "warning",
+                    "component": fpath.name,
+                    "message": f"rocBLAS tuning table {fpath}: {err}",
+                })
+
+    return issues
+
+
+def silicon_preflight(
+    cfg: dict,
+    exe: Path | None = None,
+    config_path: Path | None = None,
+    *,
+    readelf_fn=None,
+    is_linux: bool | None = None,
+    os_tag: str | None = None,
+) -> list[dict]:
+    """Run all zero-GPU silicon pre-flight checks and return issue dicts."""
+    issues: list[dict] = []
+    issues.extend(_elf_preflight_issues(exe, backend=cfg.get("backend"), readelf_fn=readelf_fn, is_linux=is_linux))
+    sh_issue = _windows_sh_stream_issue(cfg, os_tag=os_tag)
+    if sh_issue:
+        issues.append(sh_issue)
+    issues.extend(_rocblas_tuning_issues(cfg, config_path=config_path, os_tag=os_tag))
+    return issues

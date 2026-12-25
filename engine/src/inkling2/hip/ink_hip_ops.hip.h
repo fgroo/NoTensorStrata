@@ -2399,9 +2399,9 @@ __global__ void __launch_bounds__(256) k3_flash_swa_gqa_prefill_rdna2(
     const float* __restrict__ v_scales,
     float* __restrict__ O_out,
     int M, int n_q_heads, int n_kv_heads, int swa_window, int swa_ring, int max_rel) {
-    constexpr int BQ = 32, BK = 32, HD = 128;
-    __shared__ alignas(16) half_t sK[BK * HD];
-    __shared__ alignas(16) half_t sV[BK * HD];
+    constexpr int BQ = 32, BK = 32, HD = 128, LDS_STRIDE = 136;
+    __shared__ alignas(16) half_t sK[BK * LDS_STRIDE];
+    __shared__ alignas(16) half_t sV[BK * LDS_STRIDE];
 
     const int tid = threadIdx.x;
     const int wave = tid >> 5;
@@ -2472,55 +2472,82 @@ __global__ void __launch_bounds__(256) k3_flash_swa_gqa_prefill_rdna2(
                 for (int u = 0; u < 4; ++u) {
                     const uint32_t ku = k_words[u];
                     const uint32_t vu = v_words[u];
-                    sK[ld_r * HD + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(ku & 0xFFu)) * ks);
-                    sK[ld_r * HD + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 8) & 0xFFu)) * ks);
-                    sK[ld_r * HD + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 16) & 0xFFu)) * ks);
-                    sK[ld_r * HD + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 24) & 0xFFu)) * ks);
-                    sV[ld_r * HD + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(vu & 0xFFu)) * vs);
-                    sV[ld_r * HD + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 8) & 0xFFu)) * vs);
-                    sV[ld_r * HD + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 16) & 0xFFu)) * vs);
-                    sV[ld_r * HD + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 24) & 0xFFu)) * vs);
+                    sK[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(ku & 0xFFu)) * ks);
+                    sK[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 8) & 0xFFu)) * ks);
+                    sK[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 16) & 0xFFu)) * ks);
+                    sK[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((ku >> 24) & 0xFFu)) * ks);
+                    sV[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 0] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>(vu & 0xFFu)) * vs);
+                    sV[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 1] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 8) & 0xFFu)) * vs);
+                    sV[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 2] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 16) & 0xFFu)) * vs);
+                    sV[ld_r * LDS_STRIDE + ld_c16 + u * 4 + 3] = static_cast<half_t>(e4m3fn_to_f32(static_cast<uint8_t>((vu >> 24) & 0xFFu)) * vs);
                 }
             } else {
                 const half_t* kp_src = static_cast<const half_t*>(k_pool) + base;
                 const half_t* vp_src = static_cast<const half_t*>(v_pool) + base;
-                *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16])     = *reinterpret_cast<const uint4*>(kp_src);
-                *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(kp_src + 8);
-                *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16])     = *reinterpret_cast<const uint4*>(vp_src);
-                *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(vp_src + 8);
+                *reinterpret_cast<uint4*>(&sK[ld_r * LDS_STRIDE + ld_c16])     = *reinterpret_cast<const uint4*>(kp_src);
+                *reinterpret_cast<uint4*>(&sK[ld_r * LDS_STRIDE + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(kp_src + 8);
+                *reinterpret_cast<uint4*>(&sV[ld_r * LDS_STRIDE + ld_c16])     = *reinterpret_cast<const uint4*>(vp_src);
+                *reinterpret_cast<uint4*>(&sV[ld_r * LDS_STRIDE + ld_c16 + 8]) = *reinterpret_cast<const uint4*>(vp_src + 8);
             }
         } else {
-            *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
-            *reinterpret_cast<uint4*>(&sK[ld_r * HD + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
-            *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
-            *reinterpret_cast<uint4*>(&sV[ld_r * HD + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sK[ld_r * LDS_STRIDE + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sK[ld_r * LDS_STRIDE + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sV[ld_r * LDS_STRIDE + ld_c16])     = make_uint4(0u, 0u, 0u, 0u);
+            *reinterpret_cast<uint4*>(&sV[ld_r * LDS_STRIDE + ld_c16 + 8]) = make_uint4(0u, 0u, 0u, 0u);
         }
         __syncthreads();
 
         const int bk_len = (q_max_pos - kb + 1) < BK ? (q_max_pos - kb + 1) : BK;
-        for (int tk = 0; tk < bk_len; ++tk) {
-            const int kp = kb + tk;
-            const uint2 kv = *reinterpret_cast<const uint2*>(&sK[tk * HD + d0]);
-            const uint2 vv = *reinterpret_cast<const uint2*>(&sV[tk * HD + d0]);
-            float v0, v1, v2, v3;
-            h2_unpack(vv.x, v0, v1);
-            h2_unpack(vv.y, v2, v3);
-
+        constexpr int TK_BLK = 8;
+        for (int tk0 = 0; tk0 < bk_len; tk0 += TK_BLK) {
+            const int sub = (bk_len - tk0) < TK_BLK ? (bk_len - tk0) : TK_BLK;
+            float sc[4][TK_BLK];
+            float tmax[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+            for (int j = 0; j < sub; ++j) {
+                const int kp = kb + tk0 + j;
+                const uint2 kv = *reinterpret_cast<const uint2*>(&sK[(tk0 + j) * LDS_STRIDE + d0]);
+#pragma unroll
+                for (int r = 0; r < 4; ++r) {
+                    if (gm[r] < M && kp >= k_start[r] && kp <= cur_pos[r]) {
+                        float s = wave32_sum(fdot2_f32(q_h2[r].x, kv.x, fdot2_f32(q_h2[r].y, kv.y, 0.0f)));
+                        const int dist = cur_pos[r] - kp;
+                        if (rb_row[r] && dist < max_rel) s += rb_row[r][dist];
+                        sc[r][j] = s;
+                        tmax[r] = fmaxf(tmax[r], s);
+                    } else {
+                        sc[r][j] = -1e30f;
+                    }
+                }
+            }
+            float new_max[4];
 #pragma unroll
             for (int r = 0; r < 4; ++r) {
-                if (gm[r] < M && kp >= k_start[r] && kp <= cur_pos[r]) {
-                    float sc = wave32_sum(fdot2_f32(q_h2[r].x, kv.x, fdot2_f32(q_h2[r].y, kv.y, 0.0f)));
-                    const int dist = cur_pos[r] - kp;
-                    if (rb_row[r] && dist < max_rel) sc += rb_row[r][dist];
-                    const float new_max = fmaxf(max_l[r], sc);
-                    const float alpha = __expf(max_l[r] - new_max);
-                    const float beta = __expf(sc - new_max);
-                    o[r].x = fmaf(o[r].x, alpha, beta * v0);
-                    o[r].y = fmaf(o[r].y, alpha, beta * v1);
-                    o[r].z = fmaf(o[r].z, alpha, beta * v2);
-                    o[r].w = fmaf(o[r].w, alpha, beta * v3);
-                    sum_exp[r] = fmaf(sum_exp[r], alpha, beta);
-                    max_l[r] = new_max;
+                new_max[r] = fmaxf(max_l[r], tmax[r]);
+                if (gm[r] < M && tmax[r] > -1e29f) {
+                    const float alpha = __expf(max_l[r] - new_max[r]);
+                    o[r].x *= alpha;
+                    o[r].y *= alpha;
+                    o[r].z *= alpha;
+                    o[r].w *= alpha;
+                    sum_exp[r] *= alpha;
+                    max_l[r] = new_max[r];
+                }
+            }
+            for (int j = 0; j < sub; ++j) {
+                const uint2 vv = *reinterpret_cast<const uint2*>(&sV[(tk0 + j) * LDS_STRIDE + d0]);
+                float v0, v1, v2, v3;
+                h2_unpack(vv.x, v0, v1);
+                h2_unpack(vv.y, v2, v3);
+#pragma unroll
+                for (int r = 0; r < 4; ++r) {
+                    if (sc[r][j] > -1e29f) {
+                        const float beta = __expf(sc[r][j] - max_l[r]);
+                        o[r].x = fmaf(beta, v0, o[r].x);
+                        o[r].y = fmaf(beta, v1, o[r].y);
+                        o[r].z = fmaf(beta, v2, o[r].z);
+                        o[r].w = fmaf(beta, v3, o[r].w);
+                        sum_exp[r] += beta;
+                    }
                 }
             }
         }

@@ -24,12 +24,14 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import ctypes
 import struct
 import subprocess
 import sys
+import time
 from typing import Any, Callable
 
-from . import doctor, drafting, layout, model_state
+from . import doctor, drafting, layout, model_profiles, model_state, therock
 from . import vision_reader
 from .manifests import q40 as q40_manifest
 
@@ -176,8 +178,125 @@ def _read_text(path: str | Path) -> str | None:
         return None
 
 
+def _win_detect_cpu() -> CpuProfile:
+    """Detect CPU model, core counts, and AVX-512 / AVX2 flags on Windows."""
+    model_name = platform.processor() or "Unknown CPU"
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            val, _ = winreg.QueryValueEx(k, "ProcessorNameString")
+            if isinstance(val, str) and val.strip():
+                model_name = val.strip()
+    except OSError:
+        pass
+    logical = os.cpu_count() or 1
+    physical = max(1, logical // 2)
+    try:
+        import psutil  # type: ignore
+        pc = psutil.cpu_count(logical=False)
+        if pc and pc > 0:
+            physical = int(pc)
+    except Exception:
+        pass
+    flags: list[str] = []
+    isa_class = "other"
+    try:
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        has_avx2 = bool(k32.IsProcessorFeaturePresent(40))   # PF_AVX2_INSTRUCTIONS_AVAILABLE
+        has_avx512f = bool(k32.IsProcessorFeaturePresent(41))  # PF_AVX512F_INSTRUCTIONS_AVAILABLE
+        if has_avx512f:
+            flags.extend(["avx2", "avx512f"])
+            isa_class = "avx512_full"
+        elif has_avx2:
+            flags.extend(["avx2", "fma"])
+            isa_class = "avx2"
+    except Exception:
+        pass
+    return CpuProfile(
+        model_name=model_name,
+        physical_cores=physical,
+        logical_cores=logical,
+        l3_mib=None,
+        isa_class=isa_class,
+        flags=sorted(set(flags)),
+    )
+
+
+def _win_detect_memory() -> MemoryProfile:
+    """Read total and available host RAM in GiB via GlobalMemoryStatusEx on Windows."""
+    class _MemStatusEx(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+    try:
+        ms = _MemStatusEx()
+        ms.dwLength = ctypes.sizeof(_MemStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):  # type: ignore[attr-defined]
+            return MemoryProfile(
+                ram_total_gib=round(ms.ullTotalPhys / GiB, 2),
+                ram_avail_gib=round(ms.ullAvailPhys / GiB, 2),
+            )
+    except Exception:
+        pass
+    return MemoryProfile(ram_total_gib=0.0, ram_avail_gib=0.0)
+
+
+def _win_amd_gpu_info() -> tuple[str | None, int, int]:
+    """Read AMD adapter marketing name and dedicated VRAM (MiB) from Windows display registry."""
+    try:
+        import winreg
+        base_key = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as root:
+            idx = 0
+            best: tuple[str | None, int, int] = (None, 0, 0)
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, idx)
+                    idx += 1
+                except OSError:
+                    break
+                if not sub.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(root, sub) as sk:
+                        desc, _ = winreg.QueryValueEx(sk, "DriverDesc")
+                        if not isinstance(desc, str) or not re.search(r"AMD|Radeon", desc, re.I):
+                            continue
+                        vram_b = 0
+                        for vname in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
+                            try:
+                                raw, _ = winreg.QueryValueEx(sk, vname)
+                                if isinstance(raw, int) and raw > 0:
+                                    vram_b = raw
+                                    break
+                                if isinstance(raw, (bytes, bytearray)) and len(raw) >= 4:
+                                    vram_b = int.from_bytes(raw[:8].ljust(8, b"\x00"), "little")
+                                    if vram_b > 0:
+                                        break
+                            except OSError:
+                                pass
+                        t_mib = vram_b // MiB if vram_b > 0 else 0
+                        if t_mib >= best[1]:
+                            best = (desc.strip(), t_mib, t_mib)
+                except OSError:
+                    continue
+            return best
+    except Exception:
+        return (None, 0, 0)
+
+
 def detect_cpu(cpuinfo_path: str = "/proc/cpuinfo") -> CpuProfile:
     """Detect CPU model, core counts, L3 size, and AVX-512 vs AVX2 capability."""
+    if os.name == "nt" and cpuinfo_path == "/proc/cpuinfo":
+        return _win_detect_cpu()
     text = _read_text(cpuinfo_path) or ""
     model_name = platform.processor() or "Unknown CPU"
     flags: set[str] = set()
@@ -231,7 +350,9 @@ def detect_cpu(cpuinfo_path: str = "/proc/cpuinfo") -> CpuProfile:
 
 
 def detect_memory(meminfo_path: str = "/proc/meminfo") -> MemoryProfile:
-    """Read total and available host RAM in GiB from /proc/meminfo."""
+    """Read total and available host RAM in GiB from /proc/meminfo (or GlobalMemoryStatusEx on Windows)."""
+    if os.name == "nt" and meminfo_path == "/proc/meminfo":
+        return _win_detect_memory()
     text = _read_text(meminfo_path) or ""
     total_kb = 0
     avail_kb = 0
@@ -344,9 +465,24 @@ def _sysfs_amd_vram_mib() -> tuple[int, int]:
 def _detect_rocblas_version(lib_dir: Path | None = None) -> str | None:
     if lib_dir is None:
         from strata_control import therock
-        stack = therock.discover_therock()
+        repo_root = Path(__file__).resolve().parents[2]
+        stack = therock.discover_therock(explicit_root=os.environ.get('NOTENSOR_THEROCK_ROOT') or None)
         if stack and stack.rocblas_version:
             return stack.rocblas_version
+        for env_k in ("NOTENSOR_THEROCK_ROOT", "ROCM_HOME", "HIP_PATH"):
+            root_v = os.environ.get(env_k)
+            if root_v:
+                dll = Path(root_v) / "bin" / "rocblas.dll"
+                if dll.is_file():
+                    try:
+                        stack2 = therock.discover_therock(explicit_root=Path(root_v))
+                        if stack2 and stack2.rocblas_version:
+                            return stack2.rocblas_version
+                    except Exception:
+                        pass
+                meta = Path(root_v) / "share" / "rocblas" / "rocblas_version.txt"
+                if meta.is_file():
+                    return meta.read_text(encoding="utf-8", errors="replace").strip() or None
         lib_dir = Path("/opt/rocm/lib")
     if not lib_dir.is_dir():
         return None
@@ -377,8 +513,12 @@ def detect_gpu() -> GpuProfile:
     backend, archs = drafting.hardware_for(None)
     arch = archs[0] if archs else ""
     if backend == "hip":
-        tot_mib, free_mib = _sysfs_amd_vram_mib()
-        name = _rocminfo_gpu_name() or f"AMD {arch or 'HIP GPU'}"
+        if os.name == "nt":
+            win_name, tot_mib, free_mib = _win_amd_gpu_info()
+            name = win_name or f"AMD {arch or 'HIP GPU'}"
+        else:
+            tot_mib, free_mib = _sysfs_amd_vram_mib()
+            name = _rocminfo_gpu_name() or f"AMD {arch or 'HIP GPU'}"
         return classify_gpu("hip", arch, name, tot_mib, free_mib, _detect_rocblas_version())
     if backend == "cuda":
         tot_mib, free_mib = 0, 0
@@ -476,9 +616,13 @@ def scan_q4_assets(models_root: Path) -> tuple[list[QuantAsset], list[DrafterAss
     for qroot in q4_roots:
         sdir = qroot / "strata"
         for pack_dir in sorted(sdir.glob("pack-*")):
-            if not pack_dir.is_dir() or not (pack_dir / "index.txt").is_file():
+            try:
+                if not pack_dir.is_dir() or not (pack_dir / "index.txt").is_file():
+                    continue
+                rp = pack_dir.resolve()
+            except OSError as e:
+                print(f"setup: skipping unreadable pack dir {pack_dir.name}: {e}", file=sys.stderr)
                 continue
-            rp = pack_dir.resolve()
             if rp in seen_packs:
                 continue
             seen_packs.add(rp)
@@ -719,53 +863,27 @@ def plan_q4_setup(
         rec_vocab = mtp_best.vocab_path
         drafter_reason = "MTP sidecar (mtp-q4-rt) selected (no compatible Qwen4 DFlash2 pack + draft_vocab.bin active for this backend)."
 
-    # Architecture-specific safe env defaults
-    env: dict[str, str] = {
-        "GPU_PINNED_MIN_XFER_SIZE": "1048576",
-        "MALLOC_MMAP_THRESHOLD_": "268435456",
-        "MALLOC_TRIM_THRESHOLD_": "4294967296",
-        "MALLOC_TOP_PAD_": "268435456",
-        "STRATA_L3_LOOKAHEAD": "0",
-        "STRATA_B6_MMVQ_ROWS": "1",
-        "STRATA_PREFILL_EQUAL": "0",
-    }
-    if gpu.family == "rdna2":
-        env.update({
-            "STRATA_HIP_PROMPT_F16": "1",
-            "STRATA_SH_STREAM": "1" if gpu.sh_stream_safe else "0",
-            "STRATA_SPEC_PCUM": "1",
-            "STRATA_SPEC_PCUM_S1": "0.20",
-            "STRATA_LOOKUP_CAP_T": "3",
-            "STRATA_EXPDEC": "1",
-            "STRATA_EXPDEC_R": "2",
-            "STRATA_EXPDEC_MINB": "4",
-            "STRATA_EXPDEC_DOWN": "1",
-            "STRATA_EXPDEC_DR": "4",
-            "STRATA_EXPDEC_DRB": "0",
-            "STRATA_W32_FDOT2": "1",
-            "STRATA_RDNA_KQ_GFX1030": "1",
-            "STRATA_MULTI_BLOCK_ARGMAX": "1",
-            "STRATA_ARGMAX_ROWS": "1",
-        })
-        if rocblas_table_dir and rocblas_table_dir.is_dir():
-            from strata_control import therock
-            stack = therock.discover_therock()
-            tbl, _ = therock.resolve_rocblas_tuning(
-                rocblas_table_dir, gpu.arch, geometry="q4_lite",
-                rocblas_version=stack.rocblas_version if stack else None,
-            )
-            if tbl:
-                env["STRATA_ROCBLAS_TUNING"] = tbl
-    elif gpu.family in ("rdna3", "rdna35_apu", "rdna4"):
-        env["STRATA_DFLASH_WMMA"] = "1"
-        if gpu.family == "rdna4":
-            env["STRATA_SH_STREAM"] = "0"   # Explicitly off on RDNA4 (halves decode on gfx12)
+    # Hardware- and OS-adaptive env defaults (single source of truth in model_profiles)
+    rb_ver: str | None = gpu.rocblas_version
+    if rocblas_table_dir and rocblas_table_dir.is_dir() and gpu.backend == "hip":
+        stack = therock.discover_therock(explicit_root=os.environ.get("NOTENSOR_THEROCK_ROOT") or None)
+        rb_ver = (stack.rocblas_version if stack else None) or gpu.rocblas_version
+    env = model_profiles.recommend_family_env(
+        "q40",
+        cpu=cpu,
+        gpu=gpu,
+        mem=mem,
+        os_tag="windows" if os.name == "nt" else "linux",
+        tools_hip_dir=rocblas_table_dir,
+        rocblas_version=rb_ver,
+        kv_format=kv_format,
+    )
 
     args = [
         "--vram-reserve-mib", str(reserve_mib),
         "--kv", kv_format,
         "--max-context", str(context),
-        "--ple-io", "direct",
+        "--ple-io", "mmap" if os.name == "nt" else "direct",
     ]
     if rec_kvr > 0:
         args.extend(["--kv-resident", str(rec_kvr)])
@@ -1124,15 +1242,9 @@ def save_prefs(
         "draft_vocab": str(plan.recommend_vocab_path) if plan.recommend_vocab_path else None,
         "draft_spec": plan.gpu.dflash2_max_spec,
         "draft_conf": 0.35,
+        **model_profiles.model_sampling_and_thinking("q40"),
         "env": plan.recommended_env,
-        "hardware": {
-            "cpu_isa": plan.cpu.isa_class,
-            "gpu_backend": plan.gpu.backend,
-            "gpu_arch": plan.gpu.arch,
-            "gpu_family": plan.gpu.family,
-            "vram_total_mib": plan.gpu.vram_total_mib,
-            "ram_total_gib": plan.memory.ram_total_gib,
-        },
+        "hardware": model_profiles.hardware_summary(plan.cpu, plan.memory, plan.gpu),
     }
     model_state.save_model_prefs("q40", payload, out_path=out_path)
     return payload
@@ -1164,6 +1276,231 @@ def _ask_int(prompt: str, default: int, minimum: int, input_fn: Callable[[str], 
         return default
 
 
+
+
+DEFAULT_WIN_RESERVE_MIB = 2048  # Full 2048 MiB reserve (paired with STRATA_WDDM_BUDGET=0 on >=12 GiB discrete cards)
+
+
+def _is_valid_nonempty_file(path: Path | None) -> bool:
+    """Return True if path exists as a readable non-empty regular file (skips broken Linux symlinks)."""
+    if path is None:
+        return False
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _find_q4_engram_file(fam_dir: Path, prefer: str = "auto") -> Path | None:
+    engram_dir = fam_dir / "engram"
+    candidates: list[Path] = []
+    if engram_dir.is_dir():
+        for p in sorted(engram_dir.glob("*.gguf")):
+            if _is_valid_nonempty_file(p):
+                candidates.append(p)
+    for p in sorted(fam_dir.glob("*engram*.gguf")) + sorted(fam_dir.glob("*ngram*.gguf")):
+        if _is_valid_nonempty_file(p) and p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        return None
+    pl = (prefer or "auto").lower()
+    if pl in ("q8", "q8_0"):
+        for p in candidates:
+            if "q8" in p.name.lower():
+                return p
+    elif pl == "bf16":
+        for p in candidates:
+            if "bf16" in p.name.lower():
+                return p
+    for p in candidates:
+        if "bf16" in p.name.lower():
+            return p
+    return candidates[0]
+
+
+def _backup_if_diff(target: Path, new_text: str) -> Path | None:
+    if not target.is_file():
+        return None
+    try:
+        if target.read_text(encoding="utf-8", errors="replace") == new_text:
+            return None
+    except OSError:
+        return None
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    bak = target.with_name(f"{target.name}.bak-setup-{ts}")
+    shutil.copy2(target, bak)
+    return bak
+
+
+def generate_windows_serve_configs(
+    *,
+    models_root: Path,
+    repo_root: Path,
+    out_dir: Path | None = None,
+    quant_tag: str | None = None,
+    reserve_mib: int | None = None,
+    vision: str = "gpu",
+    engram: str = "auto",
+    drafter: str = "dflash2",
+) -> dict[str, Any]:
+    """Generate optimal runnable Windows serve JSONs (q40-windows.json & q40-1m-windows.json).
+
+    Mirrors Linux `terminal/serve/strata-qwen4*.json` while applying the verified Windows RDNA2
+    posture (`STRATA_SH_STREAM=0`, `STRATA_VERIFY_ASYNC_LAUNCH=1`, `GPU_ENABLE_PAL_SDMA=1`,
+    `--ple-io mmap`, WDDM-adjusted `--vram-reserve-mib 2048`, `STRATA_WDDM_BUDGET=0`, `STRATA_ROUTE_RESIDENT=1.25`, `effort_position: "end"`,
+    and the full adopted `STRATA_EXPDEC_*` + `W32_FDOT2` + `QFUSE` + `PLE_BATCH` flags).
+    """
+    from strata_control import therock
+
+    target_dir = Path(out_dir) if out_dir else Path(os.environ.get("NOTENSOR_WIN") or r"C:\notensor-windows")
+    fam_dir = Path(models_root) / q40_manifest.QWEN4_MANIFEST.family_dir_name
+    strata_dir = fam_dir / "strata"
+
+    cpu = detect_cpu()
+    mem = detect_memory()
+    gpu = detect_gpu()
+    quants, drafters = scan_q4_assets(Path(models_root))
+    valid_quants = [q for q in quants if _is_valid_nonempty_file(q.trunk_gguf)]
+    if not valid_quants:
+        raise FileNotFoundError(
+            f"No valid non-empty Qwen4 trunk/pack pairs found under {strata_dir} "
+            "(broken Linux symlinks are skipped automatically)."
+        )
+    chosen_q = None
+    if quant_tag:
+        chosen_q = next((q for q in valid_quants if q.tag == quant_tag), None)
+    if chosen_q is None:
+        chosen_q = next((q for q in valid_quants if q.tag == "gsq3xxs"), valid_quants[0])
+
+    ple_path = _find_q4_engram_file(fam_dir, engram)
+    prof_path = strata_dir / "expert-profile-q4.bin"
+    tok_dir = chosen_q.pack_dir / "tokenizer"
+    if not tok_dir.is_dir():
+        tok_dir = fam_dir / "tokenizer"
+
+    if reserve_mib is None:
+        eff_reserve = model_profiles.recommend_vram_reserve_mib(gpu, os_tag="windows")
+    else:
+        eff_reserve = max(1024, int(reserve_mib))
+
+    hip_dir = Path(repo_root) / "terminal" / "tools" / "hip"
+    stack = therock.discover_therock(explicit_root=os.environ.get("NOTENSOR_THEROCK_ROOT") or None)
+    rb_ver = (stack.rocblas_version if stack else None) or gpu.rocblas_version
+    rec_kv = model_profiles.recommend_kv_format("q40", gpu)
+    plan = plan_q4_setup(
+        cpu, gpu, mem, valid_quants, drafters,
+        selected_quant_tag=chosen_q.tag, context=DEFAULT_CONTEXT,
+        reserve_mib=eff_reserve, kv_format=rec_kv, rocblas_table_dir=hip_dir,
+    )
+    win_env = model_profiles.recommend_family_env(
+        "q40",
+        cpu=cpu,
+        gpu=gpu,
+        mem=mem,
+        os_tag="windows",
+        tools_hip_dir=hip_dir,
+        rocblas_version=rb_ver,
+        kv_format=plan.kv_format,
+    )
+
+    exe_path = Path(repo_root) / "terminal" / "qwen4_lite_windows_build" / "strata.exe"
+    vis_exe = Path(repo_root) / "terminal" / "vision_hip_windows_build" / "bin" / "strata-vision-hip.exe"
+    mmproj_path = fam_dir / "mmproj-F16.gguf"
+    lib_dirs: list[str] = []
+    if stack and stack.bin_dir:
+        lib_dirs.append(str(stack.bin_dir))
+    elif os.environ.get("NOTENSOR_THEROCK_ROOT"):
+        lib_dirs.append(str(Path(os.environ["NOTENSOR_THEROCK_ROOT"]) / "bin"))
+
+    df2_pack = next((d.path for d in drafters if d.kind == "dflash2" and _is_valid_nonempty_file(d.path)), None)
+    df2_vocab = next((d.vocab_path for d in drafters if d.kind == "dflash2" and _is_valid_nonempty_file(d.vocab_path)), None)
+    if df2_vocab is None and _is_valid_nonempty_file(strata_dir / "mtp-q4-rt" / "draft_vocab.bin"):
+        df2_vocab = strata_dir / "mtp-q4-rt" / "draft_vocab.bin"
+
+    def _make_cfg(model_name: str, max_ctx: int, conv_slots: int, log_name: str) -> dict[str, Any]:
+        args = [
+            "--pack", str(chosen_q.pack_dir),
+            "--native", str(chosen_q.trunk_gguf),
+            "--native-dense-gguf", str(chosen_q.trunk_gguf),
+        ]
+        if ple_path is not None:
+            args.extend(["--ple-gguf", str(ple_path), "--ple-io", "mmap"])
+        args.extend(["--spec", "6", "--spec-min-p", "0.4"])
+        if _is_valid_nonempty_file(prof_path):
+            args.extend(["--expert-profile", str(prof_path)])
+        args.extend([
+            "--expert-cache", "auto",
+            "--vram-reserve-mib", str(eff_reserve),
+            "--prefill", "auto",
+            "--kv", plan.kv_format,
+            "--pcie-frac", model_profiles.recommend_q40_pcie_frac(gpu),
+            "--prompt-cache-every", "1024",
+            "--prompt-cache-tail",
+            "--conversation-cache-min-tokens", "1024",
+            "--max-context", str(max_ctx),
+        ])
+        use_vis = vision != "off" and _is_valid_nonempty_file(mmproj_path) and _is_valid_nonempty_file(vis_exe)
+        if use_vis:
+            args.append("--vision")
+        if drafter != "none" and df2_pack is not None:
+            args.extend([
+                "--draft", "dflash2",
+                "--draft-model", str(df2_pack),
+                "--draft-tap", "block-input",
+                "--draft-fallback", "none",
+            ])
+            if df2_vocab is not None:
+                args.extend(["--mtp-draft-vocab", str(df2_vocab)])
+            args.extend(["--draft-conf", "0.35"])
+        args.extend(["--kv-resident", "32768", "--conversation-cache-slots", str(conv_slots)])
+
+        cfg: dict[str, Any] = {
+            "exe": str(exe_path),
+            "args": args,
+            "cwd": str(exe_path.parent),
+            "tokenizer": str(tok_dir),
+            "model_name": model_name,
+            "log": str(target_dir / "logs" / log_name),
+            "lib_dirs": lib_dirs,
+            "backend": gpu.backend if gpu.backend in ("hip", "cuda") else "hip",
+            "env": dict(win_env),
+        }
+        if use_vis:
+            cfg["vision"] = {
+                "exe": str(vis_exe),
+                "mmproj": str(mmproj_path),
+                "model": "",
+                "gpu": vision != "cpu",
+                "elastic": True,
+                "elastic_mib": 1024,
+                "elastic_idle_s": 180,
+                "max_tokens": 300,
+                "threads": "auto",
+                "video": {"fps": 2, "long_edge": 768, "max_frames": 24},
+            }
+            cfg["video"] = {"enabled": True, "mode": "auto", "fps": 2.0, "max_pairs": 64, "tokens_per_pair": 256}
+        cfg.update(model_profiles.model_sampling_and_thinking("q40"))
+        return cfg
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    backups: list[str] = []
+    for fname, mname, mctx, cslots, lname in (
+        ("q40-windows.json", "qwen4-35b-a3b", 262144, 4, "strata-qwen4-serve.log"),
+        ("q40-512k-windows.json", "qwen4-35b-a3b-512k", 524288, 3, "strata-qwen4-512k-serve.log"),
+        ("q40-1m-windows.json", "qwen4-35b-a3b-1m", 1048576, 2, "strata-qwen4-1m-serve.log"),
+    ):
+        obj = _make_cfg(mname, mctx, cslots, lname)
+        body = json.dumps(obj, indent=2) + "\n"
+        out_p = target_dir / fname
+        bak = _backup_if_diff(out_p, body)
+        if bak is not None:
+            backups.append(str(bak))
+        out_p.write_text(body, encoding="utf-8")
+        written.append(str(out_p))
+    return {"written": written, "backups": backups, "quant": chosen_q.tag, "reserve_mib": eff_reserve, "rocblas_tuning": win_env.get("STRATA_ROCBLAS_TUNING")}
+
+
 def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) -> int:
     ap = argparse.ArgumentParser(description="Hardware- and quant-aware setup advisor for Qwen4-35B-A3B")
     ap.add_argument("--models", default=None, help="Models root directory")
@@ -1175,9 +1512,28 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     ap.add_argument("--yes", action="store_true", help="Accept recommended defaults non-interactively")
     ap.add_argument("--json", action="store_true", help="Emit JSON plan")
     ap.add_argument("--save", type=Path, default=default_prefs_path(), help="Output preferences JSON path")
+    ap.add_argument("--emit-windows-configs", action="store_true", help="Generate optimal q40-windows.json and q40-1m-windows.json")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for --emit-windows-configs (default NOTENSOR_WIN)")
+    ap.add_argument("--win-reserve-mib", type=int, default=None, help="Override --vram-reserve-mib for Windows configs (default 2048)")
+    ap.add_argument("--vision", default="gpu", choices=("gpu", "cpu", "off"), help="Vision mode for --emit-windows-configs")
+    ap.add_argument("--engram", default="auto", choices=("auto", "q8", "bf16"), help="Engram preference for --emit-windows-configs")
+    ap.add_argument("--drafter", default="dflash2", choices=("dflash2", "none"), help="Drafter mode for --emit-windows-configs")
     args = ap.parse_args(argv)
 
     root = resolve_models_root(args.models)
+    if args.emit_windows_configs:
+        res = generate_windows_serve_configs(
+            models_root=root,
+            repo_root=Path(__file__).resolve().parents[2],
+            out_dir=args.out_dir,
+            quant_tag=args.quant,
+            reserve_mib=args.win_reserve_mib,
+            vision=args.vision,
+            engram=args.engram,
+            drafter=args.drafter,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
     cpu = detect_cpu()
     mem = detect_memory()
     gpu = detect_gpu()

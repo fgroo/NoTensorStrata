@@ -105,12 +105,24 @@ def _is_inkling(t: Target) -> bool:
     return (t.model or "").strip().lower().startswith("inkling-2-mini")
 
 
+def _is_nemochonk(t: Target) -> bool:
+    return (t.model or "").strip().lower().startswith("nemochonk")
+
+
+def _is_glimmer(t: Target) -> bool:
+    return (t.model or "").strip().lower().startswith(("muse-glimmer", "glimmer15"))
+
+
 def _display_name(t: Target) -> str:
     m = (t.model or "").lower()
     if m.startswith("hy4-flash"):
         return "Tencent Hy4-Flash (Strata, local)"
     if m.startswith("inkling-2-mini"):
         return "Inkling-2-Mini (Strata, local)"
+    if m.startswith(("muse-glimmer", "glimmer15")):
+        return "Muse Glimmer 1.5 30B (Strata, local)"
+    if m.startswith("nemochonk"):
+        return "NemoChonk-Nano-95B-A7B (Strata, local)"
     if m.startswith("qwen3.6") or m.startswith("qwen36"):
         return "Qwen3.6-35B-A3B (Strata, local)"
     if m.startswith("ornith-1.5"):
@@ -119,6 +131,9 @@ def _display_name(t: Target) -> str:
 
 
 def opencode_file(t: Target) -> str:
+    efforts = (["low", "high", "max"] if _is_nemochonk(t)
+               else ["low", "medium", "high", "xhigh"] if _is_glimmer(t)
+               else ["low", "medium", "high"])
     return _j({"$schema": "https://opencode.ai/config.json", "model": f"strata/{t.model}",
                "compaction": {"auto": True, "buffer": max(1024, t.input_limit - compact_at(t))},
                "share": "disabled",
@@ -131,7 +146,7 @@ def opencode_file(t: Target) -> str:
                                                 "tools": True,
                                                 "input": ["text"],
                                                 "output": ["text"],
-                                                "reasoning": {"supported": not _is_inkling(t), "effort": ["low", "medium", "high"],
+                                                "reasoning": {"supported": not _is_inkling(t), "effort": efforts,
                                                               "toggle": not _is_inkling(t)},
                                             },
                                             "compatibility": {"reasoningField": "reasoning_content"},
@@ -175,8 +190,11 @@ def omp_models(t: Target) -> str:
                 "      supportsDeveloperRole: false\n    models:\n      - id: " + t.model + "\n        name: " + _display_name(t) + "\n"
                 "        reasoning: false\n        input: [text]\n        contextWindow: " + str(t.context) + "\n        maxTokens: " + str(t.output_cap) + "\n"
                 "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}\n")
-    efforts = "[high, max]" if _is_hy4(t) else "[minimal, low, medium, high]"
-    default_level = "high" if _is_hy4(t) else "medium"
+    efforts = ("[high, max]" if _is_hy4(t)
+               else "[low, high, max]" if _is_nemochonk(t)
+               else "[low, medium, high, xhigh]" if _is_glimmer(t)
+               else "[minimal, low, medium, high]")
+    default_level = "xhigh" if _is_glimmer(t) else ("high" if (_is_hy4(t) or _is_nemochonk(t)) else "medium")
     return ("providers:\n  strata:\n    baseUrl: " + t.base + "\n    api: openai-completions\n    auth: none\n    compat:\n"
             "      supportsDeveloperRole: false\n    models:\n      - id: " + t.model + "\n        name: " + _display_name(t) + "\n"
             "        reasoning: true\n        input: [text]\n        contextWindow: " + str(t.context) + "\n        maxTokens: " + str(t.output_cap) +
@@ -185,21 +203,29 @@ def omp_models(t: Target) -> str:
 
 
 def omp_config(t: Target) -> str:
-    level = "off" if _is_inkling(t) else ("high" if _is_hy4(t) else "medium")
+    level = "off" if _is_inkling(t) else ("xhigh" if _is_glimmer(t) else ("high" if (_is_hy4(t) or _is_nemochonk(t)) else "medium"))
     return ("modelRoles:\n  default: strata/" + t.model + f"\ndefaultThinkingLevel: {level}\ncompaction:\n  enabled: true\n  thresholdTokens: "
             + str(compact_at(t)) + "\n  keepRecentTokens: 4000\n  methodOrder:\n    - soft\n  idleEnabled: false\nsetupVersion: 2\n")
 
 
 def pi_models(t: Target) -> str:
+    has_effort_map = _is_nemochonk(t) or _is_glimmer(t)
+    model: dict = {"id": t.model, "name": _display_name(t), "reasoning": not _is_inkling(t),
+                   "input": ["text"], "contextWindow": t.context, "maxTokens": t.output_cap,
+                   "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
+    if _is_nemochonk(t):
+        model["thinkingLevelMap"] = {"off": "none", "minimal": None, "low": "low", "medium": None,
+                                     "high": "high", "xhigh": None, "max": "max"}
+    elif _is_glimmer(t):
+        model["thinkingLevelMap"] = {"off": "none", "minimal": None, "low": "low", "medium": "medium",
+                                     "high": "high", "xhigh": "xhigh", "max": "xhigh"}
     return _j({"providers": {"strata": {"baseUrl": t.base, "api": "openai-completions", "apiKey": t.key,
-                                        "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False},
-                                        "models": [{"id": t.model, "name": _display_name(t), "reasoning": not _is_inkling(t),
-                                                    "input": ["text"], "contextWindow": t.context, "maxTokens": t.output_cap,
-                                                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}})
+                                        "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": has_effort_map},
+                                        "models": [model]}}})
 
 
 def pi_settings(t: Target) -> str:
-    level = "off" if _is_inkling(t) else ("high" if _is_hy4(t) else "medium")
+    level = "off" if _is_inkling(t) else ("xhigh" if _is_glimmer(t) else ("high" if (_is_hy4(t) or _is_nemochonk(t)) else "medium"))
     return _j({"defaultProvider": "strata", "defaultModel": t.model, "defaultThinkingLevel": level,
                "compaction": {"enabled": True, "reserveTokens": max(1024, t.context - compact_at(t)), "keepRecentTokens": 4000}})
 

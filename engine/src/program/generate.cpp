@@ -25848,6 +25848,9 @@ int main(int argc, char** argv) {
                 const std::string rs = ver.route_stats_report();
                 if (!rs.empty()) std::printf("routed experts per window width:\n%s", rs.c_str());
             }
+        } else {
+            const std::string pr = ver.profile_report();
+            if (!pr.empty()) std::printf("GPU stages (ms/window):%s\n", pr.c_str());
         }
         std::printf("%-24s", "accepted per round");
         for (size_t i = 0; i < accepted_hist.size(); ++i) std::printf(" %zu:%lld", i, (long long) accepted_hist[i]);

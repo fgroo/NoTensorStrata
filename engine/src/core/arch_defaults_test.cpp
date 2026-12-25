@@ -346,11 +346,12 @@ int main() {
     // the fork's measured gfx1030 table (arch_defaults.cpp; shipped at the 12.13 release, gate-passed): the
     // upstream-era "gfx1030 sets nothing" expectation predates it - assert the exact shipped set instead
     const char* g1030[] = {"STRATA_GDN_HEAD", "STRATA_GDN_PP", "STRATA_GDN_CONVL2", "STRATA_GDN_NOY", "STRATA_CVEC_FUSE",
-                           "STRATA_FUSE_HITS", "STRATA_HC_PERSIST", "STRATA_ROUTE_WIN", "STRATA_SMALL_UNR", "STRATA_GDN_SPLIT", "STRATA_RDNA_KQ_ALL"};
+                           "STRATA_FUSE_HITS", "STRATA_HC_PERSIST", "STRATA_ROUTE_WIN", "STRATA_SMALL_UNR", "STRATA_GDN_SPLIT", "STRATA_RDNA_KQ_ALL",
+                           "STRATA_PLE_BATCH"};
 #if defined(_WIN32)
-    constexpr size_t kG103xCount = 12;   // + explicit STRATA_SH_STREAM=0 on Windows RDNA2
+    constexpr size_t kG103xCount = 13;   // + explicit STRATA_SH_STREAM=0 on Windows RDNA2
 #else
-    constexpr size_t kG103xCount = 11;
+    constexpr size_t kG103xCount = 12;
 #endif
     for (const char* k : g1030) unset(k);
     unset("STRATA_SH_STREAM");

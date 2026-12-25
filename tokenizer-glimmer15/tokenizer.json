@@ -1,0 +1,9 @@
+{
+ "model": "gpt2",
+ "pre": "inkling2",
+ "vocab_size": 202048,
+ "n_merges": 439802,
+ "special_ids": {"bos":200000,"eos":200001},
+ "add_bos_token": false,
+ "source": "Muse Glimmer GGUF metadata"
+}

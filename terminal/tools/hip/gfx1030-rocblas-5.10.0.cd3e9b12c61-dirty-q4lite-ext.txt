@@ -1,0 +1,71 @@
+# rocBLAS solution indices for the prompt path's FP16-out GEMMs (q4lite-ext geometry); valid for this architecture and rocBLAS build only.
+# rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
+# solution: rocBLAS's solution index, or `default` where its own choice measured best at that bucket (keeps T-bucket boundaries intact).
+# 25.12. (beryl): RE-TUNED on silicon against the rocBLAS the engines actually load (dist-linux-rdna12-7202007ee, lib sha16
+# 76a286461816ba05) with tune_rocblas (--min-gain 1.05, 64 rows).
+# tuned-on: 76a286461816ba05
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30
+f16o 8192 2048 8192 256 -1086326513   # 0.4576 0.4058 ms (1.13x) [re-tuned 25.12.]
+f16o 8192 2048 8192 512 -1086326504   # 0.7430 0.7053 ms (1.05x) [re-tuned 25.12.]
+f16o 8192 2048 8192 768 default   # 1.0113 ms (default wins; bounds neighbouring buckets)
+f16o 8192 2048 8192 1024 default   # 1.3184 ms (default wins; bounds neighbouring buckets)
+f16o 8192 2048 8192 2048 default   # 2.5919 ms (default wins; bounds neighbouring buckets)
+f16o 8192 2048 8192 4096 default   # 5.0563 ms (default wins; bounds neighbouring buckets)
+f16o 8192 2048 8192 6144 default   # 7.5635 ms (default wins; bounds neighbouring buckets)
+f16o 8192 2048 8192 8192 default   # 10.3829 ms (default wins; bounds neighbouring buckets)
+f16o 4096 2048 4096 256 -1086326297   # 0.8091 0.2526 ms (3.20x) [re-tuned 25.12.]
+f16o 4096 2048 4096 512 -1086326504   # 0.4577 0.4072 ms (1.12x) [re-tuned 25.12.]
+f16o 4096 2048 4096 768 -1086326504   # 0.6736 0.5548 ms (1.21x) [re-tuned 25.12.]
+f16o 4096 2048 4096 1024 -1086326504   # 0.9557 0.7076 ms (1.35x) [re-tuned 25.12.]
+f16o 4096 2048 4096 2048 -1086326283   # 1.9017 1.3174 ms (1.44x) [re-tuned 25.12.]
+f16o 4096 2048 4096 4096 default   # 2.5929 ms (default wins; bounds neighbouring buckets)
+f16o 4096 2048 4096 6144 -1086326283   # 5.6371 3.7739 ms (1.49x) [re-tuned 25.12.]
+f16o 4096 2048 4096 8192 -1086326283   # 11.3331 5.0728 ms (2.23x) [re-tuned 25.12.]
+f16o 2048 4096 2048 256 -1086326319   # 0.4893 0.2844 ms (1.72x) [re-tuned 25.12.]
+f16o 2048 4096 2048 512 default   # 0.4936 ms (default wins; bounds neighbouring buckets)
+f16o 2048 4096 2048 768 -1086326283   # 0.6623 0.6108 ms (1.08x) [re-tuned 25.12.]
+f16o 2048 4096 2048 1024 -1086326281   # 0.9320 0.8048 ms (1.16x) [re-tuned 25.12.]
+f16o 2048 4096 2048 2048 -1086326504   # 1.8429 1.4389 ms (1.28x) [re-tuned 25.12.]
+f16o 2048 4096 2048 4096 default   # 2.6273 ms (default wins; bounds neighbouring buckets)
+f16o 2048 4096 2048 6144 -1086326283   # 4.6372 3.8623 ms (1.20x) [re-tuned 25.12.]
+f16o 2048 4096 2048 8192 -1086326283   # 6.1781 5.1811 ms (1.19x) [re-tuned 25.12.]
+f16o 256 8192 256 256 -1086326365   # 0.7985 0.1224 ms (6.52x) [re-tuned 25.12.]
+f16o 256 8192 256 512 -1086326370   # 0.8033 0.1789 ms (4.49x) [re-tuned 25.12.]
+f16o 256 8192 256 768 -1086326364   # 0.8002 0.2291 ms (3.49x) [re-tuned 25.12.]
+f16o 256 8192 256 1024 -1086326376   # 0.8002 0.2966 ms (2.70x) [re-tuned 25.12.]
+f16o 256 8192 256 2048 -1086326320   # 0.8010 0.5448 ms (1.47x) [re-tuned 25.12.]
+f16o 256 8192 256 4096 -1086326320   # 1.2049 0.9562 ms (1.26x) [re-tuned 25.12.]
+f16o 256 8192 256 6144 default   # 1.2665 ms (default wins; bounds neighbouring buckets)
+f16o 256 8192 256 8192 -1086326313   # 1.8462 1.7252 ms (1.07x) [re-tuned 25.12.]
+f16o 8192 256 8192 256 -1086326281   # 0.5479 0.0609 ms (8.99x) [re-tuned 25.12.]
+f16o 8192 256 8192 512 -1086326504   # 1.0455 0.0990 ms (10.56x) [re-tuned 25.12.]
+f16o 8192 256 8192 768 -1086326504   # 0.1945 0.1377 ms (1.41x) [re-tuned 25.12.]
+f16o 8192 256 8192 1024 -1086326283   # 0.2157 0.1826 ms (1.18x) [re-tuned 25.12.]
+f16o 8192 256 8192 2048 -1086326504   # 0.3995 0.3440 ms (1.16x) [re-tuned 25.12.]
+f16o 8192 256 8192 4096 default   # 0.6624 ms (default wins; bounds neighbouring buckets)
+f16o 8192 256 8192 6144 -1086326504   # 1.7417 0.9892 ms (1.76x) [re-tuned 25.12.]
+f16o 8192 256 8192 8192 default   # 1.3128 ms (default wins; bounds neighbouring buckets)
+f16o 4 8192 4 256 -1086326436   # 0.3787 0.0486 ms (7.80x) [re-tuned 25.12.]
+f16o 4 8192 4 512 -1086326446   # 0.8013 0.0560 ms (14.32x) [re-tuned 25.12.]
+f16o 4 8192 4 768 -1086326446   # 0.8014 0.0738 ms (10.86x) [re-tuned 25.12.]
+f16o 4 8192 4 1024 -1086326440   # 0.8015 0.0956 ms (8.38x) [re-tuned 25.12.]
+f16o 4 8192 4 2048 -1086326436   # 0.7997 0.1684 ms (4.75x) [re-tuned 25.12.]
+f16o 4 8192 4 4096 -1086326424   # 0.6787 0.2525 ms (2.69x) [re-tuned 25.12.]
+f16o 4 8192 4 6144 -1086326388   # 0.6954 0.4091 ms (1.70x) [re-tuned 25.12.]
+f16o 4 8192 4 8192 -1086326518   # 1.1942 0.5491 ms (2.17x) [re-tuned 25.12.]
+f16o 512 2048 512 256 -1086326365   # 0.1785 0.0565 ms (3.16x) [re-tuned 25.12.]
+f16o 512 2048 512 512 -1086326376   # 0.2113 0.0881 ms (2.40x) [re-tuned 25.12.]
+f16o 512 2048 512 768 -1086326282   # 0.2099 0.1106 ms (1.90x) [re-tuned 25.12.]
+f16o 512 2048 512 1024 -1086326320   # 0.8948 0.1556 ms (5.75x) [re-tuned 25.12.]
+f16o 512 2048 512 2048 -1086326313   # 0.2744 0.2523 ms (1.09x) [re-tuned 25.12.]
+f16o 512 2048 512 4096 -1086326281   # 1.0430 0.4034 ms (2.59x) [re-tuned 25.12.]
+f16o 512 2048 512 6144 -1086326297   # 1.2770 0.5499 ms (2.32x) [re-tuned 25.12.]
+f16o 512 2048 512 8192 -1086326504   # 0.7450 0.7006 ms (1.06x) [re-tuned 25.12.]
+f16o 2048 512 2048 256 -1086326333   # 0.0547 0.0489 ms (1.12x) [re-tuned 25.12.]
+f16o 2048 512 2048 512 -1086326504   # 0.1650 0.0712 ms (2.32x) [re-tuned 25.12.]
+f16o 2048 512 2048 768 default   # 0.0872 ms (default wins; bounds neighbouring buckets)
+f16o 2048 512 2048 1024 -1086326504   # 0.1258 0.1105 ms (1.14x) [re-tuned 25.12.]
+f16o 2048 512 2048 2048 -1086326281   # 0.2159 0.1866 ms (1.16x) [re-tuned 25.12.]
+f16o 2048 512 2048 4096 -1086326283   # 1.2337 0.3436 ms (3.59x) [re-tuned 25.12.]
+f16o 2048 512 2048 6144 default   # 0.5067 ms (default wins; bounds neighbouring buckets)
+f16o 2048 512 2048 8192 -1086326283   # 1.9189 0.6700 ms (2.86x) [re-tuned 25.12.]

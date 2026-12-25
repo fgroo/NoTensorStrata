@@ -168,9 +168,14 @@ INFO_TIMEOUT = 15.0
 
 def _engine_programs() -> list:
     """[(family, program path)] of the installed engines that read a .strata file (strata-inkling, strata-hy4); a missing one is left out."""
-    from strata_control import engine_component, hy4_family, inkling_family
+    try:
+        from strata_control import engine_component, hy4_family, inkling_family
+    except ImportError:                                             # a release without upstream's Hy4-Flash plumbing (21.12.): strata-hy4 is not installed there either
+        from strata_control import engine_component, inkling_family
+        hy4_family = None
     found = []
-    for family, component in ((inkling_family.FAMILY, inkling_family.COMPONENT), (hy4_family.FAMILY, hy4_family.COMPONENT)):
+    installed = [(inkling_family.FAMILY, inkling_family.COMPONENT)] + ([(hy4_family.FAMILY, hy4_family.COMPONENT)] if hy4_family else [])
+    for family, component in installed:
         try:
             exe = engine_component.expand(engine_component.REFERENCE_PREFIX + component, {}, full=False)
         except Exception:                                            # noqa: BLE001 - no such engine installed (or a damaged folder): not asked

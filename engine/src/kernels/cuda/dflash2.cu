@@ -2048,7 +2048,7 @@ __device__ __forceinline__ float q4row_at(const uint8_t* row, int i) {
 template <bool Q4>
 __global__ void select_kernel(const float* __restrict__ hp, const float* __restrict__ unary, const int32_t* __restrict__ tok,
                               const uint16_t* __restrict__ pred_cb, const uint16_t* __restrict__ succ_cb, int rank, int rows,
-                              const int32_t* __restrict__ anchor_tok, int32_t* __restrict__ out_tok, float* __restrict__ out_prob) {
+                              const int32_t* __restrict__ anchor_tok, int32_t* __restrict__ out_tok, float* __restrict__ out_prob, int vocab) {
     __shared__ float vp[256];
     __shared__ float sc[kDf2TopK];
     __shared__ int prev;
@@ -2056,11 +2056,22 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
     if (tid == 0) prev = *anchor_tok;
     __syncthreads();
     for (int i = 0; i < rows; ++i) {
-        if (Q4) vp[tid] = q4row_at(reinterpret_cast<const uint8_t*>(pred_cb) + (size_t) prev * (rank / 32 * 18), tid) * hp[(size_t) i * rank + tid];
-        else vp[tid] = bf16f(pred_cb[(size_t) prev * rank + tid]) * hp[(size_t) i * rank + tid];
+        const bool prev_ok = (prev >= 0) && (vocab <= 0 || prev < vocab);
+        if (!prev_ok) {
+            vp[tid] = 0.0f;
+        } else if (Q4) {
+            vp[tid] = q4row_at(reinterpret_cast<const uint8_t*>(pred_cb) + (size_t) prev * (rank / 32 * 18), tid) * hp[(size_t) i * rank + tid];
+        } else {
+            vp[tid] = bf16f(pred_cb[(size_t) prev * rank + tid]) * hp[(size_t) i * rank + tid];
+        }
         __syncthreads();
         for (int j = w * 2; j < w * 2 + 2; ++j) {
             const int t = tok[i * kDf2TopK + j];
+            const bool t_ok = (t >= 0) && (vocab <= 0 || t < vocab);
+            if (!t_ok) {
+                if (lane == 0) sc[j] = -INFINITY;
+                continue;
+            }
             float acc = 0.0f;
             if (Q4) {
                 const uint8_t* row = reinterpret_cast<const uint8_t*>(succ_cb) + (size_t) t * (rank / 32 * 18);
@@ -2076,19 +2087,31 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
                 }
             }
             acc = df2_wave_sum(acc);
-            if (lane == 0) sc[j] = unary[i * kDf2TopK + j] + acc;
+            if (lane == 0) {
+                const float s = unary[i * kDf2TopK + j] + acc;
+                sc[j] = isfinite(s) ? s : -INFINITY;
+            }
         }
         __syncthreads();
         if (tid == 0) {
-            int bj = 0;
-            float bv = sc[0];
-            for (int j = 1; j < kDf2TopK; ++j)
-                if (sc[j] > bv) { bv = sc[j]; bj = j; }
-            float z = 0.0f;
-            for (int j = 0; j < kDf2TopK; ++j) z += __expf(sc[j] - bv);
-            out_tok[i] = tok[i * kDf2TopK + bj];
-            out_prob[i] = 1.0f / z;
-            prev = out_tok[i];
+            int bj = -1;
+            float bv = -INFINITY;
+            for (int j = 0; j < kDf2TopK; ++j)
+                if (isfinite(sc[j]) && sc[j] > bv) { bv = sc[j]; bj = j; }
+            if (bj < 0) {
+                out_tok[i] = -1;
+                out_prob[i] = 0.0f;
+                prev = -1;
+            } else {
+                float z = 0.0f;
+                for (int j = 0; j < kDf2TopK; ++j)
+                    if (isfinite(sc[j])) z += __expf(sc[j] - bv);
+                const int pick = tok[i * kDf2TopK + bj];
+                const bool pick_ok = (pick >= 0) && (vocab <= 0 || pick < vocab);
+                out_tok[i] = pick_ok ? pick : -1;
+                out_prob[i] = (pick_ok && isfinite(z) && z > 0.0f) ? (1.0f / z) : 0.0f;
+                prev = out_tok[i];
+            }
         }
         __syncthreads();
     }
@@ -2272,6 +2295,19 @@ void df2_attention_variant(int v) { g_attn_variant = v; }
 // 110 SMs) for every matrix, within 0-2 us of the best on a 188-SM RTX PRO 6000.  gfx12 (R9700, gfx1201, p620, 8 columns, cold weights, two bench runs): the same shape with unroll 1
 // (26) is 25-45% faster on every matrix of 1000 rows and more (gate+up 56 -> 44.5 us, down 39 -> 23.4, qkv 26.8 -> 21.4, o 23.6 -> 14.9, fc 61.5 -> 35.2, kv 15.2 -> 10.0), and one
 // warp a row with unroll 1 (31) is 2x faster on the 256 and 640 row matrices (akp / mkp 12.1 -> 6.3 us, selector 11.1 -> 5.2); all bitwise the same results.
+#if defined(STRATA_USE_HIP)
+static bool df2_is_rdna2() {
+    static strata::core::PerDeviceFlag<> rdna2_dev;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) (void) cudaGetLastError();
+    return rdna2_dev.get(dev, [](int d) {
+        cudaDeviceProp p;
+        return cudaGetDeviceProperties(&p, d) == cudaSuccess &&
+               strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName);
+    });
+}
+#endif
+
 static int df2_q4_auto(int rows, int ncols) {
 #if defined(STRATA_USE_HIP)
     static strata::core::PerDeviceFlag<> rdna34_dev;   // per card (#4431): RDNA3 (gfx1100..gfx1151) + RDNA4 (gfx12) Wave32 tuning
@@ -2283,15 +2319,7 @@ static int df2_q4_auto(int rows, int ncols) {
                (strata::kernels::gfx_arch_is_gfx12(p.gcnArchName) || strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName));
     });
     if (rdna34) return rows <= 640 ? 31 : 26;
-    static strata::core::PerDeviceFlag<> rdna2_dev;   // RDNA2 (gfx103x): Wave32 signed-nibble table tuned across ncols & Qwen4/Flash-Next shapes (75/76/80/83), bitwise
-    const bool rdna2 = rdna2_dev.get(dev, [](int d) {
-        cudaDeviceProp p;
-        return cudaGetDeviceProperties(&p, d) == cudaSuccess &&
-               (strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1030") ||
-                strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1031") ||
-                strata::kernels::gfx_arch_is(p.gcnArchName, "gfx1032"));
-    });
-    if (rdna2) {
+    if (df2_is_rdna2()) {
         if (ncols == 1) return 75;
         if (rows <= 512 || rows == 12288) return 80;
         if (rows <= 2048) return 76;
@@ -2301,6 +2329,19 @@ static int df2_q4_auto(int rows, int ncols) {
     (void) rows;
     (void) ncols;
     return 17;
+}
+
+// Wave32 Q8_0 (gemm8) variant selection on RDNA2 (gfx103x), keeping bitwise arithmetic order with gemm8_kernel:
+// nc=1 consistently wins with 8-warp 1-row unroll-2 (14); nc>1 uses R=2 UNR=4 (15) up to 2560 rows and 2-warp 2-row (17) above.
+static int df2_q8_auto(int rows, int ncols) {
+#if defined(STRATA_USE_HIP)
+    if (df2_is_rdna2()) {
+        if (ncols == 1) return 14;
+        return rows <= 2560 ? 15 : 17;
+    }
+#endif
+    (void) ncols;
+    return rows <= 1024 ? 20 : rows <= 3072 ? 13 : rows >= 15000 ? 10 : (rows % 32 == 0 ? 1 : 2);
 }
 #ifndef DF2_Q4_AUTO
 #define DF2_Q4_AUTO(rows, ncols) df2_q4_auto((rows), (ncols))
@@ -2423,11 +2464,16 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
     static const int tune = [] { const char* e = std::getenv("STRATA_DF2_GEMM"); return e ? std::atoi(e) : 1; }();   // 1 (default): rows a warp by matrix size, bitwise the same results; 0: 8 rows a warp as before
     const int variant = g_gemm_variant != 0 ? g_gemm_variant
                         : tune == 0         ? (rows % 32 == 0 ? 1 : 2)
-                        : rows <= 1024      ? 20
-                        : rows <= 3072      ? 13
-                        : rows >= 15000     ? 10
-                                            : (rows % 32 == 0 ? 1 : 2);
-#define DF2_ROWS_CASE(V, W, R, U) case V: gemm_rows_kernel<W, R, U><<<(rows / 8) * (8 / R) / W, W * 32, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
+                        : df2_q8_auto(rows, ncols);
+#define DF2_ROWS_LAUNCH(W, R, U, NC) gemm_rows_kernel<W, R, U, NC><<<(rows / 8) * (8 / R) / W, W * 32, 0, st>>>(segs, xqp, xd, n_in, ncols)
+#define DF2_ROWS_CASE(V, W, R, U) \
+    case V: \
+        if (ncols == 1 && ((V) == 10 || (V) == 14 || (V) == 15 || (V) == 17 || (V) == 19)) { \
+            DF2_ROWS_LAUNCH(W, R, U, 1); \
+        } else { \
+            DF2_ROWS_LAUNCH(W, R, U, 0); \
+        } \
+        break;
     switch (variant) {
         DF2_ROWS_CASE(10, 4, 4, 2)
         DF2_ROWS_CASE(11, 4, 2, 2)
@@ -2515,10 +2561,10 @@ void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint
 }
 
 void df2_select(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
-                const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4) {
+                const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4, int vocab) {
     if (rank != 256) throw std::invalid_argument("df2_select: the selector rank must be 256");
-    if (cb_q4) select_kernel<true><<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
-    else select_kernel<false><<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
+    if (cb_q4) select_kernel<true><<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob, vocab);
+    else select_kernel<false><<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob, vocab);
     check("select");
 }
 

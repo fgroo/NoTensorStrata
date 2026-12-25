@@ -432,7 +432,10 @@ def _list_strata(folder: Path) -> tuple[list[Path], list[str]]:
 def _strata_build_for(family: str, total_bytes: int, name: str) -> str:
     """The closest published build of a .strata file of this family: by a size word in its name (sq-64 ...), else by size."""
     if family == "hy4-flash":
-        from strata_control import hy4_fit
+        try:
+            from strata_control import hy4_fit
+        except ImportError:                                   # a release without upstream's Hy4-Flash plumbing (21.12.): no published build to name
+            return ""
         low = str(name or "").lower().replace("_", "-")
         for build in hy4_fit.BUILDS:
             if build.lower() in low:
@@ -444,7 +447,10 @@ def _strata_build_for(family: str, total_bytes: int, name: str) -> str:
 def _official_strata(family: str, name: str, total_bytes: int) -> bool:
     """A file Strata published: its exact name and its exact byte size (setup's own table). Anything else is a custom build."""
     if family == "hy4-flash":
-        from strata_control import hy4_family
+        try:
+            from strata_control import hy4_family
+        except ImportError:                                   # a release without upstream's Hy4-Flash plumbing (21.12.): its table is not here
+            return False
         return hy4_family.size_of(name) == total_bytes
     from strata_control import inkling_family
     row = getattr(inkling_family, "ALL_FILES", {}).get(name)

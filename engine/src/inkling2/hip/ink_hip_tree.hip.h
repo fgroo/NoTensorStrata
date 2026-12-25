@@ -647,6 +647,9 @@ __global__ void __launch_bounds__(128) k3_flash_swa_gqa_tree(
     const float scale = rsqrtf(128.0f);
     const float4 qv = *reinterpret_cast<const float4*>(Q + (static_cast<size_t>(m) * n_q_heads + qh) * 128 + d0);
     const float q0 = qv.x * scale, q1 = qv.y * scale, q2 = qv.z * scale, q3 = qv.w * scale;
+#if INK_HAS_FDOT2
+    const uint32_t q01 = h2_pack(q0, q1), q23 = h2_pack(q2, q3);
+#endif
 
     float max_l = (wave == 0 && sink_logit) ? sink_logit[static_cast<size_t>(m) * n_q_heads + qh] : -1e30f;
     float sum_exp = (wave == 0 && sink_logit) ? 1.0f : 0.0f;
@@ -664,28 +667,35 @@ __global__ void __launch_bounds__(128) k3_flash_swa_gqa_tree(
         const size_t tok_base = static_cast<size_t>(phys) * 64 + (ring_p & 63);
         const size_t base = tok_base * elems + kv_off;
 
-        float k0, k1, k2, k3, v0, v1, v2, v3;
+        float v0, v1, v2, v3, dot;
         if constexpr (FP8_KV) {
             const float ks = k_scales ? k_scales[tok_base] : 1.0f;
             const float vs = v_scales ? v_scales[tok_base] : 1.0f;
             const uint32_t kw = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(k_pool) + base);
             const uint32_t vw = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(v_pool) + base);
-            k0 = e4m3fn_to_f32(static_cast<uint8_t>(kw & 0xFFu)) * ks;
-            k1 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 8) & 0xFFu)) * ks;
-            k2 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 16) & 0xFFu)) * ks;
-            k3 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 24) & 0xFFu)) * ks;
+            const float k0 = e4m3fn_to_f32(static_cast<uint8_t>(kw & 0xFFu)) * ks;
+            const float k1 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 8) & 0xFFu)) * ks;
+            const float k2 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 16) & 0xFFu)) * ks;
+            const float k3 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 24) & 0xFFu)) * ks;
             v0 = e4m3fn_to_f32(static_cast<uint8_t>(vw & 0xFFu)) * vs;
             v1 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 8) & 0xFFu)) * vs;
             v2 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 16) & 0xFFu)) * vs;
             v3 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 24) & 0xFFu)) * vs;
+            dot = fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3)));
         } else {
             const uint2 kw = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(k_pool) + base);
             const uint2 vw = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(v_pool) + base);
+#if INK_HAS_FDOT2
+            dot = fdot2_f32(q23, kw.y, fdot2_f32(q01, kw.x, 0.0f));
+#else
+            float k0, k1, k2, k3;
             h2_unpack(kw.x, k0, k1); h2_unpack(kw.y, k2, k3);
+            dot = fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3)));
+#endif
             h2_unpack(vw.x, v0, v1); h2_unpack(vw.y, v2, v3);
         }
 
-        float sc = wave32_sum(fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3))));
+        float sc = wave32_sum(dot);
         const int dist = cur_pos - kp;
         if (rb_row && dist < max_rel) sc += rb_row[dist];
 
@@ -706,11 +716,17 @@ __global__ void __launch_bounds__(128) k3_flash_swa_gqa_tree(
             const size_t tbase = static_cast<size_t>(j) * elems + kv_off;
             const uint2 kw = *reinterpret_cast<const uint2*>(tree_k + tbase);
             const uint2 vw = *reinterpret_cast<const uint2*>(tree_v + tbase);
-            float k0, k1, k2, k3, v0, v1, v2, v3;
+            float v0, v1, v2, v3, dot;
+#if INK_HAS_FDOT2
+            dot = fdot2_f32(q23, kw.y, fdot2_f32(q01, kw.x, 0.0f));
+#else
+            float k0, k1, k2, k3;
             h2_unpack(kw.x, k0, k1); h2_unpack(kw.y, k2, k3);
+            dot = fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3)));
+#endif
             h2_unpack(vw.x, v0, v1); h2_unpack(vw.y, v2, v3);
 
-            float sc = wave32_sum(fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3))));
+            float sc = wave32_sum(dot);
             const int dist = cur_pos - pos[j];
             if (rb_row && dist >= 0 && dist < max_rel) sc += rb_row[dist];
 

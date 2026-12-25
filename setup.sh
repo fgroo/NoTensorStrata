@@ -6,32 +6,62 @@
 # to invoke the legacy upstream terminal/setup.py installer.
 cd "$(dirname "$0")" || exit 1
 REPO_ROOT=$PWD
+# Dev vs release marker (matches terminal/bin/notstrata and strata_control/setup_cli.py):
+# a dev checkout carries docs/dev-log/ and isolates state in ~/.notensor-dev via `notstratadev`;
+# a release cut omits docs/dev-log/ and uses ~/.notensor via `notstrata`.
+IS_DEV_TREE=0
+[ -d "$REPO_ROOT/docs/dev-log" ] && IS_DEV_TREE=1
+
 # the launcher on PATH - one definition, two callers (the bundled-runtime shortcut execs away, so its
 # shim install happens here, before it; the venv flow calls it again below - idempotent)
 install_shim() {
   NOTSTRATA="$TERMINAL_DIR/bin/notstrata"
   [ -x "$NOTSTRATA" ] || return 0
   mkdir -p "$HOME/.local/bin"
-  printf '#!/bin/sh\nNOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"\nexport NOTENSOR_STATE_DIR\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/notstratadev"
-  chmod +x "$HOME/.local/bin/notstratadev"
-  echo "  installed: $HOME/.local/bin/notstratadev -> this repo's launcher"
+  if [ "$IS_DEV_TREE" = "1" ]; then
+    SHIM_NAME=notstratadev
+    printf '#!/bin/sh\nNOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"\nexport NOTENSOR_STATE_DIR\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/$SHIM_NAME"
+  else
+    SHIM_NAME=notstrata
+    printf '#!/bin/sh\nexec "%s/terminal/bin/notstrata" "$@"\n' "$REPO_ROOT" > "$HOME/.local/bin/$SHIM_NAME"
+  fi
+  chmod +x "$HOME/.local/bin/$SHIM_NAME"
+  echo "  installed: $HOME/.local/bin/$SHIM_NAME -> this repo's launcher"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) return 0 ;;
   esac
-  case "$*" in *"--add-path"*)
-    rc_file="$HOME/.bashrc"; [ -z "${SHELL##*zsh*}" ] && rc_file="$HOME/.zshrc"
-    if { [ -f "$rc_file" ] && grep -q ".local/bin" "$rc_file"; }; then return 0; fi
-    printf '\n# NoTensorStrata: the notstratadev wrapper on PATH (added by setup)\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc_file" && echo "  added ~/.local/bin to PATH in $rc_file - open a new shell, or: source $rc_file"
-    return 0 ;;
-  esac
-  echo "  note: $HOME/.local/bin is not on your PATH - --add-path writes the export line into your shell rc (or by hand:  export PATH=\"\$HOME/.local/bin:\$PATH\")"
+  force_path=0
+  no_path=0
+  read_only=0
+  case "$*" in *"--add-path"*) force_path=1 ;; esac
+  case "$*" in *"--no-path"*) no_path=1 ;; esac
+  case "${1:-}" in --check|check|--plan|plan|-h|--help) read_only=1 ;; esac
+  if [ "$force_path" = "1" ] || { [ "$no_path" = "0" ] && [ "$read_only" = "0" ]; }; then
+    case "${SHELL:-}" in
+      *zsh*) rc_file="$HOME/.zshrc" ;;
+      *bash*) rc_file="$HOME/.bashrc" ;;
+      *) rc_file="$HOME/.profile" ;;
+    esac
+    if { [ -f "$rc_file" ] && grep -q ".local/bin" "$rc_file"; }; then
+      PATH="$HOME/.local/bin:$PATH"; export PATH
+      return 0
+    fi
+    if printf '\n# NoTensorStrata: the %s wrapper on PATH (added by setup)\nexport PATH="$HOME/.local/bin:$PATH"\n' "$SHIM_NAME" >> "$rc_file"; then
+      echo "  added ~/.local/bin to PATH in $rc_file - open a new shell, or: source $rc_file"
+    else
+      echo "  note: could not write $rc_file - add it by hand:  export PATH=\"\$HOME/.local/bin:\$PATH\""
+    fi
+    PATH="$HOME/.local/bin:$PATH"; export PATH
+    return 0
+  fi
+  echo "  note: $HOME/.local/bin is not on your PATH - re-run with --add-path (or by hand:  export PATH=\"\$HOME/.local/bin:\$PATH\")"
 }
 
-# The dev box's own config folder (the 10.12. split): everything this tree's setup writes - the per-model
-# setup state, the models-dir pointer, the runs configs - lands in ~/.notensor-dev, never in the live
-# release install's ~/.notensor.  Override it once to test somewhere else; the release tree is untouched by
-# any of this tree's commands.
-export NOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"
+# Dev/release state split: only a dev checkout (docs/dev-log/) defaults to ~/.notensor-dev;
+# release installs keep the default ~/.notensor (overridable via NOTENSOR_STATE_DIR).
+if [ "$IS_DEV_TREE" = "1" ]; then
+  export NOTENSOR_STATE_DIR="${NOTENSOR_STATE_DIR:-$HOME/.notensor-dev}"
+fi
 # the Terminal's sources and everything setup writes live in terminal/ (0.2.16 layout); an older clone's .venv moves there once
 if [ -f terminal/setup.py ]; then
   [ -e terminal/.venv ] || { [ -x .venv/bin/python ] && mv .venv terminal/.venv; }
@@ -171,11 +201,14 @@ Usage:
   ./setup.sh -i --offline            Interactive wizard, verify-only (the folder dialog opens when no --path is given)
   ./setup.sh --check                 Check ROCm / HIP runtime, compiler, headers, CMake packages & tools (no build)
   ./setup.sh doctor                  Full diagnostic check (engines, ROCm/HIP packages, hugepages, pack, model)
-  ./setup.sh build | build-q4 | build-vision | build-all
+  ./setup.sh build | build-q4 | build-vision | build-glimmer | build-nemochonk | build-all
                                      Verify ROCm/HIP packages and compile fork binaries
+  ./setup.sh tune | migrate          Adaptive flag autotuner / backup-safe config migration
   ./setup.sh setup [ARGS]            Run hardware/quant-aware Qwen4 setup (`notstrata setup`)
   ./setup.sh select <MODELS_DIR>     Remember the models directory (`notstrata select`)
-  ./setup.sh q40|q38|ink|ink-fast... Forward serve/control command directly to `notstrata`
+  ./setup.sh q40|q38|ink|ink-fast|glimmer15|nemochonk...
+                                     Forward serve/control command directly to `notstrata`
+  ./setup.sh --tune-ram | --paging   Audit and apply Linux AMDGPU/VM/THP paging tuning via sudo
   ./setup.sh --yes [--build]         Unattended check/setup (add --build to compile missing binaries)
   ./setup.sh --update                Get the newest code, then run the setup flow (a running serve updates via update-serve.sh)
   ./setup.sh --upstream [ARGS]       Run upstream terminal/setup.py instead of the fork workflow
@@ -190,11 +223,9 @@ fi
 
 NOTSTRATA="$TERMINAL_DIR/bin/notstrata"
 
-# the launcher on PATH (the owner, 06.12. 21:15; the dev/release split 10.12.): a wrapper with this repo's
-# absolute path baked in.  setup.sh installs `notstratadev` - THIS tree's command, pointed at THIS tree's
-# state folder (~/.notensor-dev, overridable).  It never touches `notstrata`: that name belongs to the
-# release tree (~/notensor-release/notensorstrata-release/NoTensorStrata) with its own ~/.notensor.
-# Idempotent - re-running setup.sh reinstalls it.
+# the launcher on PATH: a wrapper with this repo's absolute path baked in.
+# On a dev tree (docs/dev-log/), installs `notstratadev` pointed at ~/.notensor-dev (leaving `notstrata`
+# untouched); on a release tree, installs `notstrata` using the default ~/.notensor. Idempotent.
 install_shim "$@"
 [ -x "$NOTSTRATA" ] || { echo "setup.sh: missing $NOTSTRATA" >&2; exit 1; }
 
@@ -235,7 +266,7 @@ case "${1:-}" in
     PYTHONPATH="$TERMINAL_DIR" "$VENV_PY" -m strata_control.rocm_check --mode runtime --repo-root "$REPO_ROOT" --quiet-ok || true
     exec "$NOTSTRATA" setup "$@"
     ;;
-  doctor|select|models|use|pack|stop|heal|ram|parallel|q38|q38fn|q40|q40[-_]*|q40mid|ink|ink-fast|build|build-q4|build-vision|build-all|setup)
+  doctor|select|models|use|pack|stop|heal|ram|parallel|tune|migrate|q38|q38fn|q40|q40[-_]*|q40mid|ink|ink-fast|glimmer15|glimmer15[-_]*|nemochonk|nemochonk[-_]*|build|build-q4|build-vision|build-glimmer|build-nemochonk|build-all|setup)
     ensure_runtime_pkgs
     exec "$NOTSTRATA" "$@"
     ;;
@@ -247,24 +278,34 @@ esac
 # loudly here; the setup flags below are forwarded to `notstrata setup` (setup_cli.py owns their parsing).
 YES=0
 DO_BUILD=auto
+TUNE_RAM=0
+HAS_FAMILY=0
 MODELS_ARG=""
 SETUP_ARGS=""
-setup_arg_value() {  # a flag that carries a value: both words go to SETUP_ARGS
+append_setup_arg() {  # POSIX sh-safe single-quote escaping so spaces/metachars in paths never split
+  _sq=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+  SETUP_ARGS="$SETUP_ARGS '$_sq'"
+}
+setup_arg_value() {  # a flag that carries a value: both words go to SETUP_ARGS safely quoted
   [ $# -ge 2 ] || { echo "setup.sh: $1 requires a value" >&2; exit 2; }
-  SETUP_ARGS="$SETUP_ARGS $1 $2"
+  append_setup_arg "$1"
+  append_setup_arg "$2"
 }
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes|-y) YES=1; shift ;;
+    --tune-ram|--paging) TUNE_RAM=1; shift ;;
     --build) DO_BUILD=1; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --models|--path)
       [ $# -ge 2 ] || { echo "setup.sh: $1 requires a path" >&2; exit 2; }
       MODELS_ARG=$2; shift 2 ;;
-    -i|--interactive|--offline|--plan|--json|--force-artifacts|--add-path)
-      SETUP_ARGS="$SETUP_ARGS $1"; shift ;;
+    -i|--interactive|--offline|--plan|--json|--force-artifacts|--add-path|--no-path|--pull)
+      append_setup_arg "$1"; shift ;;
+    --family)
+      HAS_FAMILY=1; setup_arg_value "$@"; shift 2 ;;
     --quant|--engram|--drafter|--vision|--kv|--ctx|--reserve-mib|--kv-resident|--save|--local-dir|--base-url)
-      setup_arg_value "$@" ;;
+      setup_arg_value "$@"; shift 2 ;;
     *)
       echo "setup.sh: unknown option '$1' (see ./setup.sh --help, or use --upstream for upstream setup.py)" >&2
       exit 2 ;;
@@ -285,6 +326,10 @@ MISSING_BINS=""
 [ -x "$TERMINAL_DIR/qwen38-flash-next/strata" ] && echo "  ✓ terminal/qwen38-flash-next/strata (Flash-Next / Inkling)" || { echo "  ✗ terminal/qwen38-flash-next/strata missing"; MISSING_BINS="$MISSING_BINS build"; }
 [ -x "$TERMINAL_DIR/qwen4_lite/strata" ] && echo "  ✓ terminal/qwen4_lite/strata (Qwen4-35B-A3B)" || { echo "  ✗ terminal/qwen4_lite/strata missing"; MISSING_BINS="$MISSING_BINS build-q4"; }
 [ -x "$TERMINAL_DIR/build-vision/bin/strata-vision" ] && echo "  ✓ terminal/build-vision/bin/strata-vision (CPU vision offload)" || { echo "  ✗ terminal/build-vision/bin/strata-vision missing"; MISSING_BINS="$MISSING_BINS build-vision"; }
+echo "  Optional fork binaries (informational):"
+[ -x "$TERMINAL_DIR/glimmer/strata-glimmer" ] && echo "    ✓ terminal/glimmer/strata-glimmer (Muse Glimmer 1.5)" || echo "    · terminal/glimmer/strata-glimmer not built (optional: ./setup.sh build-glimmer)"
+[ -x "$TERMINAL_DIR/nemochonk/strata-nemochonk" ] && echo "    ✓ terminal/nemochonk/strata-nemochonk (NemoChonk 95B-A7B)" || echo "    · terminal/nemochonk/strata-nemochonk not built (optional: ./setup.sh build-nemochonk)"
+[ -x "$TERMINAL_DIR/build-vision-hip/bin/strata-vision-hip" ] && echo "    ✓ terminal/build-vision-hip/bin/strata-vision-hip (HIP vision offload)" || echo "    · terminal/build-vision-hip/bin/strata-vision-hip not built (optional)" 
 
 if [ -n "$MISSING_BINS" ]; then
   if [ "$DO_BUILD" = "0" ]; then
@@ -310,26 +355,57 @@ elif [ "$ROCM_OK" = "0" ]; then
 fi
 
 echo ""
-echo "== 3/3 Qwen4 setup & diagnostics =="
+echo "== 3/3 Hardware-adaptive all-model setup, paging audit & diagnostics =="
 ROOT_HINT=${MODELS_ARG:-${MODELS_ROOT:-${NOTENSOR_MODELS:-}}}
-if [ -z "$ROOT_HINT" ] && [ -f "$HOME/.notensor/models-dir" ]; then
-  ROOT_HINT=$(cat "$HOME/.notensor/models-dir")
+MODELS_DIR_FILE="${NOTENSOR_STATE_DIR:-$HOME/.notensor}/models-dir"
+if [ -z "$ROOT_HINT" ] && [ -f "$MODELS_DIR_FILE" ]; then
+  ROOT_HINT=$(cat "$MODELS_DIR_FILE")
+fi
+FAM_EXTRA=""
+if [ "$HAS_FAMILY" = "0" ]; then
+  FAM_EXTRA="--family all"
 fi
 if [ -n "$ROOT_HINT" ] && [ -d "$ROOT_HINT" ]; then
   if [ "$YES" = "1" ]; then
-    # shellcheck disable=SC2086
-    "$NOTSTRATA" setup --models "$ROOT_HINT" --yes $SETUP_ARGS || true
+    eval "set -- setup $FAM_EXTRA --models \"\$ROOT_HINT\" --yes $SETUP_ARGS"
   else
-    # shellcheck disable=SC2086
-    "$NOTSTRATA" setup --models "$ROOT_HINT" $SETUP_ARGS || true
+    eval "set -- setup $FAM_EXTRA --models \"\$ROOT_HINT\" $SETUP_ARGS"
   fi
+  "$NOTSTRATA" "$@" || true
   "$NOTSTRATA" doctor || true
 else
   # no configured folder: hand the question to the setup itself - the interactive wizard opens the folder
   # dialog (folder_dialog.py), a plain run falls back to its defaults.  The old advice block told the person
   # to run two more commands; the scan-first setup asks by itself (the owner, 10.12.).
   echo "  Models directory is not configured yet - the setup will ask (a folder with shards is adopted from)."
-  # shellcheck disable=SC2086
-  "$NOTSTRATA" setup $SETUP_ARGS || true
+  eval "set -- setup $FAM_EXTRA $SETUP_ARGS"
+  "$NOTSTRATA" "$@" || true
   "$NOTSTRATA" doctor || true
+fi
+
+# Linux AMDGPU/TTM, VM & THP paging tuning (equivalent to Windows enable-large-pages.ps1)
+if [ "$(uname -s 2>/dev/null || echo unknown)" = "Linux" ]; then
+  if PYTHONPATH="$TERMINAL_DIR" "$VENV_PY" -c "from strata_control import host_tune; raise SystemExit(0 if host_tune.has_amd_gpu() else 1)" 2>/dev/null; then
+    HT_WARN=$(PYTHONPATH="$TERMINAL_DIR" "$VENV_PY" -c "from strata_control import host_tune; lines, nxt = host_tune.audit_host(); print('\\n'.join(lines)); raise SystemExit(0 if nxt else 2)" 2>/dev/null)
+    HT_RC=$?
+    if [ "$HT_RC" -eq 0 ]; then
+      echo ""
+      echo "== Linux AMDGPU/VM/THP Paging Audit =="
+      printf '%s
+' "$HT_WARN"
+      WANT_TUNE=0
+      if [ "$TUNE_RAM" = "1" ]; then
+        WANT_TUNE=1
+      elif [ "$YES" != "1" ] && [ -t 0 ]; then
+        printf "Apply Linux AMDGPU/VM/THP paging tuning via sudo now? [Y/n] "
+        read -r ans_ram
+        case "${ans_ram:-y}" in y|Y|yes|YES) WANT_TUNE=1 ;; esac
+      fi
+      if [ "$WANT_TUNE" = "1" ]; then
+        sudo "$NOTSTRATA" ram tune --apply || echo "  [warn] sudo notstrata ram tune --apply failed; re-run manually when ready."
+      else
+        echo "  [tip] Run: sudo ./setup.sh ram tune --apply   (or: ./setup.sh --tune-ram)"
+      fi
+    fi
+  fi
 fi

@@ -627,7 +627,8 @@ def check_request_sampling(req) -> None:
 
 
 # the API's model name per model family (the GGUF architecture, "arch" in the config) when the config names none
-FAMILY_MODEL_NAMES = {"qwen4exp": "qwen3.8-flash-next", "qwen35moe": "qwen3.6-35b-a3b"}
+FAMILY_MODEL_NAMES = {"qwen4exp": "qwen3.8-flash-next", "qwen35moe": "qwen3.6-35b-a3b",
+                      "glimmer15": "muse-glimmer-1.5", "nemochonk": "nemochonk-nano-95b-a7b"}   # the shape engines of their own kind (serve/glimmer_kind.py, serve/nemochonk_kind.py): a config that names no model_name
 
 
 # The sampling each model card recommends ("Best Practices"), used when neither the request, the Chat settings nor the
@@ -643,6 +644,12 @@ MODEL_CARD_SAMPLING = {
     # Hy4-Flash (HY-4-Flash-200B): HuggingFace model card defaults when request/config omits sampling
     "hy4flash": {"thinking": {"temperature": 0.9, "top_p": 1.0},
                  "instruct": {"temperature": 0.9, "top_p": 1.0}},
+    # NemoChonk-Nano-95B-A7B: generation_config.json defaults (mirrors nemochonk_kind.CARD_SAMPLING) so /props advertises them
+    "nemochonk": {"thinking": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                  "instruct": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}},
+    # Muse Glimmer 1.5 30B: generation_config.json defaults (mirrors glimmer_kind.CARD_SAMPLING) so /props advertises them
+    "glimmer15": {"thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 64},
+                  "instruct": {"temperature": 1.0, "top_p": 0.95, "top_k": 64}},
 }
 # Inkling-2-Mini (#7092): the model card's own sampling is the generation_config.json of thinkingmachines/Inkling-2-Mini (read 2026-11-25):
 # {"do_sample": true, "temperature": 1.0}.  The README names no other sampling value (no top_p, top_k, min_p or penalty), so only the temperature is set here and the
