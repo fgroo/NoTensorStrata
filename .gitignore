@@ -13,10 +13,13 @@ build*/
 /terminal/qwen38-flash-next/
 /terminal/qwen4_lite/
 /terminal/glimmer/
+/terminal/glimmer15/
+/terminal/inkling2mini/
 /terminal/nemochonk/
 # root-level q4lite build dir on the Windows box (CMake output ~197 MB: strata.exe, .lib, .ninja state)
 /qwen4_lite/
-pack/
+/pack/
+/terminal/pack/
 logs/
 __pycache__/
 .pytest_cache/
@@ -34,14 +37,19 @@ td.log
 # created by terminal/setup.py on the user's machine
 /terminal/.venv/
 /.venv/
-# the bundled runtime (docs/QUALIFICATION-KIT.md): staged per machine, ships in the release archive, never in git
+# the bundled runtime: staged per machine, ships in the release archive, never in git
 /terminal/python/
 /terminal/build/
 /build/
 /engine/third_party/llama.cpp
 /terminal/third_party/llama.cpp
 /terminal/models/
-/models/
+/models/*
+!/models/qwen4/
+!/models/qwen38fn/
+!/models/glimmer15/
+!/models/nemochonk/
+!/models/inkling2mini/
 /terminal/packs/
 /packs/
 /terminal/mtp/
@@ -109,21 +117,7 @@ node_modules/
 *.dmg
 /terminal/release/artifacts/
 /release/artifacts/
-/app/host/dist/
-/app/desktop/src-tauri/target/
-/app/desktop/src-tauri/resources/node/*
-!/app/desktop/src-tauri/resources/node/.gitignore
-# the Control component (bundled CPython + wheels + strata_control) is built by app/desktop/scripts/stage-control.py
-/app/desktop/src-tauri/resources/control/*
-!/app/desktop/src-tauri/resources/control/.gitignore
-# the pruned DeepSeek Harness (MIT) is built by app/desktop/scripts/stage-harness.mjs
-/app/desktop/src-tauri/resources/harness/*
-!/app/desktop/src-tauri/resources/harness/.gitignore
-# screenshots and checkpoints from the Mac rebuild live outside git (StrataSplit\evidence-archive)
-/app/host/docs/evidence/
-/app/host/docs/checkpoints/
-
-# DGX Spark build outputs and local venv (docs/DGX_SPARK_LINUX.md)
+# DGX Spark build outputs and local venv
 /terminal/out-spark/
 /out-spark/
 /terminal/build-spark/
@@ -148,3 +142,7 @@ node_modules/
 # ROCm GPU crash dumps and local rocprofv3 caches
 gpucore.*.gpu
 /.rocprofv3/
+
+# dev-log EVIDENCE logs: the quant-eval run records behind docs/dev-log/drdna2-drafter/quant-eval/*.md.
+# The global *.log rule (above) is for runtime logs; these are history and must survive git clean.
+!docs/dev-log/drdna2-drafter/quant-eval/**/*.log

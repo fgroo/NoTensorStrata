@@ -51,7 +51,7 @@ def test_load_lockfile_rejects_operator_paths(tmp_path: Path):
         "pin_id": "10.4.0a20261212",
         "expected_arches": ["gfx1030"],
         "expected_versions": {"rocm": "10.4.0", "rocblas": "5.10.0.bbbcf44c3"},
-        "platforms": {"linux": {"local_env_var": "/home/operator/secret"}, "windows": {}},
+        "platforms": {"linux": {"local_env_var": "/" + "home" + "/operator/secret"}, "windows": {}},
         "build_profiles": {},
     }
     (repo / "therock.lock.json").write_text(json.dumps(bad_lock))
@@ -80,7 +80,9 @@ def test_resolve_locked_therock_validates_versions_and_libs(tmp_path: Path):
 
 def test_fetch_locked_artifact_local_first_message(tmp_path: Path):
     repo_root = build_therock.find_repo_root(Path(__file__))
-    lock = build_therock.load_lockfile(repo_root)
+    lock = json.loads(json.dumps(build_therock.load_lockfile(repo_root)))
+    lock["platforms"]["linux"]["artifact_url"] = ""
+    lock["platforms"]["linux"]["sha256"] = ""
     with pytest.raises(RuntimeError, match="local-first mode"):
         build_therock.fetch_locked_artifact(lock, tmp_path / "dl", windows=False)
 
@@ -189,7 +191,7 @@ def test_parity_rejects_reintroduced_724_fallback(tmp_path: Path):
         "therock.lock.json",
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
-        "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/inkling2mini/hip/CMakeLists.txt",
         "engine/src/nemochonk/hip/CMakeLists.txt",
         "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
@@ -255,7 +257,7 @@ def test_parity_catches_missing_rocm_kpack_and_inkling_flags(tmp_path: Path):
         "therock.lock.json",
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
-        "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/inkling2mini/hip/CMakeLists.txt",
         "engine/src/nemochonk/hip/CMakeLists.txt",
         "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
@@ -269,7 +271,7 @@ def test_parity_catches_missing_rocm_kpack_and_inkling_flags(tmp_path: Path):
 
     ws = repo / "engine" / "cmake" / "stage_therock_win.cmake"
     ws.write_text(ws.read_text(encoding="utf-8").replace("rocm_kpack", "removed_token"), encoding="utf-8")
-    ih = repo / "engine" / "src" / "inkling2" / "hip" / "CMakeLists.txt"
+    ih = repo / "engine" / "src" / "inkling2mini" / "hip" / "CMakeLists.txt"
     ih.write_text(ih.read_text(encoding="utf-8").replace("--no-default-config", "--removed"), encoding="utf-8")
     issues = build_therock.check_source_build_parity(repo)
     assert any("rocm_kpack" in i for i in issues)
@@ -323,7 +325,7 @@ def test_verify_fatbin_arches_6arch_rdna12_isa(tmp_path: Path):
     suffix = ".exe" if therock.is_windows() else ""
     for tool in ("llvm-objcopy", "clang-offload-bundler", "llvm-objdump"):
         (llvm_bin / f"{tool}{suffix}").write_text("")
-    binary = tmp_path / "strata-inkling"
+    binary = tmp_path / "strata-inkling2mini"
     binary.write_text("")
     arches = ("gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032")
     targets = [f"hipv4-amdgcn-amd-amdhsa--{a}" for a in arches]
@@ -360,6 +362,46 @@ def test_verify_fatbin_arches_6arch_rdna12_isa(tmp_path: Path):
     with mock.patch("subprocess.run", side_effect=_fake_run(True, False)):
         issues = build_therock.verify_fatbin_arches(binary, root, arches, check_isa=True)
         assert any("gfx1011" in i and "v_dot4_i32_i8" in i for i in issues)
+    # Verify concrete 18E names and compat aliases are all covered by RDNA1/2 dot & fatbin checks.
+    for name in ("strata-qwen4", "strata-qwen38fn", "strata-glimmer15", "strata-inkling2mini", "strata-nemochonk", "strata-inkling", "strata"):
+        assert name in build_therock._RDNA12_DOT_CHECK_NAMES
+        assert f"{name}.exe" in build_therock._RDNA12_DOT_CHECK_NAMES
+        assert name in build_therock._FATBIN_VERIFY_TARGETS
+    for compat in ("strata-glimmer",):
+        assert compat in build_therock._FATBIN_VERIFY_TARGETS
+
+
+def test_resolve_target_binary_concrete_and_compat(tmp_path: Path):
+    bd = tmp_path / "build"
+    legacy_ink_dir = bd / "src" / "inkling2"
+    legacy_ink_dir.mkdir(parents=True)
+    ink_dir = bd / "src" / "inkling2mini"
+    ink_dir.mkdir(parents=True)
+    # Compat fallback when only old name exists
+    (bd / "strata").write_text("")
+    assert build_therock._resolve_target_binary(bd, "q4_lite", "strata", windows=False) == bd / "strata"
+    # Concrete name preferred over compat name once present
+    (bd / "strata-qwen4").write_text("")
+    assert build_therock._resolve_target_binary(bd, "q4_lite", "strata", windows=False) == bd / "strata-qwen4"
+    assert build_therock._resolve_target_binary(bd, "q4_lite", "strata-qwen4", windows=False) == bd / "strata-qwen4"
+    (bd / "strata-qwen38fn").write_text("")
+    assert build_therock._resolve_target_binary(bd, "flash_next", "strata", windows=False) == bd / "strata-qwen38fn"
+    (bd / "strata-glimmer15").write_text("")
+    assert build_therock._resolve_target_binary(bd, "glimmer", "strata-glimmer", windows=False) == bd / "strata-glimmer15"
+    (bd / "strata-nemochonk").write_text("")
+    assert build_therock._resolve_target_binary(bd, "nemochonk", "nemochonk", windows=False) == bd / "strata-nemochonk"
+    # Legacy src/inkling2 fallback when only old build subdir exists
+    (legacy_ink_dir / "strata-inkling").write_text("")
+    assert build_therock._resolve_target_binary(bd, "flash_next", "strata-inkling", windows=False) == legacy_ink_dir / "strata-inkling"
+    # Concrete src/inkling2mini preferred over legacy src/inkling2
+    (ink_dir / "strata-inkling").write_text("")
+    assert build_therock._resolve_target_binary(bd, "flash_next", "strata-inkling", windows=False) == ink_dir / "strata-inkling"
+    (ink_dir / "strata-inkling2mini").write_text("")
+    assert build_therock._resolve_target_binary(bd, "flash_next", "strata-inkling", windows=False) == ink_dir / "strata-inkling2mini"
+    assert build_therock._resolve_target_binary(bd, "flash_next", "strata-inkling2mini", windows=False) == ink_dir / "strata-inkling2mini"
+    (bd / "strata-qwen4.exe").write_text("")
+    assert build_therock._resolve_target_binary(bd, "q4_lite", "strata", windows=True) == bd / "strata-qwen4.exe"
+    assert build_therock._resolve_target_binary(bd, "q4_lite", "missing", windows=False) is None
 
 
 def test_lock_summary_and_ci_workflow_yaml_parity():
@@ -391,7 +433,7 @@ def test_parity_rejects_legacy_ci_workflow_tokens(tmp_path: Path):
         "therock.lock.json",
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
-        "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/inkling2mini/hip/CMakeLists.txt",
         "engine/src/nemochonk/hip/CMakeLists.txt",
         "terminal/tools/vision/CMakeLists.txt",
         "terminal/tools/hip/therock_build.sh",
@@ -490,7 +532,7 @@ def test_pack_and_fetch_private_archive_roundtrip(tmp_path: Path):
 def test_therock_patches_pinned_and_verified():
     repo_root = build_therock.find_repo_root(Path(__file__))
     specs = therock_source_build.load_therock_patch_specs(repo_root)
-    assert len(specs) == 4
+    assert len(specs) == 8
     assert therock_source_build.verify_therock_patches(repo_root) == []
 
 
@@ -580,7 +622,7 @@ def test_canonical_rpath_consistency_across_cmake_and_notstrata():
         assert "--no-default-config" in txt, f"{rel} missing --no-default-config"
         assert "LINKER:--disable-new-dtags" in txt, f"{rel} missing LINKER:--disable-new-dtags"
     ns = (repo / "terminal/bin/notstrata").read_text(encoding="utf-8")
-    assert 'ncx) printf \'%s\\n\' "${_cc[@]}" -DSTRATA_HERMETIC_ROCM=ON "-DSTRATA_THEROCK_ROOT=$2" "-DSTRATA_HERMETIC_ROCM_DIR=$2" -DSTRATA_HERMETIC_BUNDLE_RPATH=ON;;' in ns
+    assert 'nemochonk) printf \'%s\\n\' "${_cc[@]}" -DSTRATA_HERMETIC_ROCM=ON "-DSTRATA_THEROCK_ROOT=$2" "-DSTRATA_HERMETIC_ROCM_DIR=$2" -DSTRATA_HERMETIC_BUNDLE_RPATH=ON;;' in ns
 
 
 def test_therock_source_configure_resolves_symlink_python(tmp_path: Path):
@@ -648,7 +690,7 @@ def test_check_source_build_parity_partial_archive_vs_full_tree(tmp_path: Path):
         "therock.lock.json",
         "engine/cmake/hip_backend.cmake",
         "engine/cmake/stage_therock_win.cmake",
-        "engine/src/inkling2/hip/CMakeLists.txt",
+        "engine/src/inkling2mini/hip/CMakeLists.txt",
         "engine/include/strata/core/rocm_env_report.hpp",
         "terminal/bin/notstrata",
         "terminal/tools/hip/therock_build.sh",

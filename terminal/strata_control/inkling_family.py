@@ -16,8 +16,25 @@ FAMILY = "inkling-2-mini"
 TAG = "inkling-2-mini-"               # run config file: strata-inkling-2-mini-sq-20.json
 ARCH = "inkling2_loop"                # run config's "arch"; serve & Control route by it
 SHAPE = "inkling2"                    # shape engine component: component:strata-inkling (strata_control/shape_engine.py)
-COMPONENT = "strata-inkling"
-EXE = "strata-inkling.exe" if os.name == "nt" else "strata-inkling"
+COMPONENT = "strata-inkling"          # kept in sync with shape_engine.component_id("inkling2") & adopt.py tests
+PRIMARY_BINARY = "strata-inkling2mini"
+LEGACY_COMPONENTS = ("strata-inkling", "strata-inkling2")
+KNOWN_COMPONENTS = (PRIMARY_BINARY, *LEGACY_COMPONENTS)
+EXE = "strata-inkling2mini.exe" if os.name == "nt" else "strata-inkling2mini"
+LEGACY_EXES = (
+    ("strata-inkling.exe", "strata-inkling2.exe")
+    if os.name == "nt"
+    else ("strata-inkling", "strata-inkling2")
+)
+KNOWN_EXES = (EXE, *LEGACY_EXES)
+
+
+def is_known_binary_name(name: str) -> bool:
+    """Return True for concrete strata-inkling2mini or 1-release compat names (strata-inkling, strata-inkling2)."""
+    base = Path(str(name or "").strip()).name.lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base in ("strata-inkling2mini", "strata-inkling", "strata-inkling2")
 TITLE = "Inkling-2-Mini"
 BY = "Strata's native .strata v1.1 build of Thinking Machines' Inkling-2-Mini"
 #: The picture reader (Vision shard). 0.2.23 ships the 16 KiB-aligned file under a new name, used with every pack (SQ-10, SQ-15, SQ-20); its weights are the same as the 0.2.22 file

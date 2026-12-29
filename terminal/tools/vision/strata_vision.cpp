@@ -77,8 +77,6 @@ int main(int argc, char** argv) {
         else if (a == "--version") {
 #ifdef STRATA_VISION_HIP
             std::printf("strata-vision hip (GPU architectures: %s)\n", STRATA_VISION_HIP_ARCHS);
-#elif defined(STRATA_VISION_METAL)
-            std::printf("strata-vision metal\n");
 #elif defined(STRATA_VISION_SYCL)
             std::printf("strata-vision sycl (Intel GPU)\n");
 #else

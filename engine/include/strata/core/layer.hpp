@@ -37,8 +37,8 @@
 
 #include "strata/kernels/gr.hpp"
 #include "strata/kernels/kv_stream.hpp"
-#include "strata/kernels/ngram.hpp"
-#include "strata/kernels/ple.hpp"
+#include "strata/engram/engram.hpp"
+#include "strata/engram/ple.hpp"
 
 #include <cstdio>
 #include <functional>

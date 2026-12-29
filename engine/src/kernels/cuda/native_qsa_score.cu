@@ -20,6 +20,7 @@
 
 #include "strata/kernels/native_qsa_score.hpp"
 #include "strata/core/geometry.hpp"
+#include "../../../../primitives/attn/sparse_indexer/sparse_indexer.hpp"
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cstddef>
@@ -28,6 +29,8 @@
 
 namespace strata::kernels {
 namespace {
+namespace sp_idx = strata::primitives::sparse_indexer;
+constexpr float kTailBias = sp_idx::IndexerConfig{}.tail_bias;
 std::atomic<bool> enabled{false};
 constexpr int D=128, HEADS=4, R=4, ROWS=32, WARPS=2, STRIDE=36, COMBINE=68;
 static_assert(D == strata::core::kCompiledGeometry.idx_key_dim && HEADS == strata::core::kCompiledGeometry.idx_q_heads && R == strata::core::kCompiledGeometry.idx_block,
@@ -163,18 +166,18 @@ __global__ void scalar_score_kernel(
         float dot=0.0f;
 #pragma unroll
         for(int d=0;d<D;++d)
-            dot=__fmaf_rn(pooled[size_t(row)*D+d],query[size_t(head)*D+d],dot);
-        head_score[head]=dot>0.0f?dot:0.0f;
+            dot=sp_idx::f32_fma(pooled[size_t(row)*D+d],query[size_t(head)*D+d],dot);
+        head_score[head]=sp_idx::relu(dot);
     }
     __syncthreads();
     if(head==0){
-        float sum=__fadd_rn(0.0f,head_score[0]);
-        sum=__fadd_rn(sum,head_score[1]);
-        sum=__fadd_rn(sum,head_score[2]);
-        sum=__fadd_rn(sum,head_score[3]);
-        if(bias)sum=__fadd_rn(sum,bias[row]);
-        sum=__fadd_rn(sum,row==full&&n%R?1e9f:0.0f);
-        sum=__fadd_rn(sum,0.0f);
+        float sum=sp_idx::f32_add_rn(0.0f,head_score[0]);
+        sum=sp_idx::f32_add_rn(sum,head_score[1]);
+        sum=sp_idx::f32_add_rn(sum,head_score[2]);
+        sum=sp_idx::f32_add_rn(sum,head_score[3]);
+        if(bias)sum=sp_idx::f32_add_rn(sum,bias[row]);
+        sum=sp_idx::f32_add_rn(sum,row==full&&n%R?kTailBias:0.0f);
+        sum=sp_idx::f32_add_rn(sum,0.0f);
         for(int i=row*R;i<n&&i<(row+1)*R;++i)cells[i]=sum;
     }
 }

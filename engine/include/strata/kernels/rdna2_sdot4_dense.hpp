@@ -7,6 +7,8 @@
 // plus fallback via dequant_f16 -> quantize_f16_to_w8 for IQ3_XXS (18), IQ3_S (21), IQ2_S (22).
 #pragma once
 
+#include "../../../../primitives/gemm/rdna2_w8_sdot4/w8_sdot4_launch.hpp"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -20,7 +22,7 @@ bool rdna2_sdot4_dense_direct(int ggml_type) noexcept;
 
 /// Recommended padded byte row stride for planar W8 matrices (breaks power-of-2 L2/HBM aliasing).
 inline int64_t rdna2_w8_padded_ldk(int64_t K) noexcept {
-    return ((K & 511) == 0) ? (K + 64) : K;
+    return strata::primitives::rdna2_w8_sdot4::padded_ldk(K);
 }
 
 /// Unpack GGUF matrix W[N, K] into planar symmetric INT8 (W_i8[N, ldk], W_d[N, K/kblock]).

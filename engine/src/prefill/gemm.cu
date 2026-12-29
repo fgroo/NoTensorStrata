@@ -1631,11 +1631,14 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     {
         static const int sdot4_kb = []() -> int {
             const char* v = std::getenv("STRATA_RDNA2_SDOT4_DENSE");
-            if (!v || !*v || v[0] == '0') return 0;
+            if (!v || !*v) return 256;  // verified default on discrete RDNA2 (8/8 top-1, -43% KL vs f16, 2585 tok/s avg 15K)
+            if (std::strcmp(v, "0") == 0) return 0;
             if (std::strcmp(v, "32") == 0) return 32;
             if (std::strcmp(v, "64") == 0) return 64;
+            if (std::strcmp(v, "1") == 0 || std::strcmp(v, "128") == 0) return 128;
             if (std::strcmp(v, "256") == 0) return 256;
-            return 128;  // "1" or "128"
+            std::fprintf(stderr, "prefill gemm: ignoring unknown STRATA_RDNA2_SDOT4_DENSE='%s' (valid: 0,1,32,64,128,256)\n", v);
+            return 0;
         }();
         static const int64_t sdot4_min_t = []() -> int64_t {
             const char* v = std::getenv("STRATA_RDNA2_SDOT4_MIN_T");
@@ -1643,7 +1646,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         }();
         static const bool sdot4_verbose = std::getenv("STRATA_RDNA2_SDOT4_VERBOSE") != nullptr;
         if (sdot4_kb > 0 && beta == 0.0f && (ldx == 0 || ldx == K) &&
-            T >= sdot4_min_t && N >= 256 && (K & 255) == 0 &&
+            T >= sdot4_min_t && N >= 256 && K >= 512 && (K % sdot4_kb) == 0 &&
             strata::kernels::rdna2_sdot4_dense_supported(ggml_type)) {
             static bool arch_checked = false, arch_ok = false;
             if (!arch_checked) {

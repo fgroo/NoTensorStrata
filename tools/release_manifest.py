@@ -71,18 +71,25 @@ def first(rel_path, pattern):
     return m.group(1) if m else None
 
 
+def is_upstream_packaging_repo():
+    """True only when upstream's multi-platform desktop app tree is present."""
+    return os.path.isfile(os.path.join(ROOT, "app", "host", "package.json"))
+
+
 def code_versions():
     """Where the versions come from in the source tree: name -> (value found, manifest key)."""
     cmake = first("engine/CMakeLists.txt", r"^project\(strata VERSION ([0-9.]+) ")
-    return {
+    out = {
         # the Terminal says the product version, or (a Control-only hotfix such as 0.2.13.1) the manifest's optional terminal_version
         "terminal/strata_cli/__init__.py": (first("terminal/strata_cli/__init__.py", r'^PRODUCT_VERSION = "([^"]+)"'), "terminal_version"),
-        "app/host/package.json": (json.loads(read("app/host/package.json")).get("version"), "product_version"),
-        "app/desktop/package.json": (json.loads(read("app/desktop/package.json")).get("version"), "product_version"),
-        "app/desktop/src-tauri/Cargo.toml": (first("app/desktop/src-tauri/Cargo.toml", r'^version = "([^"]+)"'), "product_version"),
         "CMakeLists.txt (engine)": (cmake, "engine_version"),
         "CMakeLists.txt (Control)": (cmake, "control_version"),
     }
+    if is_upstream_packaging_repo():
+        out["app/host/package.json"] = (json.loads(read("app/host/package.json")).get("version"), "product_version")
+        out["app/desktop/package.json"] = (json.loads(read("app/desktop/package.json")).get("version"), "product_version")
+        out["app/desktop/src-tauri/Cargo.toml"] = (first("app/desktop/src-tauri/Cargo.toml", r'^version = "([^"]+)"'), "product_version")
+    return out
 
 
 def expand(manifest):
@@ -162,7 +169,8 @@ def check(manifest):
                 tail = re.match(r"[A-Za-z0-9_.-]*", text[m.start():]).group(0).rstrip(".")
                 if tail not in assets:
                     problems.append("%s:%d names %s, which is not in the release's asset list" % (rel_path, line, tail))
-    for page, regex, keys in LINES:
+    active_lines = LINES if is_upstream_packaging_repo() else [r for r in LINES if r[0].startswith("tools/packaging/")]
+    for page, regex, keys in active_lines:
         text = read(page)
         matches = list(re.finditer(regex, text, re.M))
         if not matches:
@@ -188,7 +196,10 @@ def main(argv=None):
     problems = check(manifest)
     for p in problems:
         print("FAIL " + p)
-    print("release manifest: %s" % ("%d problem(s)" % len(problems) if problems else "ok (%s, engine %s)" % (manifest["product_version"], manifest["engine_version"])))
+    scope = "%s, engine %s" % (manifest["product_version"], manifest["engine_version"])
+    if not is_upstream_packaging_repo():
+        scope += "; fork checkout: app/ and upstream doc-line rules skipped"
+    print("release manifest: %s" % ("%d problem(s)" % len(problems) if problems else "ok (%s)" % scope))
     return 1 if problems else 0
 
 

@@ -1,0 +1,1602 @@
+--- a/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp
++++ b/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp
+@@ -149,39 +149,91 @@
+         }
+     }
+ 
+-    if constexpr(!BATCHED
+-                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<TScal>>, float>
+-                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<TiConstPtr>>, rocblas_half>
+-                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ToConstPtr>>, rocblas_half>
+-                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ToPtr>>, rocblas_half>)
++    if constexpr(std::is_same_v<std::remove_cv_t<std::remove_pointer_t<TScal>>, float>)
+     {
+-        if(strata::rocblas_skinny_m::try_launch_gemm_ex_f16_hhs(
+-               handle,
+-               trans_a,
+-               trans_b,
+-               m,
+-               n,
+-               k,
+-               alpha,
+-               a,
+-               offset_a,
+-               lda,
+-               b,
+-               offset_b,
+-               ldb,
+-               beta,
+-               c,
+-               offset_c,
+-               ldc,
+-               d,
+-               offset_d,
+-               ldd,
+-               batch_count,
+-               algo,
+-               solution_index,
+-               flags))
++        if constexpr(!BATCHED && !std::is_pointer_v<std::remove_pointer_t<TiConstPtr>>)
+         {
+-            return rocblas_status_success;
++            using TiPub = std::remove_cv_t<std::remove_pointer_t<TiConstPtr>>;
++            using ToPub = std::remove_cv_t<std::remove_pointer_t<ToPtr>>;
++            if constexpr(std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ToConstPtr>>, ToPub>
++                         && ((std::is_same_v<TiPub, rocblas_half>
++                              && (std::is_same_v<ToPub, rocblas_half> || std::is_same_v<ToPub, float>))
++                             || (std::is_same_v<TiPub, rocblas_bfloat16>
++                                 && (std::is_same_v<ToPub, rocblas_bfloat16> || std::is_same_v<ToPub, float>))))
++            {
++                if(strata::rocblas_skinny_m::try_launch_gemm_ex_rdna<TiPub, ToPub>(
++                       handle,
++                       trans_a,
++                       trans_b,
++                       m,
++                       n,
++                       k,
++                       alpha,
++                       a,
++                       offset_a,
++                       lda,
++                       stride_a,
++                       b,
++                       offset_b,
++                       ldb,
++                       stride_b,
++                       beta,
++                       c,
++                       offset_c,
++                       ldc,
++                       stride_c,
++                       d,
++                       offset_d,
++                       ldd,
++                       stride_d,
++                       batch_count,
++                       algo,
++                       solution_index,
++                       flags))
++                {
++                    return rocblas_status_success;
++                }
++            }
++        }
++        else if constexpr(BATCHED && std::is_pointer_v<std::remove_pointer_t<TiConstPtr>>)
++        {
++            using TiPub = std::remove_cv_t<std::remove_pointer_t<std::remove_pointer_t<TiConstPtr>>>;
++            using ToPub = std::remove_cv_t<std::remove_pointer_t<std::remove_pointer_t<ToPtr>>>;
++            if constexpr(std::is_same_v<std::remove_cv_t<std::remove_pointer_t<std::remove_pointer_t<ToConstPtr>>>, ToPub>
++                         && ((std::is_same_v<TiPub, rocblas_half>
++                              && (std::is_same_v<ToPub, rocblas_half> || std::is_same_v<ToPub, float>))
++                             || (std::is_same_v<TiPub, rocblas_bfloat16>
++                                 && (std::is_same_v<ToPub, rocblas_bfloat16> || std::is_same_v<ToPub, float>))))
++            {
++                if(strata::rocblas_skinny_m::try_launch_gemm_batched_ex_rdna<TiPub, ToPub>(
++                       handle,
++                       trans_a,
++                       trans_b,
++                       m,
++                       n,
++                       k,
++                       alpha,
++                       a,
++                       offset_a,
++                       lda,
++                       b,
++                       offset_b,
++                       ldb,
++                       beta,
++                       c,
++                       offset_c,
++                       ldc,
++                       d,
++                       offset_d,
++                       ldd,
++                       batch_count,
++                       algo,
++                       solution_index,
++                       flags))
++                {
++                    return rocblas_status_success;
++                }
++            }
+         }
+     }
+ 
+--- a/projects/rocblas/library/src/blas_ex/rocblas_skinny_m_gfx1030.hpp
++++ b/projects/rocblas/library/src/blas_ex/rocblas_skinny_m_gfx1030.hpp
+@@ -1,9 +1,15 @@
+ /* ************************************************************************
+  * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+  *
+- * TheRock RDNA Shell 5: gfx1030/1031/1032 skinny-M (n <= 8, or m >= 65536
+- * && n <= 16) FP16 HHS GEMM fast path using Wave32 v_dot2c_f32_f16 and
+- * 16B MUBUF buffer_load_dwordx4 (slc=1 streaming for m >= 65536 lm_head).
++ * TheRock RDNA Shell 5-v3: RDNA1.1 + RDNA2 (gfx1010/1011/1012/1030/1031/
++ * 1032/1034..1036) GEMM fast paths for:
++ *   - HHS_HPA (F16 x F16 -> F16, FP32 acc): skinny-M n <= 16 (plain, strided-
++ *     batched, pointer-batched) with byte-working-set slc=1 & B_BATCH=4.
++ *   - HS_HPA  (F16 x F16 -> F32, FP32 acc): skinny-M n <= 16 + dense 64x64
++ *     double-buffered LDS Wave32 v_dot2_f32_f16 (n > 16).
++ *   - BB_HPA  (BF16 x BF16 -> BF16, FP32 acc) & BS_HPA (BF16 x BF16 -> F32):
++ *     skinny-M n <= 16 (MUBUF uint4 + 2-op unpack + FMA) + dense 64x64
++ *     double-buffered LDS Wave32 FMA (n > 16).
+  *
+  * rocBLAS column-major call convention (trans_a=T, trans_b=N):
+  *   A is [k, m] col-major (lda >= k), transposed -> m rows of length k
+@@ -14,8 +20,9 @@
+  *
+  * Environment toggles (cached once on first call):
+  *   STRATA_ROCBLAS_SKINNY_M=0     : disable (100% stock rocBLAS fallback)
+- *   STRATA_ROCBLAS_SKINNY_M=1     : (default) intercept solution_index == 0
+- *                                   or m >= 65536 (lm_head)
++ *   STRATA_ROCBLAS_SKINNY_M=1     : (default) intercept solution_index == 0,
++ *                                   lm_head (m >= 65536), or fallback-only
++ *                                   HS/BB/BS_HPA types
+  *   STRATA_ROCBLAS_SKINNY_M=2     : intercept all matching shapes regardless
+  *                                   of solution_index
+  *   STRATA_ROCBLAS_SKINNY_M_LOG=1 : diagnostic stderr log (silent by default)
+@@ -36,19 +43,23 @@
+ 
+ #include "handle.hpp"
+ 
+-#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
++#if defined(__gfx1011__) || defined(__gfx1012__) || \
++    defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+     defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__)
+-#define STRATA_RB_SKINNY_M_GFX1030_DEV 1
++#define STRATA_RB_HAS_FDOT2_DEV 1
+ #else
+-#define STRATA_RB_SKINNY_M_GFX1030_DEV 0
++#define STRATA_RB_HAS_FDOT2_DEV 0
+ #endif
+ 
+-namespace strata::rocblas_skinny_m {
++#if defined(__gfx1010__) || STRATA_RB_HAS_FDOT2_DEV
++#define STRATA_RB_HAS_MUBUF_GFX10_DEV 1
++#else
++#define STRATA_RB_HAS_MUBUF_GFX10_DEV 0
++#endif
+ 
+-using u32x4_t = uint32_t __attribute__((ext_vector_type(4)));
+-using f16x2_t = _Float16 __attribute__((ext_vector_type(2)));
++namespace strata::rocblas_skinny_m {
+ 
+-// GFX10/RDNA2 MUBUF word3: OOB_SELECT=3 (raw byte-based bounds check -> HW returns 0),
++// GFX10/RDNA1+2 MUBUF word3: OOB_SELECT=3 (raw byte-based bounds check -> HW returns 0),
+ // RESOURCE_LEVEL=1, FORMAT=UFMT_32_FLOAT (0x14 << 12).
+ static constexpr uint32_t kGfx10BufRsrcWord3 = 0x31014000u;
+ 
+@@ -61,7 +72,8 @@ enum class MubufCache : int {
+     SlcDlc  = 6,
+ };
+ 
+-#if STRATA_RB_SKINNY_M_GFX1030_DEV
++#if STRATA_RB_HAS_MUBUF_GFX10_DEV
++using u32x4_t    = uint32_t __attribute__((ext_vector_type(4)));
+ using buf_rsrc_t = __amdgpu_buffer_rsrc_t;
+ 
+ __device__ __forceinline__ buf_rsrc_t make_mubuf_desc(const void* ptr, uint32_t size_bytes)
+@@ -80,14 +92,6 @@ __device__ __forceinline__ uint4 mubuf_load_x4(buf_rsrc_t rsrc, uint32_t voff, u
+         rsrc, static_cast<int>(voff), static_cast<int>(soff), static_cast<int>(Policy));
+     return make_uint4(out[0], out[1], out[2], out[3]);
+ }
+-
+-__device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2, float acc)
+-{
+-    f16x2_t a, b;
+-    __builtin_memcpy(&a, &a_f16x2, sizeof(a));
+-    __builtin_memcpy(&b, &b_f16x2, sizeof(b));
+-    return __builtin_amdgcn_fdot2(a, b, acc, false);
+-}
+ #else
+ struct buf_rsrc_t {
+     const void* ptr;
+@@ -103,9 +107,9 @@ template <MubufCache Policy>
+ __device__ __forceinline__ uint4 mubuf_load_x4(buf_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u)
+ {
+     (void)Policy;
+-    const auto* base = static_cast<const uint8_t*>(rsrc.ptr);
+-    const uint32_t off = voff + soff;
+-    uint32_t d[4] = {0u, 0u, 0u, 0u};
++    const auto*    base = static_cast<const uint8_t*>(rsrc.ptr);
++    const uint32_t off  = voff + soff;
++    uint32_t       d[4] = {0u, 0u, 0u, 0u};
+     if(off + 16u <= rsrc.size_bytes)
+     {
+         __builtin_memcpy(d, base + off, 16u);
+@@ -122,7 +126,19 @@ __device__ __forceinline__ uint4 mubuf_load_x4(buf_rsrc_t rsrc, uint32_t voff, u
+     }
+     return make_uint4(d[0], d[1], d[2], d[3]);
+ }
++#endif
++
++#if STRATA_RB_HAS_FDOT2_DEV
++using f16x2_t = _Float16 __attribute__((ext_vector_type(2)));
+ 
++__device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2, float acc)
++{
++    f16x2_t a, b;
++    __builtin_memcpy(&a, &a_f16x2, sizeof(a));
++    __builtin_memcpy(&b, &b_f16x2, sizeof(b));
++    return __builtin_amdgcn_fdot2(a, b, acc, false);
++}
++#else
+ __device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2, float acc)
+ {
+     __half2 ah, bh;
+@@ -130,10 +146,106 @@ __device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2
+     __builtin_memcpy(&bh, &b_f16x2, sizeof(bh));
+     const float2 af = __half22float2(ah);
+     const float2 bf = __half22float2(bh);
+-    return acc + af.x * bf.x + af.y * bf.y;
++    acc             = __fmaf_rn(af.x, bf.x, acc);
++    acc             = __fmaf_rn(af.y, bf.y, acc);
++    return acc;
+ }
+ #endif
+ 
++// BF16 raw 16-bit helpers (IEEE-754 RNE rounding matching rocblas_bfloat16).
++__device__ __forceinline__ float bf16_bits_to_f32(uint16_t b)
++{
++    return __uint_as_float(static_cast<uint32_t>(b) << 16);
++}
++
++__device__ __forceinline__ uint16_t f32_to_bf16_rne(float f)
++{
++    uint32_t u = __float_as_uint(f);
++    if((u & 0x7F800000u) == 0x7F800000u)
++    {
++        return static_cast<uint16_t>((u >> 16) | ((u & 0x007FFFFFu) ? 0x0040u : 0u));
++    }
++    u += 0x7FFFu + ((u >> 16) & 1u);
++    return static_cast<uint16_t>(u >> 16);
++}
++
++__device__ __forceinline__ float dot2_bf16_acc(uint32_t a_bf16x2, uint32_t b_bf16x2, float acc)
++{
++    const float a0 = __uint_as_float(a_bf16x2 << 16);
++    const float b0 = __uint_as_float(b_bf16x2 << 16);
++    const float a1 = __uint_as_float(a_bf16x2 & 0xFFFF0000u);
++    const float b1 = __uint_as_float(b_bf16x2 & 0xFFFF0000u);
++    acc            = __fmaf_rn(a0, b0, acc);
++    acc            = __fmaf_rn(a1, b1, acc);
++    return acc;
++}
++
++template <typename Ti>
++struct InTraits;
++
++template <>
++struct InTraits<__half> {
++    __device__ __forceinline__ static float dot2(uint32_t a, uint32_t b, float acc)
++    {
++        return dot2_f16_acc(a, b, acc);
++    }
++    __device__ __forceinline__ static float to_f32(__half x)
++    {
++        return __half2float(x);
++    }
++};
++
++template <>
++struct InTraits<uint16_t> {
++    __device__ __forceinline__ static float dot2(uint32_t a, uint32_t b, float acc)
++    {
++        return dot2_bf16_acc(a, b, acc);
++    }
++    __device__ __forceinline__ static float to_f32(uint16_t x)
++    {
++        return bf16_bits_to_f32(x);
++    }
++};
++
++template <typename To>
++struct OutTraits;
++
++template <>
++struct OutTraits<__half> {
++    __device__ __forceinline__ static float load(__half x)
++    {
++        return __half2float(x);
++    }
++    __device__ __forceinline__ static __half store(float x)
++    {
++        return __float2half_rn(x);
++    }
++};
++
++template <>
++struct OutTraits<uint16_t> {
++    __device__ __forceinline__ static float load(uint16_t x)
++    {
++        return bf16_bits_to_f32(x);
++    }
++    __device__ __forceinline__ static uint16_t store(float x)
++    {
++        return f32_to_bf16_rne(x);
++    }
++};
++
++template <>
++struct OutTraits<float> {
++    __device__ __forceinline__ static float load(float x)
++    {
++        return x;
++    }
++    __device__ __forceinline__ static float store(float x)
++    {
++        return x;
++    }
++};
++
+ __device__ __forceinline__ float wave32_reduce_sum(float v)
+ {
+ #pragma unroll
+@@ -144,38 +256,50 @@ __device__ __forceinline__ float wave32_reduce_sum(float v)
+     return v;
+ }
+ 
+-// Each Wave32 computes 1 output row n_out (rocBLAS m) across M_TILE input vectors (rocBLAS n).
+-// 4 waves (128 threads) per block.
+-// Each thread processes 8 FP16 elements (uint4 = 16B = 4 packed half2 pairs) per step,
+-// stride = 32 * 8 = 256 FP16 elements (512B = 4 x 128B cache lines) per iteration.
+-template <int M_TILE, bool SLC, bool WRITE_PARTIALS, int ROWS_PER_BLK = 4>
++// =========================================================================
++// 1. Skinny-M kernel (M_TILE = 1..16) for F16/BF16 -> F16/BF16/F32
++//    Supports plain (grid.z = 1) and strided-batched (grid.z = batch_count).
++//    4 Wave32 waves (128 threads) per block, VGPR <= 64, 0 spills.
++// =========================================================================
++template <typename Ti, typename To, int M_TILE, bool SLC, bool WRITE_PARTIALS, int ROWS_PER_BLK = 4>
+ __global__ __launch_bounds__(ROWS_PER_BLK * 32, 4)
+-void k_skinny_m_f16(
+-    const __half* __restrict__ A,        // [N_out, K], row stride lda
+-    const __half* __restrict__ B,        // [M_TILE, K], row stride ldb
+-    const __half* __restrict__ C,        // [M_TILE, N_out], row stride ldc (may be nullptr if beta == 0)
+-    __half* __restrict__ D,              // [M_TILE, N_out], row stride ldd (used when !WRITE_PARTIALS)
+-    float* __restrict__ partials,        // [split_k, M_TILE, N_out] (used when WRITE_PARTIALS)
+-    int N_out,                           // rocBLAS m
+-    int K,                               // rocBLAS k
+-    int lda,
+-    int ldb,
+-    int ldc,
+-    int ldd,
+-    float alpha,
+-    float beta,
+-    int k_chunk_elems)                   // multiple of 256 (or K when split_k == 1)
++void k_skinny_m_rdna(
++    const Ti* __restrict__ A,        // [batch, N_out, K], row stride lda
++    const Ti* __restrict__ B,        // [batch, M_TILE, K], row stride ldb
++    const To* __restrict__ C,        // [batch, M_TILE, N_out], row stride ldc (may be nullptr)
++    To* __restrict__ D,              // [batch, M_TILE, N_out], row stride ldd (used when !WRITE_PARTIALS)
++    float* __restrict__ partials,    // [batch, split_k, M_TILE, N_out] (used when WRITE_PARTIALS)
++    int     N_out,                   // rocBLAS m
++    int     K,                       // rocBLAS k
++    int     lda,
++    int     ldb,
++    int     ldc,
++    int     ldd,
++    int64_t stride_a,
++    int64_t stride_b,
++    int64_t stride_c,
++    int64_t stride_d,
++    float   alpha,
++    float   beta,
++    int     k_chunk_elems,
++    int     split_k_total)
+ {
+     constexpr MubufCache kAPolicy = SLC ? MubufCache::Slc : MubufCache::Default;
+-    constexpr MubufCache kBPolicy = MubufCache::Default;  // B is tiny and reused across all N_out rows
++    constexpr MubufCache kBPolicy = MubufCache::Default;
+ 
+-    const int tid  = static_cast<int>(threadIdx.x);
+-    const int lane = tid & 31;
+-    const int wave = tid >> 5;
+-    const int n    = static_cast<int>(blockIdx.x) * ROWS_PER_BLK + wave;
++    const int tid      = static_cast<int>(threadIdx.x);
++    const int lane     = tid & 31;
++    const int wave     = tid >> 5;
++    const int n        = static_cast<int>(blockIdx.x) * ROWS_PER_BLK + wave;
+     if(n >= N_out)
+         return;
+ 
++    const int64_t batch_id = static_cast<int64_t>(blockIdx.z);
++    const Ti*     Ab       = A + batch_id * stride_a;
++    const Ti*     Bb       = B + batch_id * stride_b;
++    const To*     Cb       = (C != nullptr) ? (C + batch_id * stride_c) : nullptr;
++    To*           Db       = (D != nullptr) ? (D + batch_id * stride_d) : nullptr;
++
+     const int split_id = static_cast<int>(blockIdx.y);
+     const int k_start  = split_id * k_chunk_elems;
+     const int k_end    = (k_start + k_chunk_elems < K) ? (k_start + k_chunk_elems) : K;
+@@ -185,20 +309,24 @@ void k_skinny_m_f16(
+         {
+             if constexpr(WRITE_PARTIALS)
+             {
++                const size_t plane = static_cast<size_t>(M_TILE) * static_cast<size_t>(N_out);
++                const size_t base  = (static_cast<size_t>(batch_id) * static_cast<size_t>(split_k_total)
++                                     + static_cast<size_t>(split_id))
++                                    * plane;
+ #pragma unroll
+                 for(int m = 0; m < M_TILE; ++m)
+                 {
+-                    partials[(static_cast<size_t>(split_id) * M_TILE + m) * static_cast<size_t>(N_out) + n] = 0.0f;
++                    partials[base + static_cast<size_t>(m) * static_cast<size_t>(N_out) + n] = 0.0f;
+                 }
+             }
+             else
+             {
+-                const bool has_beta = (beta != 0.0f && C != nullptr);
++                const bool has_beta = (beta != 0.0f && Cb != nullptr);
+ #pragma unroll
+                 for(int m = 0; m < M_TILE; ++m)
+                 {
+-                    const float cval = has_beta ? __half2float(C[static_cast<size_t>(m) * ldc + n]) : 0.0f;
+-                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(beta * cval);
++                    const float cval = has_beta ? OutTraits<To>::load(Cb[static_cast<size_t>(m) * ldc + n]) : 0.0f;
++                    Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(beta * cval);
+                 }
+             }
+         }
+@@ -206,15 +334,15 @@ void k_skinny_m_f16(
+     }
+ 
+     const int k_len       = k_end - k_start;
+-    const int k_vec_bytes = (k_len & ~7) * static_cast<int>(sizeof(__half));
++    const int k_vec_bytes = (k_len & ~7) * static_cast<int>(sizeof(Ti));
+ 
+-    const __half* row_a     = A + static_cast<size_t>(n) * lda + k_start;
++    const Ti*        row_a  = Ab + static_cast<size_t>(n) * lda + k_start;
+     const buf_rsrc_t rsrc_a = make_mubuf_desc(row_a, static_cast<uint32_t>(k_vec_bytes));
+ 
+-    const __half* b_base        = B + k_start;
+-    const uint32_t b_row_bytes  = static_cast<uint32_t>(ldb) * static_cast<uint32_t>(sizeof(__half));
+-    const uint32_t b_span_bytes = static_cast<uint32_t>(M_TILE - 1) * b_row_bytes + static_cast<uint32_t>(k_vec_bytes);
+-    const buf_rsrc_t rsrc_b     = make_mubuf_desc(b_base, b_span_bytes);
++    const Ti*        b_base       = Bb + k_start;
++    const uint32_t   b_row_bytes  = static_cast<uint32_t>(ldb) * static_cast<uint32_t>(sizeof(Ti));
++    const uint32_t   b_span_bytes = static_cast<uint32_t>(M_TILE - 1) * b_row_bytes + static_cast<uint32_t>(k_vec_bytes);
++    const buf_rsrc_t rsrc_b       = make_mubuf_desc(b_base, b_span_bytes);
+ 
+     float acc[M_TILE];
+ #pragma unroll
+@@ -223,9 +351,6 @@ void k_skinny_m_f16(
+         acc[m] = 0.0f;
+     }
+ 
+-    // Hot vectorized loop: 16B MUBUF loads on A (slc=0 or slc=1) and B (default cached).
+-    // Stream one B row at a time into a single uint4 to keep VGPR <= 64 even at M_TILE=16.
+-    // All M_TILE rows of B share one 4-SGPR descriptor via uniform scalar offset soff.
+     const uint32_t k_vec_end = static_cast<uint32_t>(k_vec_bytes);
+     for(uint32_t voff = static_cast<uint32_t>(lane) * 16u; voff < k_vec_end; voff += 256u * 2u)
+     {
+@@ -236,16 +361,16 @@ void k_skinny_m_f16(
+             for(int m = 0; m < M_TILE; ++m)
+             {
+                 const uint4 bv = mubuf_load_x4<kBPolicy>(rsrc_b, voff, static_cast<uint32_t>(m) * b_row_bytes);
+-                acc[m] = dot2_f16_acc(av.x, bv.x, acc[m]);
+-                acc[m] = dot2_f16_acc(av.y, bv.y, acc[m]);
+-                acc[m] = dot2_f16_acc(av.z, bv.z, acc[m]);
+-                acc[m] = dot2_f16_acc(av.w, bv.w, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.x, bv.x, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.y, bv.y, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.z, bv.z, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.w, bv.w, acc[m]);
+             }
+         }
+         else
+         {
+-            // Explicit 4-row B batching keeps 4x16B loads in flight within 64 VGPRs (eliminates LLVM's
+-            // M=11..16 single-register vmcnt(0) serialization cliff: 2.4x faster on lm_head M=12,16).
++            // Explicit 4-row B batching keeps 4x16B loads in flight within 64 VGPRs (eliminates
++            // M=11..16 single-register vmcnt(0) serialization cliff: ~2.4x faster on lm_head M=12,16).
+ #pragma unroll
+             for(int m0 = 0; m0 < M_TILE; m0 += 4)
+             {
+@@ -261,32 +386,30 @@ void k_skinny_m_f16(
+                 {
+                     if(m0 + j < M_TILE)
+                     {
+-                        acc[m0 + j] = dot2_f16_acc(av.x, bv[j].x, acc[m0 + j]);
+-                        acc[m0 + j] = dot2_f16_acc(av.y, bv[j].y, acc[m0 + j]);
+-                        acc[m0 + j] = dot2_f16_acc(av.z, bv[j].z, acc[m0 + j]);
+-                        acc[m0 + j] = dot2_f16_acc(av.w, bv[j].w, acc[m0 + j]);
++                        acc[m0 + j] = InTraits<Ti>::dot2(av.x, bv[j].x, acc[m0 + j]);
++                        acc[m0 + j] = InTraits<Ti>::dot2(av.y, bv[j].y, acc[m0 + j]);
++                        acc[m0 + j] = InTraits<Ti>::dot2(av.z, bv[j].z, acc[m0 + j]);
++                        acc[m0 + j] = InTraits<Ti>::dot2(av.w, bv[j].w, acc[m0 + j]);
+                     }
+                 }
+             }
+         }
+     }
+ 
+-    // Ragged K tail (1..7 FP16 elements), outside the hot loop.
+     const int k_tail_start = k_start + (k_len & ~7);
+     if(k_tail_start < k_end)
+     {
+         for(int kt = k_tail_start + lane; kt < k_end; kt += 32)
+         {
+-            const float av_s = __half2float(A[static_cast<size_t>(n) * lda + kt]);
++            const float av_s = InTraits<Ti>::to_f32(Ab[static_cast<size_t>(n) * lda + kt]);
+ #pragma unroll
+             for(int m = 0; m < M_TILE; ++m)
+             {
+-                acc[m] += av_s * __half2float(B[static_cast<size_t>(m) * ldb + kt]);
++                acc[m] = __fmaf_rn(av_s, InTraits<Ti>::to_f32(Bb[static_cast<size_t>(m) * ldb + kt]), acc[m]);
+             }
+         }
+     }
+ 
+-    // Wave32 register reduction (0 LDS, 0 lgkmcnt stalls on LLVM 24).
+ #pragma unroll
+     for(int m = 0; m < M_TILE; ++m)
+     {
+@@ -297,7 +420,10 @@ void k_skinny_m_f16(
+     {
+         if constexpr(WRITE_PARTIALS)
+         {
+-            const size_t base = static_cast<size_t>(split_id) * static_cast<size_t>(M_TILE) * static_cast<size_t>(N_out);
++            const size_t plane = static_cast<size_t>(M_TILE) * static_cast<size_t>(N_out);
++            const size_t base  = (static_cast<size_t>(batch_id) * static_cast<size_t>(split_k_total)
++                                 + static_cast<size_t>(split_id))
++                                * plane;
+ #pragma unroll
+             for(int m = 0; m < M_TILE; ++m)
+             {
+@@ -306,13 +432,13 @@ void k_skinny_m_f16(
+         }
+         else
+         {
+-            if(beta != 0.0f && C != nullptr)
++            if(beta != 0.0f && Cb != nullptr)
+             {
+ #pragma unroll
+                 for(int m = 0; m < M_TILE; ++m)
+                 {
+-                    const float cval = __half2float(C[static_cast<size_t>(m) * ldc + n]);
+-                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(alpha * acc[m] + beta * cval);
++                    const float cval                     = OutTraits<To>::load(Cb[static_cast<size_t>(m) * ldc + n]);
++                    Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(alpha * acc[m] + beta * cval);
+                 }
+             }
+             else
+@@ -320,49 +446,386 @@ void k_skinny_m_f16(
+ #pragma unroll
+                 for(int m = 0; m < M_TILE; ++m)
+                 {
+-                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(alpha * acc[m]);
++                    Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(alpha * acc[m]);
+                 }
+             }
+         }
+     }
+ }
+ 
+-// Deterministic Split-K reduction: strictly ascending loop s = 0 .. split_k-1 (zero atomicAdd).
++// Deterministic Split-K reduction (supports grid.z = batch_count, zero atomicAdd).
++template <typename To>
+ __global__ __launch_bounds__(256, 4)
+-void k_splitk_reduce_f32_to_f16(
+-    const float* __restrict__ partials,  // [split_k, M_tok, N_out]
+-    const __half* __restrict__ C,        // [M_tok, N_out] (may be nullptr when beta == 0)
+-    __half* __restrict__ D,              // [M_tok, N_out]
+-    int M_tok,
+-    int N_out,
+-    int ldc,
+-    int ldd,
+-    int split_k,
+-    float alpha,
+-    float beta)
++void k_splitk_reduce_rdna(
++    const float* __restrict__ partials, // [batch, split_k, M_tok, N_out]
++    const To* __restrict__ C,
++    To* __restrict__ D,
++    int     M_tok,
++    int     N_out,
++    int     ldc,
++    int     ldd,
++    int64_t stride_c,
++    int64_t stride_d,
++    int     split_k,
++    float   alpha,
++    float   beta)
+ {
+     const size_t idx   = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+-    const size_t total = static_cast<size_t>(M_tok) * static_cast<size_t>(N_out);
+-    if(idx >= total)
++    const size_t plane = static_cast<size_t>(M_tok) * static_cast<size_t>(N_out);
++    if(idx >= plane)
+         return;
+ 
+-    const int m = static_cast<int>(idx / static_cast<size_t>(N_out));
+-    const int n = static_cast<int>(idx - static_cast<size_t>(m) * static_cast<size_t>(N_out));
++    const int64_t batch_id = static_cast<int64_t>(blockIdx.z);
++    const size_t  b_base   = static_cast<size_t>(batch_id) * static_cast<size_t>(split_k) * plane;
++    const int     m        = static_cast<int>(idx / static_cast<size_t>(N_out));
++    const int     n        = static_cast<int>(idx - static_cast<size_t>(m) * static_cast<size_t>(N_out));
+ 
+     float sum = 0.0f;
+     for(int s = 0; s < split_k; ++s)
+     {
+-        sum += partials[static_cast<size_t>(s) * total + idx];
++        sum += partials[b_base + static_cast<size_t>(s) * plane + idx];
+     }
+ 
+     float val = alpha * sum;
+     if(beta != 0.0f && C != nullptr)
+     {
+-        val += beta * __half2float(C[static_cast<size_t>(m) * ldc + n]);
++        const To* Cb = C + batch_id * stride_c;
++        val += beta * OutTraits<To>::load(Cb[static_cast<size_t>(m) * ldc + n]);
++    }
++    To* Db                               = D + batch_id * stride_d;
++    Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(val);
++}
++
++// =========================================================================
++// 2. Pointer-Array Batched Skinny-M kernel (M_TILE = 1..8)
++//    Replaces host-loop overhead on rocblas_gemm_batched_ex for skinny-M.
++// =========================================================================
++template <typename Ti, typename To, int M_TILE, int ROWS_PER_BLK = 4>
++__global__ __launch_bounds__(ROWS_PER_BLK * 32, 8)
++void k_skinny_m_ptr_batched(
++    const Ti* const* __restrict__ A_arr,
++    const Ti* const* __restrict__ B_arr,
++    const To* const* __restrict__ C_arr,
++    To* const* __restrict__ D_arr,
++    int64_t offset_a,
++    int64_t offset_b,
++    int64_t offset_c,
++    int64_t offset_d,
++    int     N_out,
++    int     K,
++    int     lda,
++    int     ldb,
++    int     ldc,
++    int     ldd,
++    float   alpha,
++    float   beta)
++{
++    const int tid  = static_cast<int>(threadIdx.x);
++    const int lane = tid & 31;
++    const int wave = tid >> 5;
++    const int n    = static_cast<int>(blockIdx.x) * ROWS_PER_BLK + wave;
++    if(n >= N_out)
++        return;
++
++    const int  bidx = static_cast<int>(blockIdx.z);
++    const Ti*  Ab   = A_arr[bidx] + offset_a;
++    const Ti*  Bb   = B_arr[bidx] + offset_b;
++    const To*  Cb   = (C_arr != nullptr) ? (C_arr[bidx] + offset_c) : nullptr;
++    To*        Db   = D_arr[bidx] + offset_d;
++
++    float acc[M_TILE];
++#pragma unroll
++    for(int m = 0; m < M_TILE; ++m)
++        acc[m] = 0.0f;
++
++    const bool aligned16
++        = ((reinterpret_cast<uintptr_t>(Ab) & 15u) == 0u) && ((reinterpret_cast<uintptr_t>(Bb) & 15u) == 0u);
++    if(aligned16)
++    {
++        const int        k_vec_bytes  = (K & ~7) * static_cast<int>(sizeof(Ti));
++        const Ti*        row_a        = Ab + static_cast<size_t>(n) * lda;
++        const buf_rsrc_t rsrc_a       = make_mubuf_desc(row_a, static_cast<uint32_t>(k_vec_bytes));
++        const uint32_t   b_row_bytes  = static_cast<uint32_t>(ldb) * static_cast<uint32_t>(sizeof(Ti));
++        const uint32_t   b_span_bytes = static_cast<uint32_t>(M_TILE - 1) * b_row_bytes + static_cast<uint32_t>(k_vec_bytes);
++        const buf_rsrc_t rsrc_b       = make_mubuf_desc(Bb, b_span_bytes);
++
++        const uint32_t k_vec_end = static_cast<uint32_t>(k_vec_bytes);
++        for(uint32_t voff = static_cast<uint32_t>(lane) * 16u; voff < k_vec_end; voff += 256u * 2u)
++        {
++            const uint4 av = mubuf_load_x4<MubufCache::Default>(rsrc_a, voff, 0u);
++#pragma unroll 1
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                const uint4 bv = mubuf_load_x4<MubufCache::Default>(rsrc_b, voff, static_cast<uint32_t>(m) * b_row_bytes);
++                acc[m]         = InTraits<Ti>::dot2(av.x, bv.x, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.y, bv.y, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.z, bv.z, acc[m]);
++                acc[m]         = InTraits<Ti>::dot2(av.w, bv.w, acc[m]);
++            }
++        }
++        const int k_tail = K & ~7;
++        for(int kt = k_tail + lane; kt < K; kt += 32)
++        {
++            const float av_s = InTraits<Ti>::to_f32(Ab[static_cast<size_t>(n) * lda + kt]);
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                acc[m] = __fmaf_rn(av_s, InTraits<Ti>::to_f32(Bb[static_cast<size_t>(m) * ldb + kt]), acc[m]);
++            }
++        }
++    }
++    else
++    {
++        for(int kt = lane; kt < K; kt += 32)
++        {
++            const float av_s = InTraits<Ti>::to_f32(Ab[static_cast<size_t>(n) * lda + kt]);
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                acc[m] = __fmaf_rn(av_s, InTraits<Ti>::to_f32(Bb[static_cast<size_t>(m) * ldb + kt]), acc[m]);
++            }
++        }
++    }
++
++#pragma unroll
++    for(int m = 0; m < M_TILE; ++m)
++        acc[m] = wave32_reduce_sum(acc[m]);
++
++    if(lane == 0)
++    {
++        if(beta != 0.0f && Cb != nullptr)
++        {
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                const float cval                     = OutTraits<To>::load(Cb[static_cast<size_t>(m) * ldc + n]);
++                Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(alpha * acc[m] + beta * cval);
++            }
++        }
++        else
++        {
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                Db[static_cast<size_t>(m) * ldd + n] = OutTraits<To>::store(alpha * acc[m]);
++            }
++        }
++    }
++}
++
++// =========================================================================
++// 3. Dense Tiled 128x64 Double-Buffered LDS Kernel (n > 16) for HS/BB/BS_HPA
++//    256 threads (16x16), 8x4 thread subtile (32 FP32 acc), BK=32,
++//    transposed K-outer LDS -> bank-conflict-free ds_read_b128 (3 reads / 32 dot2!).
++//    25 KiB LDS, VGPR <= 96, 0 spills. Used ONLY for fallback-only HS/BB/BS_HPA.
++// =========================================================================
++template <typename Ti, typename To>
++__global__ __launch_bounds__(256, 2)
++void k_dense_64x64_hpa(
++    const Ti* __restrict__ A,        // [batch, N_out, K], row stride lda
++    const Ti* __restrict__ B,        // [batch, M_tok, K], row stride ldb
++    const To* __restrict__ C,        // [batch, M_tok, N_out], row stride ldc (may be nullptr)
++    To* __restrict__ D,              // [batch, M_tok, N_out], row stride ldd
++    int     N_out,                   // rocBLAS m
++    int     M_tok,                   // rocBLAS n
++    int     K,                       // rocBLAS k
++    int     lda,
++    int     ldb,
++    int     ldc,
++    int     ldd,
++    int64_t stride_a,
++    int64_t stride_b,
++    int64_t stride_c,
++    int64_t stride_d,
++    float   alpha,
++    float   beta)
++{
++    constexpr int BM      = 128;
++    constexpr int BN      = 64;
++    constexpr int BK      = 32;
++    constexpr int BK_PAIR = BK / 2;   // 16 packed uint32 pairs
++    constexpr int A_STR   = BM + 4;   // 132 dwords (16B aligned, avoids bank conflicts)
++    constexpr int B_STR   = BN + 4;   // 68 dwords  (16B aligned)
++
++    __shared__ uint32_t As[2][BK_PAIR][A_STR];
++    __shared__ uint32_t Bs[2][BK_PAIR][B_STR];
++
++    const int tid = static_cast<int>(threadIdx.x);
++    const int tx  = tid & 15; // 0..15 -> 8 rows: tx*4..+3 and tx*4+64..+3
++    const int ty  = tid >> 4; // 0..15 -> 4 cols: ty*4..+3
++
++    const int m_block = static_cast<int>(blockIdx.x) * BM;
++    const int n_block = static_cast<int>(blockIdx.y) * BN;
++
++    const int64_t batch_id = static_cast<int64_t>(blockIdx.z);
++    const Ti*     Ab       = A + batch_id * stride_a;
++    const Ti*     Bb       = B + batch_id * stride_b;
++    const To*     Cb       = (C != nullptr) ? (C + batch_id * stride_c) : nullptr;
++    To*           Db       = D + batch_id * stride_d;
++
++    // Cooperative 16B load mapping: 256 threads = 64 rows x 4 groups of 8 elems (= 32 K elems).
++    const int load_row = tid >> 2;        // 0..63
++    const int load_kp  = (tid & 3) * 4;   // 0, 4, 8, 12 (in uint32 pairs)
++    const int load_k0  = load_kp * 2;     // 0, 8, 16, 24 (in 16-bit elements)
++
++    const bool full_m0 = (m_block + 64 <= N_out);
++    const bool full_m1 = (m_block + 128 <= N_out);
++    const bool full_n  = (n_block + BN <= M_tok);
++
++    auto load_row_vec = [&](const Ti* base, int row_idx, int row_lim, int ld, int k_base, bool fast) -> uint4 {
++        if(fast)
++        {
++            return *reinterpret_cast<const uint4*>(base + static_cast<size_t>(row_idx) * ld + k_base + load_k0);
++        }
++        uint16_t tmp[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++        if(row_idx < row_lim)
++        {
++            const Ti* src = base + static_cast<size_t>(row_idx) * ld + k_base + load_k0;
++#pragma unroll
++            for(int i = 0; i < 8; ++i)
++            {
++                if(k_base + load_k0 + i < K)
++                    __builtin_memcpy(&tmp[i], &src[i], sizeof(uint16_t));
++            }
++        }
++        uint4 out;
++        __builtin_memcpy(&out, tmp, sizeof(uint4));
++        return out;
++    };
++
++    auto store_lds = [&](int stg, uint4 a0, uint4 a1, uint4 b0) {
++        As[stg][load_kp + 0][load_row]      = a0.x;
++        As[stg][load_kp + 1][load_row]      = a0.y;
++        As[stg][load_kp + 2][load_row]      = a0.z;
++        As[stg][load_kp + 3][load_row]      = a0.w;
++        As[stg][load_kp + 0][load_row + 64] = a1.x;
++        As[stg][load_kp + 1][load_row + 64] = a1.y;
++        As[stg][load_kp + 2][load_row + 64] = a1.z;
++        As[stg][load_kp + 3][load_row + 64] = a1.w;
++        Bs[stg][load_kp + 0][load_row]      = b0.x;
++        Bs[stg][load_kp + 1][load_row]      = b0.y;
++        Bs[stg][load_kp + 2][load_row]      = b0.z;
++        Bs[stg][load_kp + 3][load_row]      = b0.w;
++    };
++
++    float acc[8][4];
++#pragma unroll
++    for(int i = 0; i < 8; ++i)
++#pragma unroll
++        for(int j = 0; j < 4; ++j)
++            acc[i][j] = 0.0f;
++
++    // Prologue: load k_base = 0 into stage 0
++    const bool fk0 = (BK <= K);
++    uint4      ra0 = load_row_vec(Ab, m_block + load_row, N_out, lda, 0, full_m0 && fk0);
++    uint4      ra1 = load_row_vec(Ab, m_block + load_row + 64, N_out, lda, 0, full_m1 && fk0);
++    uint4      rb0 = load_row_vec(Bb, n_block + load_row, M_tok, ldb, 0, full_n && fk0);
++    store_lds(0, ra0, ra1, rb0);
++    __syncthreads();
++
++    int       stage = 0;
++    const int r0    = tx * 4;
++    const int c0    = ty * 4;
++
++    for(int k_base = 0; k_base < K; k_base += BK)
++    {
++        const int next_k = k_base + BK;
++        const int nxt    = stage ^ 1;
++        if(next_k < K)
++        {
++            const bool fkn = (next_k + BK <= K);
++            ra0            = load_row_vec(Ab, m_block + load_row, N_out, lda, next_k, full_m0 && fkn);
++            ra1            = load_row_vec(Ab, m_block + load_row + 64, N_out, lda, next_k, full_m1 && fkn);
++            rb0            = load_row_vec(Bb, n_block + load_row, M_tok, ldb, next_k, full_n && fkn);
++        }
++
++        // Bank-conflict-free ds_read_b128: 3 vector reads per 32 dot2 (64 FLOPs)!
++#pragma unroll 2
++        for(int kp = 0; kp < BK_PAIR; ++kp)
++        {
++            const uint4 av0 = *reinterpret_cast<const uint4*>(&As[stage][kp][r0]);
++            const uint4 av1 = *reinterpret_cast<const uint4*>(&As[stage][kp][r0 + 64]);
++            const uint4 bv  = *reinterpret_cast<const uint4*>(&Bs[stage][kp][c0]);
++            const uint32_t ap[8] = {av0.x, av0.y, av0.z, av0.w, av1.x, av1.y, av1.z, av1.w};
++            const uint32_t bp[4] = {bv.x, bv.y, bv.z, bv.w};
++#pragma unroll
++            for(int i = 0; i < 8; ++i)
++            {
++#pragma unroll
++                for(int j = 0; j < 4; ++j)
++                {
++                    acc[i][j] = InTraits<Ti>::dot2(ap[i], bp[j], acc[i][j]);
++                }
++            }
++        }
++
++        if(next_k < K)
++        {
++            store_lds(nxt, ra0, ra1, rb0);
++            __syncthreads();
++            stage = nxt;
++        }
++    }
++
++    // Epilogue: store 8x4 subtile
++    const int gr0 = m_block + r0;
++    const int gc0 = n_block + c0;
++    if(beta != 0.0f && Cb != nullptr)
++    {
++#pragma unroll
++        for(int j = 0; j < 4; ++j)
++        {
++            const int col = gc0 + j;
++            if(col >= M_tok)
++                continue;
++#pragma unroll
++            for(int i = 0; i < 4; ++i)
++            {
++                const int row0 = gr0 + i;
++                if(row0 < N_out)
++                {
++                    const float cval = OutTraits<To>::load(Cb[static_cast<size_t>(col) * ldc + row0]);
++                    Db[static_cast<size_t>(col) * ldd + row0] = OutTraits<To>::store(alpha * acc[i][j] + beta * cval);
++                }
++                const int row1 = gr0 + 64 + i;
++                if(row1 < N_out)
++                {
++                    const float cval = OutTraits<To>::load(Cb[static_cast<size_t>(col) * ldc + row1]);
++                    Db[static_cast<size_t>(col) * ldd + row1] = OutTraits<To>::store(alpha * acc[4 + i][j] + beta * cval);
++                }
++            }
++        }
++    }
++    else
++    {
++#pragma unroll
++        for(int j = 0; j < 4; ++j)
++        {
++            const int col = gc0 + j;
++            if(col >= M_tok)
++                continue;
++#pragma unroll
++            for(int i = 0; i < 4; ++i)
++            {
++                const int row0 = gr0 + i;
++                if(row0 < N_out)
++                {
++                    Db[static_cast<size_t>(col) * ldd + row0] = OutTraits<To>::store(alpha * acc[i][j]);
++                }
++                const int row1 = gr0 + 64 + i;
++                if(row1 < N_out)
++                {
++                    Db[static_cast<size_t>(col) * ldd + row1] = OutTraits<To>::store(alpha * acc[4 + i][j]);
++                }
++            }
++        }
+     }
+-    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(val);
+ }
+ 
++// =========================================================================
++// Host dispatch helpers
++// =========================================================================
++
+ inline int get_mode()
+ {
+     static const int mode = []() -> int {
+@@ -388,19 +851,26 @@ inline bool get_log_enabled()
+     return enabled;
+ }
+ 
+-inline int choose_split_k(int m_out, int k)
++inline bool is_supported_rdna_arch(int arch)
++{
++    return arch == 1010 || arch == 1011 || arch == 1012 || arch == 1030 || arch == 1031 || arch == 1032
++           || arch == 1034 || arch == 1035 || arch == 1036;
++}
++
++inline int choose_split_k(rocblas_handle handle, int m_out, int k, int batch_count)
+ {
+-    // Zero workspace allocation for m_out >= 2048.
+     if(m_out >= 2048 || k <= 256)
+         return 1;
+     const int blocks_m = (m_out + 3) / 4;
+-    // Target >= 240 blocks (4 blocks/CU on 60-CU RX 6800) when m_out is small.
+-    if(blocks_m >= 240)
++    // HIP RDNA reports WGP count (= CU/2) in multiProcessorCount: 30 on RX 6800 -> 240 blocks.
++    const int target_blocks = std::max(64, 8 * handle->device_properties.multiProcessorCount);
++    const int64_t total_blocks = static_cast<int64_t>(blocks_m) * static_cast<int64_t>(std::max(1, batch_count));
++    if(total_blocks >= target_blocks)
+         return 1;
+-    int sk = (240 + blocks_m - 1) / blocks_m;
++    int       sk     = (target_blocks + static_cast<int>(total_blocks) - 1) / static_cast<int>(total_blocks);
+     const int max_sk = std::max(1, k / 256);
+     const int sk_cap = (m_out <= 16) ? 32 : 16;
+-    sk = std::min(sk, std::min(max_sk, sk_cap));
++    sk               = std::min(sk, std::min(max_sk, sk_cap));
+     return std::max(1, sk);
+ }
+ 
+@@ -409,162 +879,186 @@ inline int compute_k_chunk_elems(int k, int split_k)
+     if(split_k <= 1)
+         return k;
+     const int raw_chunk = (k + split_k - 1) / split_k;
+-    // Round up to multiple of 256 FP16 elements so split boundaries stay 512B aligned.
+     return ((raw_chunk + 255) / 256) * 256;
+ }
+ 
+-template <int M_TILE, bool SLC>
+-inline void launch_direct(
+-    const __half* dA, const __half* dB, const __half* dC, __half* dD,
++template <typename Ti, typename To, int M_TILE, bool SLC>
++inline void launch_direct_rdna(
++    const Ti* dA, const Ti* dB, const To* dC, To* dD,
+     int m_out, int k, int lda, int ldb, int ldc, int ldd,
+-    float alpha, float beta, hipStream_t stream)
++    int64_t stride_a, int64_t stride_b, int64_t stride_c, int64_t stride_d,
++    int batch_count, float alpha, float beta, hipStream_t stream)
+ {
+     const dim3 block(128, 1, 1);
+-    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), 1, 1);
++    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), 1u, static_cast<unsigned>(batch_count));
+     hipLaunchKernelGGL(
+-        (k_skinny_m_f16<M_TILE, SLC, false, 4>), grid, block, 0, stream,
+-        dA, dB, dC, dD, nullptr, m_out, k, lda, ldb, ldc, ldd, alpha, beta, k);
++        (k_skinny_m_rdna<Ti, To, M_TILE, SLC, false, 4>), grid, block, 0, stream,
++        dA, dB, dC, dD, nullptr, m_out, k, lda, ldb, ldc, ldd,
++        stride_a, stride_b, stride_c, stride_d, alpha, beta, k, 1);
+ }
+ 
+-template <int M_TILE>
+-inline void launch_splitk(
+-    const __half* dA, const __half* dB, const __half* dC, __half* dD, float* dPartials,
++template <typename Ti, typename To, int M_TILE>
++inline void launch_splitk_rdna(
++    const Ti* dA, const Ti* dB, const To* dC, To* dD, float* dPartials,
+     int m_out, int k, int lda, int ldb, int ldc, int ldd,
+-    float alpha, float beta, int split_k, hipStream_t stream)
++    int64_t stride_a, int64_t stride_b, int64_t stride_c, int64_t stride_d,
++    int batch_count, float alpha, float beta, int split_k, hipStream_t stream)
+ {
+-    const int k_chunk = compute_k_chunk_elems(k, split_k);
++    const int  k_chunk = compute_k_chunk_elems(k, split_k);
+     const dim3 block(128, 1, 1);
+-    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), static_cast<unsigned>(split_k), 1);
++    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4),
++                    static_cast<unsigned>(split_k),
++                    static_cast<unsigned>(batch_count));
++    // WRITE_PARTIALS=true always writes float partials, independent of To -> reuse <Ti, float> instantiation!
+     hipLaunchKernelGGL(
+-        (k_skinny_m_f16<M_TILE, false, true, 4>), grid, block, 0, stream,
+-        dA, dB, dC, nullptr, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, k_chunk);
+-    const size_t total = static_cast<size_t>(M_TILE) * static_cast<size_t>(m_out);
+-    const dim3 rblk(256, 1, 1);
+-    const dim3 rgrd(static_cast<unsigned>((total + 255) / 256), 1, 1);
++        (k_skinny_m_rdna<Ti, float, M_TILE, false, true, 4>), grid, block, 0, stream,
++        dA, dB, nullptr, nullptr, dPartials, m_out, k, lda, ldb, ldc, ldd,
++        stride_a, stride_b, 0, 0, alpha, beta, k_chunk, split_k);
++    const size_t plane = static_cast<size_t>(M_TILE) * static_cast<size_t>(m_out);
++    const dim3   rblk(256, 1, 1);
++    const dim3   rgrd(static_cast<unsigned>((plane + 255) / 256), 1u, static_cast<unsigned>(batch_count));
+     hipLaunchKernelGGL(
+-        k_splitk_reduce_f32_to_f16, rgrd, rblk, 0, stream,
+-        dPartials, dC, dD, M_TILE, m_out, ldc, ldd, split_k, alpha, beta);
++        (k_splitk_reduce_rdna<To>), rgrd, rblk, 0, stream,
++        dPartials, dC, dD, M_TILE, m_out, ldc, ldd, stride_c, stride_d, split_k, alpha, beta);
+ }
+ 
+-inline bool dispatch_direct_slc(
+-    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD,
++template <typename Ti, typename To, bool SLC>
++inline bool dispatch_direct_rdna(
++    int n_tok, const Ti* dA, const Ti* dB, const To* dC, To* dD,
+     int m_out, int k, int lda, int ldb, int ldc, int ldd,
+-    float alpha, float beta, hipStream_t stream)
++    int64_t stride_a, int64_t stride_b, int64_t stride_c, int64_t stride_d,
++    int batch_count, float alpha, float beta, hipStream_t stream)
+ {
+     switch(n_tok)
+     {
+-    case 1:  launch_direct<1,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 2:  launch_direct<2,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 3:  launch_direct<3,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 4:  launch_direct<4,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 5:  launch_direct<5,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 6:  launch_direct<6,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 7:  launch_direct<7,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 8:  launch_direct<8,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 9:  launch_direct<9,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 10: launch_direct<10, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 11: launch_direct<11, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 12: launch_direct<12, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 13: launch_direct<13, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 14: launch_direct<14, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 15: launch_direct<15, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 16: launch_direct<16, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 1:  launch_direct_rdna<Ti, To, 1,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 2:  launch_direct_rdna<Ti, To, 2,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 3:  launch_direct_rdna<Ti, To, 3,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 4:  launch_direct_rdna<Ti, To, 4,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 5:  launch_direct_rdna<Ti, To, 5,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 6:  launch_direct_rdna<Ti, To, 6,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 7:  launch_direct_rdna<Ti, To, 7,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 8:  launch_direct_rdna<Ti, To, 8,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 9:  launch_direct_rdna<Ti, To, 9,  SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 10: launch_direct_rdna<Ti, To, 10, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 11: launch_direct_rdna<Ti, To, 11, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 12: launch_direct_rdna<Ti, To, 12, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 13: launch_direct_rdna<Ti, To, 13, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 14: launch_direct_rdna<Ti, To, 14, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 15: launch_direct_rdna<Ti, To, 15, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
++    case 16: launch_direct_rdna<Ti, To, 16, SLC>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, stream); return true;
+     default: return false;
+     }
+ }
+ 
+-inline bool dispatch_direct_noslc(
+-    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD,
++template <typename Ti, typename To>
++inline bool dispatch_splitk_rdna(
++    int n_tok, const Ti* dA, const Ti* dB, const To* dC, To* dD, float* dPartials,
+     int m_out, int k, int lda, int ldb, int ldc, int ldd,
+-    float alpha, float beta, hipStream_t stream)
++    int64_t stride_a, int64_t stride_b, int64_t stride_c, int64_t stride_d,
++    int batch_count, float alpha, float beta, int split_k, hipStream_t stream)
+ {
+     switch(n_tok)
+     {
+-    case 1: launch_direct<1, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 2: launch_direct<2, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 3: launch_direct<3, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 4: launch_direct<4, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 5: launch_direct<5, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 6: launch_direct<6, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 7: launch_direct<7, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 8:  launch_direct<8,  false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 9:  launch_direct<9,  false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 10: launch_direct<10, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 11: launch_direct<11, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 12: launch_direct<12, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 13: launch_direct<13, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 14: launch_direct<14, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 15: launch_direct<15, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
+-    case 16: launch_direct<16, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 1:  launch_splitk_rdna<Ti, To, 1>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 2:  launch_splitk_rdna<Ti, To, 2>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 3:  launch_splitk_rdna<Ti, To, 3>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 4:  launch_splitk_rdna<Ti, To, 4>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 5:  launch_splitk_rdna<Ti, To, 5>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 6:  launch_splitk_rdna<Ti, To, 6>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 7:  launch_splitk_rdna<Ti, To, 7>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 8:  launch_splitk_rdna<Ti, To, 8>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 9:  launch_splitk_rdna<Ti, To, 9>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 10: launch_splitk_rdna<Ti, To, 10>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 11: launch_splitk_rdna<Ti, To, 11>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 12: launch_splitk_rdna<Ti, To, 12>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 13: launch_splitk_rdna<Ti, To, 13>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 14: launch_splitk_rdna<Ti, To, 14>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 15: launch_splitk_rdna<Ti, To, 15>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
++    case 16: launch_splitk_rdna<Ti, To, 16>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, stride_a, stride_b, stride_c, stride_d, batch_count, alpha, beta, split_k, stream); return true;
+     default: return false;
+     }
+ }
+ 
+-inline bool dispatch_splitk_noslc(
+-    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD, float* dPartials,
++template <typename Ti, typename To>
++inline bool dispatch_ptr_batched_rdna(
++    int n_tok, const Ti* const* dA_arr, const Ti* const* dB_arr, const To* const* dC_arr, To* const* dD_arr,
++    int64_t offset_a, int64_t offset_b, int64_t offset_c, int64_t offset_d,
+     int m_out, int k, int lda, int ldb, int ldc, int ldd,
+-    float alpha, float beta, int split_k, hipStream_t stream)
++    int batch_count, float alpha, float beta, hipStream_t stream)
+ {
++    const dim3 block(128, 1, 1);
++    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), 1u, static_cast<unsigned>(batch_count));
+     switch(n_tok)
+     {
+-    case 1: launch_splitk<1>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 2: launch_splitk<2>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 3: launch_splitk<3>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 4: launch_splitk<4>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 5: launch_splitk<5>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 6: launch_splitk<6>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 7: launch_splitk<7>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 8:  launch_splitk<8>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 9:  launch_splitk<9>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 10: launch_splitk<10>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 11: launch_splitk<11>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 12: launch_splitk<12>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 13: launch_splitk<13>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 14: launch_splitk<14>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 15: launch_splitk<15>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
+-    case 16: launch_splitk<16>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 1: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 1, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 2: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 2, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 3: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 3, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 4: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 4, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 5: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 5, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 6: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 6, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 7: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 7, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
++    case 8: hipLaunchKernelGGL((k_skinny_m_ptr_batched<Ti, To, 8, 4>), grid, block, 0, stream, dA_arr, dB_arr, dC_arr, dD_arr, offset_a, offset_b, offset_c, offset_d, m_out, k, lda, ldb, ldc, ldd, alpha, beta); return true;
+     default: return false;
+     }
+ }
+ 
+-// Returns true if the GEMM was intercepted and launched on handle->get_stream().
+-inline bool try_launch_gemm_ex_f16_hhs(
+-    rocblas_handle     handle,
+-    rocblas_operation  trans_a,
+-    rocblas_operation  trans_b,
+-    rocblas_int        m,
+-    rocblas_int        n,
+-    rocblas_int        k,
+-    const float*       alpha,
+-    const rocblas_half* a,
+-    rocblas_stride     offset_a,
+-    rocblas_int        lda,
+-    const rocblas_half* b,
+-    rocblas_stride     offset_b,
+-    rocblas_int        ldb,
+-    const float*       beta,
+-    const rocblas_half* c,
+-    rocblas_stride     offset_c,
+-    rocblas_int        ldc,
+-    rocblas_half*      d,
+-    rocblas_stride     offset_d,
+-    rocblas_int        ldd,
+-    rocblas_int        batch_count,
+-    rocblas_gemm_algo  algo,
+-    int32_t            solution_index,
++// Map rocBLAS public types -> device kernel types (rocblas_half -> __half, rocblas_bfloat16 -> uint16_t, float -> float).
++template <typename T>
++struct DevTypeMap { using type = T; };
++template <>
++struct DevTypeMap<rocblas_half> { using type = __half; };
++template <>
++struct DevTypeMap<rocblas_bfloat16> { using type = uint16_t; };
++
++// Plain + Strided-Batched entry point for HHS_HPA, HS_HPA, BB_HPA, BS_HPA.
++template <typename TiPub, typename ToPub>
++inline bool try_launch_gemm_ex_rdna(
++    rocblas_handle    handle,
++    rocblas_operation trans_a,
++    rocblas_operation trans_b,
++    rocblas_int       m,
++    rocblas_int       n,
++    rocblas_int       k,
++    const float*      alpha,
++    const TiPub*      a,
++    rocblas_stride    offset_a,
++    rocblas_int       lda,
++    rocblas_stride    stride_a,
++    const TiPub*      b,
++    rocblas_stride    offset_b,
++    rocblas_int       ldb,
++    rocblas_stride    stride_b,
++    const float*      beta,
++    const ToPub*      c,
++    rocblas_stride    offset_c,
++    rocblas_int       ldc,
++    rocblas_stride    stride_c,
++    ToPub*            d,
++    rocblas_stride    offset_d,
++    rocblas_int       ldd,
++    rocblas_stride    stride_d,
++    rocblas_int       batch_count,
++    rocblas_gemm_algo algo,
++    int32_t           solution_index,
+     rocblas_gemm_flags flags)
+ {
+-    static_assert(sizeof(rocblas_half) == sizeof(__half), "rocblas_half size mismatch");
++    using Ti = typename DevTypeMap<TiPub>::type;
++    using To = typename DevTypeMap<ToPub>::type;
++    static_assert(sizeof(TiPub) == sizeof(Ti) && sizeof(Ti) == 2, "Ti size mismatch");
++    static_assert(sizeof(ToPub) == sizeof(To), "To size mismatch");
++
++    constexpr bool kIsHHS = std::is_same_v<TiPub, rocblas_half> && std::is_same_v<ToPub, rocblas_half>;
+ 
+     const int mode = get_mode();
+     if(mode == 0)
+         return false;
+ 
+     const int arch = handle->getArch();
+-    if(arch != 1030 && arch != 1031 && arch != 1032)
++    if(!is_supported_rdna_arch(arch))
+         return false;
+ 
+-    if(batch_count != 1 || handle->pointer_mode != rocblas_pointer_mode_host
++    if(batch_count <= 0 || batch_count > 65535 || handle->pointer_mode != rocblas_pointer_mode_host
+        || handle->is_device_memory_size_query())
+         return false;
+ 
+@@ -575,21 +1069,17 @@ inline bool try_launch_gemm_ex_f16_hhs(
+         return false;
+ 
+     const bool is_lm_head = (m >= 65536);
+-    if(mode == 1 && !(solution_index == 0 || is_lm_head))
++    if(mode == 1 && kIsHHS && !(solution_index == 0 || is_lm_head))
+         return false;
+-
+-    if(m <= 0 || n <= 0 || k < 128 || (k & 7) != 0)
++    if(mode == 1 && !kIsHHS && solution_index != 0)
+         return false;
+ 
+-    if(n > 16)
++    if(m <= 0 || n <= 0)
+         return false;
+ 
+     if(lda < k || ldb < k || ldc < m || ldd < m)
+         return false;
+ 
+-    if((lda & 7) != 0 || (ldb & 7) != 0)
+-        return false;
+-
+     if(!alpha || !beta || !a || !b || !d)
+         return false;
+ 
+@@ -601,56 +1091,115 @@ inline bool try_launch_gemm_ex_f16_hhs(
+     if(beta_h != 0.0f && !c)
+         return false;
+ 
+-    const auto* dA = reinterpret_cast<const __half*>(a + offset_a);
+-    const auto* dB = reinterpret_cast<const __half*>(b + offset_b);
+-    const auto* dC = (c != nullptr) ? reinterpret_cast<const __half*>(c + offset_c) : nullptr;
+-    auto*       dD = reinterpret_cast<__half*>(d + offset_d);
++    const auto* dA = reinterpret_cast<const Ti*>(a + offset_a);
++    const auto* dB = reinterpret_cast<const Ti*>(b + offset_b);
++    const auto* dC = (c != nullptr) ? reinterpret_cast<const To*>(c + offset_c) : nullptr;
++    auto*       dD = reinterpret_cast<To*>(d + offset_d);
+ 
+-    if(((reinterpret_cast<uintptr_t>(dA) & 15u) != 0u) || ((reinterpret_cast<uintptr_t>(dB) & 15u) != 0u))
++    if(dC == dD && (ldc != ldd || (batch_count > 1 && stride_c != stride_d)))
+         return false;
+ 
+-    if(dC == dD && ldc != ldd)
++    hipStream_t stream = handle->get_stream();
++
++    // ---- Path A: Dense 64x64 double-buffered LDS for fallback-only HS/BB/BS_HPA (n > 16) ----
++    if(n > 16)
++    {
++        if constexpr(kIsHHS)
++        {
++            return false; // Preserve tuned RDNA2 HHS Tensile libraries for n > 16.
++        }
++        else
++        {
++            if(k < 64 || (k & 7) != 0 || (lda & 7) != 0 || (ldb & 7) != 0)
++                return false;
++            if(((reinterpret_cast<uintptr_t>(dA) & 15u) != 0u) || ((reinterpret_cast<uintptr_t>(dB) & 15u) != 0u))
++                return false;
++            if(batch_count > 1 && (((stride_a & 7) != 0) || ((stride_b & 7) != 0)))
++                return false;
++            const dim3 block(256, 1, 1);
++            const dim3 grid(static_cast<unsigned>((m + 127) / 128),
++                            static_cast<unsigned>((n + 63) / 64),
++                            static_cast<unsigned>(batch_count));
++            hipLaunchKernelGGL(
++                (k_dense_64x64_hpa<Ti, To>), grid, block, 0, stream,
++                dA, dB, dC, dD, m, n, k, lda, ldb, ldc, ldd,
++                static_cast<int64_t>(batch_count > 1 ? stride_a : 0),
++                static_cast<int64_t>(batch_count > 1 ? stride_b : 0),
++                static_cast<int64_t>(batch_count > 1 ? stride_c : 0),
++                static_cast<int64_t>(batch_count > 1 ? stride_d : 0),
++                alpha_h, beta_h);
++            if(get_log_enabled())
++            {
++                static std::atomic<uint64_t> counter{0};
++                const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
++                if(id < 128 || (id & 1023u) == 0u)
++                {
++                    std::fprintf(stderr,
++                                 "[strata-rocblas-dense64] #%llu arch=%d m=%d n=%d k=%d b=%d sol=%d\n",
++                                 static_cast<unsigned long long>(id), arch, (int)m, (int)n, (int)k, (int)batch_count, (int)solution_index);
++                }
++            }
++            return true;
++        }
++    }
++
++    // ---- Path B: Skinny-M (n <= 16) ----
++    if(k < 128 || (k & 7) != 0 || (lda & 7) != 0 || (ldb & 7) != 0)
++        return false;
++    if(((reinterpret_cast<uintptr_t>(dA) & 15u) != 0u) || ((reinterpret_cast<uintptr_t>(dB) & 15u) != 0u))
++        return false;
++    if(batch_count > 1 && (((stride_a & 7) != 0) || ((stride_b & 7) != 0)))
+         return false;
+ 
+-    // Ensure 32-bit byte-size MUBUF descriptors cannot overflow.
+-    const uint64_t k_bytes = static_cast<uint64_t>(k) * sizeof(__half);
+-    const uint64_t b_span  = static_cast<uint64_t>(n - 1) * static_cast<uint64_t>(ldb) * sizeof(__half) + k_bytes;
++    const uint64_t k_bytes = static_cast<uint64_t>(k) * sizeof(Ti);
++    const uint64_t b_span  = static_cast<uint64_t>(n - 1) * static_cast<uint64_t>(ldb) * sizeof(Ti) + k_bytes;
+     if(k_bytes >= (1ULL << 32) || b_span >= (1ULL << 32))
+         return false;
+ 
+-    hipStream_t stream = handle->get_stream();
+-    int         used_sk = 1;
+-    bool        launched = false;
+-
+-    if(is_lm_head)
++    // Byte-working-set L2 streaming policy (fixes 50/300 cold-DRAM slc=0 cliff with 0% warm loss).
++    const uint64_t l2_bytes = handle->device_properties.l2CacheSize
++                                  ? static_cast<uint64_t>(handle->device_properties.l2CacheSize)
++                                  : ((arch == 1030 || arch == 1031) ? (4ULL << 20) : (2ULL << 20));
++    const uint64_t work_bytes = static_cast<uint64_t>(m) * static_cast<uint64_t>(k) * sizeof(Ti);
++    const bool     use_slc    = (work_bytes > l2_bytes);
++
++    const int64_t sa = (batch_count > 1) ? static_cast<int64_t>(stride_a) : 0;
++    const int64_t sb = (batch_count > 1) ? static_cast<int64_t>(stride_b) : 0;
++    const int64_t sc = (batch_count > 1) ? static_cast<int64_t>(stride_c) : 0;
++    const int64_t sd = (batch_count > 1) ? static_cast<int64_t>(stride_d) : 0;
++
++    int  used_sk  = 1;
++    bool launched = false;
++    if(use_slc)
+     {
+-        launched = dispatch_direct_slc(n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++        launched = dispatch_direct_rdna<Ti, To, true>(
++            n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, sa, sb, sc, sd, batch_count, alpha_h, beta_h, stream);
+     }
+     else
+     {
+-        const int sk = choose_split_k(m, k);
++        const int sk = choose_split_k(handle, m, k, batch_count);
+         if(sk > 1)
+         {
+-            const size_t bytes = static_cast<size_t>(sk) * static_cast<size_t>(n)
+-                                 * static_cast<size_t>(m) * sizeof(float);
++            const size_t bytes = static_cast<size_t>(batch_count) * static_cast<size_t>(sk)
++                                 * static_cast<size_t>(n) * static_cast<size_t>(m) * sizeof(float);
+             auto w_mem = handle->device_malloc(bytes);
+             if(w_mem)
+             {
+                 auto* dPartials = static_cast<float*>(static_cast<void*>(w_mem));
+-                launched = dispatch_splitk_noslc(
+-                    n, dA, dB, dC, dD, dPartials, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, sk, stream);
++                launched        = dispatch_splitk_rdna<Ti, To>(
++                    n, dA, dB, dC, dD, dPartials, m, k, lda, ldb, ldc, ldd, sa, sb, sc, sd, batch_count, alpha_h, beta_h, sk, stream);
+                 used_sk = sk;
+             }
+             else
+             {
+-                launched = dispatch_direct_noslc(
+-                    n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++                launched = dispatch_direct_rdna<Ti, To, false>(
++                    n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, sa, sb, sc, sd, batch_count, alpha_h, beta_h, stream);
+             }
+         }
+         else
+         {
+-            launched = dispatch_direct_noslc(
+-                n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++            launched = dispatch_direct_rdna<Ti, To, false>(
++                n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, sa, sb, sc, sd, batch_count, alpha_h, beta_h, stream);
+         }
+     }
+ 
+@@ -661,28 +1210,101 @@ inline bool try_launch_gemm_ex_f16_hhs(
+         if(id < 256 || (id & 1023u) == 0u)
+         {
+             std::fprintf(stderr,
+-                         "[strata-rocblas-skinny-m] #%llu mode=%d arch=%d m=%d n=%d k=%d "
+-                         "lda=%d ldb=%d ldc=%d ldd=%d alpha=%.4g beta=%.4g sol=%d algo=%d slc=%d sk=%d\n",
+-                         static_cast<unsigned long long>(id),
+-                         mode,
+-                         arch,
+-                         static_cast<int>(m),
+-                         static_cast<int>(n),
+-                         static_cast<int>(k),
+-                         static_cast<int>(lda),
+-                         static_cast<int>(ldb),
+-                         static_cast<int>(ldc),
+-                         static_cast<int>(ldd),
+-                         static_cast<double>(alpha_h),
+-                         static_cast<double>(beta_h),
+-                         static_cast<int>(solution_index),
+-                         static_cast<int>(algo),
+-                         is_lm_head ? 1 : 0,
+-                         used_sk);
++                         "[strata-rocblas-skinny-m-v3] #%llu mode=%d arch=%d m=%d n=%d k=%d b=%d "
++                         "sol=%d algo=%d slc=%d sk=%d\n",
++                         static_cast<unsigned long long>(id), mode, arch, (int)m, (int)n, (int)k, (int)batch_count,
++                         (int)solution_index, (int)algo, use_slc ? 1 : 0, used_sk);
+         }
+     }
+-
+     return launched;
+ }
+ 
++// Pointer-Array Batched entry point (rocblas_gemm_batched_ex, n <= 8).
++template <typename TiPub, typename ToPub>
++inline bool try_launch_gemm_batched_ex_rdna(
++    rocblas_handle      handle,
++    rocblas_operation   trans_a,
++    rocblas_operation   trans_b,
++    rocblas_int         m,
++    rocblas_int         n,
++    rocblas_int         k,
++    const float*        alpha,
++    const TiPub* const* a,
++    rocblas_stride      offset_a,
++    rocblas_int         lda,
++    const TiPub* const* b,
++    rocblas_stride      offset_b,
++    rocblas_int         ldb,
++    const float*        beta,
++    const ToPub* const* c,
++    rocblas_stride      offset_c,
++    rocblas_int         ldc,
++    ToPub* const*       d,
++    rocblas_stride      offset_d,
++    rocblas_int         ldd,
++    rocblas_int         batch_count,
++    rocblas_gemm_algo   algo,
++    int32_t             solution_index,
++    rocblas_gemm_flags  flags)
++{
++    using Ti = typename DevTypeMap<TiPub>::type;
++    using To = typename DevTypeMap<ToPub>::type;
++    static_assert(sizeof(TiPub) == sizeof(Ti) && sizeof(Ti) == 2, "Ti size mismatch");
++    static_assert(sizeof(ToPub) == sizeof(To), "To size mismatch");
++
++    const int mode = get_mode();
++    if(mode == 0)
++        return false;
++
++    const int arch = handle->getArch();
++    if(!is_supported_rdna_arch(arch))
++        return false;
++
++    if(batch_count <= 0 || batch_count > 65535 || handle->pointer_mode != rocblas_pointer_mode_host
++       || handle->is_device_memory_size_query())
++        return false;
++
++    if(trans_a != rocblas_operation_transpose || trans_b != rocblas_operation_none)
++        return false;
++
++    if((flags & (rocblas_gemm_flags_check_solution_index | rocblas_gemm_flags_stochastic_rounding)) != 0)
++        return false;
++
++    if(mode == 1 && solution_index != 0)
++        return false;
++
++    if(m <= 0 || n <= 0 || n > 8 || k < 128 || (k & 7) != 0 || (lda & 7) != 0 || (ldb & 7) != 0)
++        return false;
++
++    if(lda < k || ldb < k || ldc < m || ldd < m)
++        return false;
++
++    if(!alpha || !beta || !a || !b || !d)
++        return false;
++
++    const float alpha_h = *alpha;
++    const float beta_h  = *beta;
++    if(alpha_h == 0.0f || !std::isfinite(alpha_h) || !std::isfinite(beta_h))
++        return false;
++    if(beta_h != 0.0f && !c)
++        return false;
++
++    const uint64_t k_bytes = static_cast<uint64_t>(k) * sizeof(Ti);
++    const uint64_t b_span  = static_cast<uint64_t>(n - 1) * static_cast<uint64_t>(ldb) * sizeof(Ti) + k_bytes;
++    if(k_bytes >= (1ULL << 32) || b_span >= (1ULL << 32))
++        return false;
++
++    const auto* const* dA_arr = reinterpret_cast<const Ti* const*>(a);
++    const auto* const* dB_arr = reinterpret_cast<const Ti* const*>(b);
++    const auto* const* dC_arr = (c != nullptr) ? reinterpret_cast<const To* const*>(c) : nullptr;
++    auto* const*       dD_arr = reinterpret_cast<To* const*>(d);
++
++    (void)algo;
++    return dispatch_ptr_batched_rdna<Ti, To>(
++        n, dA_arr, dB_arr, dC_arr, dD_arr,
++        static_cast<int64_t>(offset_a), static_cast<int64_t>(offset_b),
++        static_cast<int64_t>(offset_c), static_cast<int64_t>(offset_d),
++        m, k, lda, ldb, ldc, ldd, batch_count, alpha_h, beta_h, handle->get_stream());
++}
++
+ } // namespace strata::rocblas_skinny_m

@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
+
+from strata_cli.launch.harness_registry import PI_FILE, PI_UPSERT, merge_registry, pi_models_all, pi_registry, registry_counts
 
 PLACEHOLDER_KEY = "strata-local"      # the tested configs' placeholder when the server has no key (not a secret)
 OUTPUT_CAP = 4096                     # the output cap every tested config used
@@ -68,6 +71,9 @@ class FileSpec:
     kind: str                          # json | toml | yaml | text
     make: Callable[[Target], str]
     merge: bool = False                # json only: merge into an existing file instead of replacing it
+    make_all: Callable[[list[Target]], str] | None = None     # the same file holding every preset (connect --all-models); None: it holds one model
+    upsert_by: tuple[str, ...] | None = None                  # json + merge: the path of a list whose dicts are matched by `id` instead of replaced
+    publish: Callable[[Target, str | Path | None], str] | None = None   # what the serve writes by itself (the registry alone, never a person's settings)
 
 
 @dataclass
@@ -130,32 +136,45 @@ def _display_name(t: Target) -> str:
     return "Qwen3.8-Flash-Next (Strata, local)"
 
 
-def opencode_file(t: Target) -> str:
+def _opencode_model(t: Target) -> dict:
     efforts = (["low", "high", "max"] if _is_nemochonk(t)
                else ["low", "medium", "high", "xhigh"] if _is_glimmer(t)
                else ["low", "medium", "high"])
-    return _j({"$schema": "https://opencode.ai/config.json", "model": f"strata/{t.model}",
-               "compaction": {"auto": True, "buffer": max(1024, t.input_limit - compact_at(t))},
-               "share": "disabled",
-               "providers": {"strata": {"package": "@opencode/ai/providers/openai-compatible", "name": "Strata (local)",
-                                        "settings": {"baseURL": t.base, "apiKey": t.key},
-                                        "models": {t.model: {
-                                            "name": _display_name(t),
-                                            "type": "chat",
-                                            "capabilities": {
-                                                "tools": True,
-                                                "input": ["text"],
-                                                "output": ["text"],
-                                                "reasoning": {"supported": not _is_inkling(t), "effort": efforts,
-                                                              "toggle": not _is_inkling(t)},
-                                            },
-                                            "compatibility": {"reasoningField": "reasoning_content"},
-                                            "variants": [
-                                                {"id": "low", "settings": {"reasoningEffort": "low"}, "body": {"reasoning_budget_tokens": 2048}},
-                                                {"id": "none", "body": {"reasoning_effort": "none"}},
-                                                {"id": "budget", "body": {"reasoning_budget_tokens": 4096}},
-                                            ],
-                                            "limit": {"context": t.context, "input": t.input_limit, "output": t.output_cap}}}}}})
+    return {"name": _display_name(t),
+            "type": "chat",
+            "capabilities": {
+                "tools": True,
+                "input": ["text"],
+                "output": ["text"],
+                "reasoning": {"supported": not _is_inkling(t), "effort": efforts,
+                              "toggle": not _is_inkling(t)},
+            },
+            "compatibility": {"reasoningField": "reasoning_content"},
+            "variants": [
+                {"id": "low", "settings": {"reasoningEffort": "low"}, "body": {"reasoning_budget_tokens": 2048}},
+                {"id": "none", "body": {"reasoning_effort": "none"}},
+                {"id": "budget", "body": {"reasoning_budget_tokens": 4096}},
+            ],
+            "limit": {"context": t.context, "input": t.input_limit, "output": t.output_cap}}
+
+
+def _opencode_doc(ts: list[Target]) -> dict:
+    """OpenCode's config for one server (the first target names the default model) listing every target under provider strata."""
+    t = ts[0]
+    return {"$schema": "https://opencode.ai/config.json", "model": f"strata/{t.model}",
+            "compaction": {"auto": True, "buffer": max(1024, t.input_limit - compact_at(t))},
+            "share": "disabled",
+            "providers": {"strata": {"package": "@opencode/ai/providers/openai-compatible", "name": "Strata (local)",
+                                     "settings": {"baseURL": t.base, "apiKey": t.key},
+                                     "models": {x.model: _opencode_model(x) for x in ts}}}}
+
+
+def opencode_file(t: Target) -> str:
+    return _j(_opencode_doc([t]))
+
+
+def opencode_file_all(ts: list[Target]) -> str:
+    return _j(_opencode_doc(ts))
 
 
 def codex_file(t: Target) -> str:
@@ -184,22 +203,37 @@ def claude_file(t: Target) -> str:
     return _j({"env": claude_env(t)})
 
 
-def omp_models(t: Target) -> str:
-    if _is_inkling(t):
-        return ("providers:\n  strata:\n    baseUrl: " + t.base + "\n    api: openai-completions\n    auth: none\n    compat:\n"
-                "      supportsDeveloperRole: false\n    models:\n      - id: " + t.model + "\n        name: " + _display_name(t) + "\n"
-                "        reasoning: false\n        input: [text]\n        contextWindow: " + str(t.context) + "\n        maxTokens: " + str(t.output_cap) + "\n"
-                "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}\n")
+def _omp_model_lines(t: Target) -> list[str]:
+    """One model as omp's models.yml lists it under providers.strata.models: the `- id:` line and the ones under it, two spaces in."""
     efforts = ("[high, max]" if _is_hy4(t)
                else "[low, high, max]" if _is_nemochonk(t)
                else "[low, medium, high, xhigh]" if _is_glimmer(t)
                else "[minimal, low, medium, high]")
     default_level = "xhigh" if _is_glimmer(t) else ("high" if (_is_hy4(t) or _is_nemochonk(t)) else "medium")
-    return ("providers:\n  strata:\n    baseUrl: " + t.base + "\n    api: openai-completions\n    auth: none\n    compat:\n"
-            "      supportsDeveloperRole: false\n    models:\n      - id: " + t.model + "\n        name: " + _display_name(t) + "\n"
-            "        reasoning: true\n        input: [text]\n        contextWindow: " + str(t.context) + "\n        maxTokens: " + str(t.output_cap) +
-            f"\n        thinking:\n          mode: effort\n          efforts: {efforts}\n          defaultLevel: {default_level}\n"
-            "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}\n")
+    if _is_inkling(t):
+        return ["- id: " + t.model, "  name: " + _display_name(t), "  reasoning: false", "  input: [text]",
+                "  contextWindow: " + str(t.context), "  maxTokens: " + str(t.output_cap),
+                "  cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}"]
+    return ["- id: " + t.model, "  name: " + _display_name(t), "  reasoning: true", "  input: [text]",
+            "  contextWindow: " + str(t.context), "  maxTokens: " + str(t.output_cap),
+            "  thinking:", "    mode: effort", f"    efforts: {efforts}", f"    defaultLevel: {default_level}",
+            "  cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}"]
+
+
+def _omp_models_doc(ts: list[Target]) -> str:
+    lines = ["providers:", "  strata:", "    baseUrl: " + ts[0].base, "    api: openai-completions", "    auth: none", "    compat:",
+             "      supportsDeveloperRole: false", "    models:"]
+    for t in ts:
+        lines += ["      " + line for line in _omp_model_lines(t)]
+    return "\n".join(lines) + "\n"
+
+
+def omp_models(t: Target) -> str:
+    return _omp_models_doc([t])
+
+
+def omp_models_all(ts: list[Target]) -> str:
+    return _omp_models_doc(ts)
 
 
 def omp_config(t: Target) -> str:
@@ -235,14 +269,28 @@ def hermes_file(t: Target) -> str:
             "\ncompression:\n  enabled: true\n  threshold_tokens: " + str(compact_at(t)) + "\nauxiliary:\n  compression:\n    context_length: 65536\n")
 
 
-def openclaw_file(t: Target) -> str:
-    return _j({"models": {"mode": "merge", "providers": {"strata": {
+def _openclaw_model(t: Target) -> dict:
+    return {"id": t.model, "name": f"{t.model} (Strata)", "contextWindow": t.context,
+            "contextTokens": int(t.context * 23192 / 32768), "maxTokens": t.output_cap, "reasoning": not _is_inkling(t), "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
+
+
+def _openclaw_doc(ts: list[Target]) -> dict:
+    """OpenClaw's config for one server (the first target is the agent's primary model) listing every target under provider strata."""
+    t = ts[0]
+    return {"models": {"mode": "merge", "providers": {"strata": {
         "baseUrl": t.base, "apiKey": t.key, "api": "openai-completions",
-        "models": [{"id": t.model, "name": f"{t.model} (Strata)", "contextWindow": t.context,
-                    "contextTokens": int(t.context * 23192 / 32768), "maxTokens": t.output_cap, "reasoning": not _is_inkling(t), "input": ["text"],
-                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}},
+        "models": [_openclaw_model(x) for x in ts]}}},
         "agents": {"defaults": {"model": {"primary": f"strata/{t.model}"},
-                                "compaction": {"enabled": True, "notifyUser": True, "keepRecentTokens": 4000}}}})
+                                "compaction": {"enabled": True, "notifyUser": True, "keepRecentTokens": 4000}}}}
+
+
+def openclaw_file(t: Target) -> str:
+    return _j(_openclaw_doc([t]))
+
+
+def openclaw_file_all(ts: list[Target]) -> str:
+    return _j(_openclaw_doc(ts))
 
 
 def _limits_opencode(t: Target) -> list[str]:
@@ -313,7 +361,8 @@ def _limits_dsh(t: Target) -> list[str]:
 
 HARNESSES: list[Harness] = [
     Harness("opencode", "OpenCode", "chat + tools", tested="opencode 2.2.3",
-            files=[FileSpec("~/.config/opencode/opencode.json", "json", opencode_file, merge=True)], limits=_limits_opencode,
+            files=[FileSpec("~/.config/opencode/opencode.json", "json", opencode_file, merge=True, make_all=opencode_file_all)],
+            limits=_limits_opencode,
             run='opencode run "your task"', install="npm i -g opencode-ai"),
     Harness("codex", "Codex CLI", "responses + tools", tested="codex-cli 0.163.0",
             files=[FileSpec("~/.codex/config.toml", "toml", codex_file)], env=lambda t: {"STRATA_API_KEY": t.key}, limits=_limits_codex,
@@ -325,10 +374,11 @@ HARNESSES: list[Harness] = [
             files=[FileSpec("~/.cline/strata-provider.json", "json", cline_file, merge=True)], limits=_limits_cline,
             install="Install Cline in VS Code (saoudrizwan.claude-dev)"),
     Harness("omp", "oh-my-pi (omp)", "chat + tools", tested="omp 18.11.2",
-            files=[FileSpec("~/.omp/agent/models.yml", "yaml", omp_models), FileSpec("~/.omp/agent/config.yml", "yaml", omp_config)],
+            files=[FileSpec("~/.omp/agent/models.yml", "yaml", omp_models, make_all=omp_models_all),
+                   FileSpec("~/.omp/agent/config.yml", "yaml", omp_config)],
             limits=_limits_omp, run='omp -p "your task"', install="curl -fsSL https://omp.sh/install | sh", aliases=("oh-my-pi",)),
     Harness("pi", "pi (pi.dev)", "chat + tools", tested="pi 0.74.2",
-            files=[FileSpec("~/.pi/agent/models.json", "json", pi_models, merge=True),
+            files=[FileSpec(PI_FILE, "json", pi_models_all, merge=True, upsert_by=PI_UPSERT, publish=pi_registry),
                    FileSpec("~/.pi/agent/settings.json", "json", pi_settings, merge=True)],
             env=lambda t: {"PI_SKIP_VERSION_CHECK": "1"}, limits=_limits_pi, run='pi -p "your task"',
             install="npm install -g @earendil-works/pi-coding-agent"),
@@ -336,7 +386,8 @@ HARNESSES: list[Harness] = [
             files=[FileSpec("~/.hermes/config.yaml", "yaml", hermes_file)], env=lambda t: {"OPENAI_API_KEY": t.key},
             limits=_limits_hermes, run='hermes chat -Q --yolo -q "your task"', aliases=("hermes-agent",)),
     Harness("openclaw", "OpenClaw", "chat + tools", tested="OpenClaw 2026.10.4",
-            files=[FileSpec("~/.openclaw/openclaw.json", "json", openclaw_file, merge=True)], limits=_limits_openclaw,
+            files=[FileSpec("~/.openclaw/openclaw.json", "json", openclaw_file, merge=True, make_all=openclaw_file_all)],
+            limits=_limits_openclaw,
             run='openclaw agent --local --agent main --session-id demo --thinking low -m "your task"', install="npm install -g openclaw (Node 24.16+)"),
     Harness("deepseek-harness", "DeepSeek Harness", "the Strata app", tested="DSH 0.2.1-alpha.3", built_in=True,
             limits=_limits_dsh, aliases=("deepseek", "dsh")),
@@ -368,9 +419,17 @@ def target(url: str, key: str | None, model: str, context: int | None = None) ->
     return Target(url=server_root(url), key=key or PLACEHOLDER_KEY, model=model or "strata", context=int(context or 32768))
 
 
+def file_spec(f: FileSpec, t: Target) -> dict:
+    """One rendered file as write_file takes it: `upsert` is present only for a file whose list is matched by id (the catalog: add-only)."""
+    out = {"path": f.path, "kind": f.kind, "merge": f.merge, "text": f.make(t)}
+    if f.upsert_by:
+        out["upsert"] = list(f.upsert_by)
+    return out
+
+
 def render(h: Harness, t: Target) -> dict:
     """What to show or write for this harness: files with their text, environment lines, the limits in plain words."""
-    files = [{"path": f.path, "kind": f.kind, "merge": f.merge, "text": f.make(t)} for f in h.files]
+    files = [file_spec(f, t) for f in h.files]
     return {"harness": h.id, "title": h.title, "speaks": h.speaks, "status": h.status, "files": files,
             "env": h.env(t) if h.env else {}, "limits": h.limits(t) if h.limits else [], "run": h.run, "install": h.install,
             "tested": h.tested}
@@ -385,18 +444,39 @@ def write_file(spec: dict, *, backup: bool = True, if_unchanged: bool = False, d
     keys it already had (the new ones win on the same key). With `if_unchanged`, a file that already holds exactly the text this
     call would write (after the merge) is left alone: no write, no backup, action `unchanged`. With `dry_run`, nothing on disk is
     created or modified and the planned action is returned (`would_create`, `would_merge`, `would_replace`, or `unchanged`).
-    Returns {path, backup, action}."""
+    A JSON file with `upsert` (the path of one provider's model list) merges that list by `id` instead of replacing it - added,
+    updated and unchanged entries are counted in the result, nothing is ever removed (`kept_ids` names what no incoming entry
+    carried, `differs_ids` an entry left as it is because `upsert_update` was not set) - and it is written in the hand-made registry's
+    spelling (UTF-8 as it is, not escaped). Returns {path, backup, action[, models, added, updated, unchanged, kept_ids, differs_ids]}."""
     path = expand(spec["path"])
     existed = path.is_file()
     text = spec["text"]
+    keys = spec.get("upsert")
+    counts = {"models": 0, "added": 0, "updated": 0, "unchanged": 0, "kept_ids": [], "differs_ids": []} if keys else None
     if existed and spec.get("merge") and spec["kind"] == "json":
         try:
             old = json.loads(path.read_text(encoding="utf-8-sig"))
-            merged = _merge(old, json.loads(text))
-            _keep_output_cap(old, merged)
-            text = json.dumps(merged, indent=2)
+            new = json.loads(text)
+            if keys:
+                merged, counts = merge_registry(old, new, keys, update=bool(spec.get("upsert_update")))
+                text = json.dumps(merged, indent=2, ensure_ascii=False)
+            else:
+                merged = merge(old, new)
+                _keep_output_cap(old, merged)
+                text = json.dumps(merged, indent=2)
         except ValueError:
             pass                                    # an old file that is not JSON is replaced (a backup is made below)
+    if counts is not None and not counts["models"]:  # a new file (or one that was not JSON): every entry is new
+        try:
+            counts.update(registry_counts(json.loads(text), keys))
+        except ValueError:
+            pass
+    if keys:                                        # a registry is spelled the same way whether it was merged or just created
+        try:
+            text = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+        except ValueError:
+            pass
+    extra = counts or {}
     final = text if text.endswith("\n") else text + "\n"
     if existed and if_unchanged:
         # the comparison is against the FINAL bytes, after the merge: a merged write that reproduces the file byte for byte is a no-op, and a
@@ -409,13 +489,14 @@ def write_file(spec: dict, *, backup: bool = True, if_unchanged: bool = False, d
                         os.chmod(path, 0o600)       # left as it is, but private like a written one: it can hold the API key
                     except OSError:
                         pass
-                return {"path": str(path), "backup": None, "action": "unchanged"}
+                return {"path": str(path), "backup": None, "action": "unchanged", **extra}
         except OSError:
             pass                                    # a file we cannot read is not a file we can promise is unchanged
     bak = path.with_name(path.name + ".strata-bak-" + time.strftime("%Y%m%d-%H%M%S")) if existed and backup else None
     action = "merged" if existed and spec.get("merge") and spec["kind"] == "json" else ("replaced" if existed else "created")
     if dry_run:
-        return {"path": str(path), "backup": str(bak) if bak else None, "action": "would_" + action.rstrip("d") if action != "merged" else "would_merge"}
+        return {"path": str(path), "backup": str(bak) if bak else None, "action": "would_" + action.rstrip("d") if action != "merged" else "would_merge",
+                **extra}
     path.parent.mkdir(parents=True, exist_ok=True)
     if bak is not None:
         shutil.copy2(path, bak)
@@ -424,7 +505,7 @@ def write_file(spec: dict, *, backup: bool = True, if_unchanged: bool = False, d
         os.chmod(path, 0o600)                       # it can hold the API key
     except OSError:
         pass
-    return {"path": str(path), "backup": str(bak) if bak else None, "action": action}
+    return {"path": str(path), "backup": str(bak) if bak else None, "action": action, **extra}
 
 
 def _keep_output_cap(old, merged) -> None:
@@ -448,14 +529,24 @@ def _keep_output_cap(old, merged) -> None:
         merged["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = was_env
 
 
-def _merge(old, new):
+def merge(old, new):
     if isinstance(old, dict) and isinstance(new, dict):
         out = dict(old)
         for k, v in new.items():
-            out[k] = _merge(old[k], v) if k in old else v
+            out[k] = merge(old[k], v) if k in old else v
         return out
     return new
 
 
 def mask(text: str, key: str) -> str:
     return text.replace(key, key[:10] + "•" * 8) if key and key != PLACEHOLDER_KEY else text
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m strata_cli.launch.harness publish-served|publish ...` still works: the CLI lives in harness_registry."""
+    from strata_cli.launch.harness_registry import main as registry_main
+    return registry_main(argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

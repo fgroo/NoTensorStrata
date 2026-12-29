@@ -1,5 +1,5 @@
 // tests/hip/glimmer_iq2xxs_test.cpp - the IQ2_XXS (GGML type 16) Wave32 decode kernel of the glimmer engine
-// (src/glimmer/glimmer_iq2xxs.cuh) on the real card.  Modelled on tests/hip/nvfp4_rdna2.cpp.  Compile-only on 23.12.2026 (no GPU
+// (src/glimmer15/glimmer_iq2xxs.cuh) on the real card.  Modelled on tests/hip/nvfp4_rdna2.cpp.  Compile-only on 23.12.2026 (no GPU
 // was used for the kernel's development); the run gates are below, the lead runs them:
 //
 //   (1) dequant: 16 super-blocks whose 512 index slots cover every one of the 256 iq2xxs_grid codes twice and whose 128
@@ -29,7 +29,7 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 
-#include "glimmer/glimmer_iq2xxs.cuh"
+#include "glimmer15/glimmer_iq2xxs.cuh"
 
 using namespace strata::glimmer::iq2xxs;
 

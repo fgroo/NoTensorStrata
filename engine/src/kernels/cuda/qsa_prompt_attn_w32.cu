@@ -448,9 +448,20 @@ __device__ __forceinline__ uint32_t h2_to_u32(nvfp4::fp16x2_t v) {
 enum class W32KvMode { Fp16, Nvfp4, Int8 };
 
 __device__ __forceinline__ nvfp4::fp16x2_t i8x2_to_fp16x2(uint32_t w) {
-    const int a = static_cast<int8_t>(w & 0xffu);
-    const int b = static_cast<int8_t>((w >> 8) & 0xffu);
+#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
+    defined(__gfx1010__) || defined(__gfx1011__) || defined(__gfx1012__)
+    uint32_t lo, hi;
+    asm("v_cvt_f16_i16_sdwa %0, sext(%2) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0\n\t"
+        "v_cvt_f16_i16_sdwa %1, sext(%2) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1\n\t"
+        "v_pack_b32_f16 %0, %0, %1"
+        : "=&v"(lo), "=&v"(hi)
+        : "v"(w));
+    return nvfp4::u32_to_fp16x2(lo);
+#else
+    const int16_t a = static_cast<int16_t>(static_cast<int8_t>(w & 0xffu));
+    const int16_t b = static_cast<int16_t>(static_cast<int8_t>((w >> 8) & 0xffu));
     return (nvfp4::fp16x2_t){static_cast<_Float16>(a), static_cast<_Float16>(b)};
+#endif
 }
 
 // QPACK (L1' of docs/dev-log/attend-plan/PLAN.md 4d): the NVFP4 scores with Q pre-packed per 16-dim group in VGPR.
@@ -645,16 +656,13 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                 for (int g64 = 0; g64 < HD / 64; ++g64) {
                     const float sc = __half2float(__ushort_as_half(__ldg(srow + g64)));
                     const u32x4* kp = reinterpret_cast<const u32x4*>(krow + g64 * 64);
-                    u32x4 kc[4];
-                    ldK(kp, kc);
-                    wait_loads(kc);
                     float acc_g[G];
 #pragma unroll
                     for (int h = 0; h < G; ++h) acc_g[h] = 0.0f;
-#pragma unroll
+#pragma unroll 1
                     for (int c16 = 0; c16 < 4; ++c16) {
                         const int qbase = g64 * 32 + c16 * 8;
-                        const u32x4 kw = kc[c16];
+                        const u32x4 kw = kp[c16];
                         nvfp4::fp16x2_t k2[8];
                         k2[0] = i8x2_to_fp16x2(kw[0]);
                         k2[1] = i8x2_to_fp16x2(kw[0] >> 16);
@@ -666,7 +674,8 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                         k2[7] = i8x2_to_fp16x2(kw[3] >> 16);
 #pragma unroll
                         for (int h = 0; h < G; ++h) {
-                            const int qn = h * (HD / 2) + qbase + after(acc_g[h]);
+                            const int zb = h ? (after(acc_g[h - 1]) << 2) : (c16 ? (after_all<G>(acc_g) << 2) : 0);
+                            const int qn = h * (HD / 2) + qbase + zb;
                             const uint4 qa = *reinterpret_cast<const uint4*>(qb + qn);
                             const uint4 qb4 = *reinterpret_cast<const uint4*>(qb + qn + 4);
                             float a = acc_g[h];
@@ -690,17 +699,17 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                 if constexpr (QPACK) {
                     score_row_qpack(kp, sp, s);
                 } else {
-                const uint32_t sc_a = sp[0], sc_b = sp[1], sc_c = sp[2], sc_d = sp[3];
-                auto run64 = [&](const u32x4& ka, const u32x4& kb, uint32_t sc4, int base_g) {
+#pragma unroll 1
+                for (int g64 = 0; g64 < 4; ++g64) {
+                    const uint32_t sc4 = sp[g64];
+                    const u32x4 ka = kp[g64 * 2 + 0];
+                    const u32x4 kb = kp[g64 * 2 + 1];
+                    const int base_g = g64 * 4;
                     score_g16_nvfp4(ka[0], ka[1], nvfp4::nvfp4_ue4m3_to_f32(sc4),       (base_g + 0) * 8, s);
                     score_g16_nvfp4(ka[2], ka[3], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 8),  (base_g + 1) * 8, s);
                     score_g16_nvfp4(kb[0], kb[1], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 16), (base_g + 2) * 8, s);
                     score_g16_nvfp4(kb[2], kb[3], nvfp4::nvfp4_ue4m3_to_f32(sc4 >> 24), (base_g + 3) * 8, s);
-                };
-                { u32x4 ka = kp[0], kb = kp[1]; run64(ka, kb, sc_a, 0); }
-                { u32x4 ka = kp[2], kb = kp[3]; run64(ka, kb, sc_b, 4); }
-                { u32x4 ka = kp[4], kb = kp[5]; run64(ka, kb, sc_c, 8); }
-                { u32x4 ka = kp[6], kb = kp[7]; run64(ka, kb, sc_d, 12); }
+                }
                 }
             } else {
                 const u32x4* krow = reinterpret_cast<const u32x4*>(p.k_pool + (size_t) r * HD);
@@ -771,14 +780,15 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
         }
         __syncwarp();
         const int active = 32 - __clz(valid);
+        constexpr int VP_M = (MODE == W32KvMode::Int8) ? 2 : VP;
 #pragma unroll 1
-        for (int c = 0; c < active; c += VP) {
-            u32x4 vd[VP];
-            uint32_t vnib[VP];
-            uint2 vq8[VP];
-            nvfp4::fp16x2_t vsc[VP];
+        for (int c = 0; c < active; c += VP_M) {
+            u32x4 vd[VP_M];
+            uint32_t vnib[VP_M];
+            uint2 vq8[VP_M];
+            nvfp4::fp16x2_t vsc[VP_M];
 #pragma unroll
-            for (int j = 0; j < VP; ++j) {
+            for (int j = 0; j < VP_M; ++j) {
                 const int rc = __builtin_amdgcn_readlane(r, c + j);
                 if constexpr (MODE == W32KvMode::Int8) {
                     vq8[j] = make_uint2(0u, 0u);
@@ -803,7 +813,7 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                 }
             }
 #pragma unroll
-            for (int j = 0; j < VP; j += 2) {
+            for (int j = 0; j < VP_M; j += 2) {
                 const int pair_idx = (c + j) >> 1;
                 uint32_t pw[G];
 #pragma unroll

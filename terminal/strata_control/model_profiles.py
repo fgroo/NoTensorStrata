@@ -126,7 +126,7 @@ _CANONICAL_SAMPLING_AND_THINKING: dict[str, dict[str, Any]] = {
             "maximum": "max",
         },
     },
-    "ink": {
+    "inkling2mini": {
         "sampling": {
             "temperature": 1.0,
             "top_p": 1.0,
@@ -185,6 +185,8 @@ def recommend_kv_format(family: str, gpu: Any) -> str | None:
     if norm == "q40":
         return "fp8" if getattr(gpu, "supports_fp8_kv", False) else "nvfp4"
     if norm == "q38":
+        if str(getattr(gpu, "family", "") or "").lower() == "rdna2" and not bool(getattr(gpu, "is_uma", False)):
+            return "nvfp4"
         return "fp16"
     if norm == "glimmer15":
         is_uma = bool(getattr(gpu, "is_uma", False))
@@ -242,6 +244,25 @@ def _resolve_tuning_path(
     if fam in ("rdna2", "cdna"):
         return tbl
     return None
+
+
+def resolve_active_tuning_dir(repo_root: Path, explicit_therock_root: str | None = None) -> Path:
+    """Prefer the active TheRock sha16 V2 table dir, falling back to terminal/tools/hip."""
+    from . import tune_hermetic
+    root = Path(repo_root)
+    try:
+        ident = tune_hermetic.active_rocblas_identity(
+            explicit_root=explicit_therock_root or None,
+            repo_root=root,
+        )
+        if ident.tables_dir.is_dir() and any(p.suffix == ".txt" for p in ident.tables_dir.iterdir() if p.is_file()):
+            return ident.tables_dir
+    except Exception:
+        pass
+    cur = root / "therock" / "tables" / "current"
+    if cur.is_dir() and any(p.suffix == ".txt" for p in cur.iterdir() if p.is_file()):
+        return cur
+    return root / "terminal" / "tools" / "hip"
 
 
 def _windows_wddm_budget_off(gpu: Any, eff_os: str) -> bool:
@@ -321,8 +342,10 @@ def recommend_family_env(
             if gpu_family == "rdna4":
                 env["STRATA_SH_STREAM"] = "0"
         if eff_os == "windows" and is_hip:
+            # STRATA_VERIFY_ASYNC_LAUNCH=1 caused 0x119 BSODs on RX 6800M (gfx1031) WDDM
+            # (Kickskii/Strata-gfx1031-fork, MIT); keep it off on RDNA1/2.
             env.update({
-                "STRATA_VERIFY_ASYNC_LAUNCH": "1",
+                "STRATA_VERIFY_ASYNC_LAUNCH": "0" if gpu_family in ("rdna1", "rdna2") else "1",
                 "GPU_ENABLE_PAL_SDMA": "1",
             })
             if _windows_wddm_budget_off(gpu, eff_os):
@@ -354,12 +377,31 @@ def recommend_family_env(
             env.update({
                 "STRATA_HIP_PROMPT_F16": "1",
                 "STRATA_SH_STREAM": "1" if eff_os == "linux" else "0",
+                "STRATA_SPEC_PCUM_S1": "0.20",
+                "STRATA_EXPDEC": "1",
+                "STRATA_EXPDEC_R": "2",
+                "STRATA_EXPDEC_MINB": "2",
+                "STRATA_EXPDEC_MINB_KQ": "2",
+                "STRATA_EXPDEC_GSW_KQ": "1",
+                "STRATA_EXPDEC_DOWN": "1",
+                "STRATA_EXPDEC_DR": "4",
+                "STRATA_EXPDEC_DRB": "0",
+                "STRATA_W32_FDOT2": "1",
+                "STRATA_RDNA_KQ_GFX1030": "1",
+                "STRATA_MULTI_BLOCK_ARGMAX": "1",
+                "STRATA_ARGMAX_ROWS": "1",
+                "STRATA_QFUSE": "1",
+                "STRATA_PLE_BATCH": "1",
             })
+            if not bool(getattr(gpu, "is_uma", False)) and int(getattr(gpu, "vram_total_mib", 0) or 0) >= 15_360:
+                env["STRATA_VERIFY_DEVICE_HITS"] = "1"
         elif gpu_family == "rdna4":
             env["STRATA_SH_STREAM"] = "0"
         if eff_os == "windows" and is_hip:
+            # STRATA_VERIFY_ASYNC_LAUNCH=1 caused 0x119 BSODs on RX 6800M (gfx1031) WDDM
+            # (Kickskii/Strata-gfx1031-fork, MIT); keep it off on RDNA1/2.
             env.update({
-                "STRATA_VERIFY_ASYNC_LAUNCH": "1",
+                "STRATA_VERIFY_ASYNC_LAUNCH": "0" if gpu_family in ("rdna1", "rdna2") else "1",
                 "GPU_ENABLE_PAL_SDMA": "1",
             })
             if _windows_wddm_budget_off(gpu, eff_os):
@@ -377,6 +419,8 @@ def recommend_family_env(
             env["STRATA_GLIMMER_BF16_MMVF"] = "1"
         if eff_os == "windows" and is_hip:
             env["GPU_ENABLE_PAL_SDMA"] = "1"
+            if _windows_wddm_budget_off(gpu, eff_os):
+                env["STRATA_WDDM_BUDGET"] = "0"
         elif eff_os == "linux" and is_hip:
             env["HSA_ENABLE_SDMA"] = "1"
         tbl = _resolve_tuning_path(
@@ -391,35 +435,40 @@ def recommend_family_env(
 
     if norm == "nemochonk":
         env.update({
-            "NCX_KV_TYPE": kv_format or recommend_kv_format("nemochonk", gpu) or "q8_0",
-            "NCX_SPEC_MTP": "1",
-            "NCX_SPEC_MTPGATE": "0.0",
-            "NCX_MTP_HOT_EXPERTS": "256",
-            "NCX_MTP_ROUTER_MODE": "1",
-            "NCX_MTP_DEPTH": "5",
-            "NCX_DCUT": "0.20",
-            "NCX_SPEC_CPU": "1",
-            "NCX_CPU_INT8": "0",
-            "NCX_EXP_I8": "2",
-            "NCX_CPU_MAX_PINNED": "6",
-            "NCX_PROMO_BUDGET": "2",
-            "NCX_ADMIT_MARGIN": "1.15",
+            "STRATA_NEMOCHONK_KV_TYPE": kv_format or recommend_kv_format("nemochonk", gpu) or "q8_0",
+            "STRATA_NEMOCHONK_SPEC_MTP": "1",
+            "STRATA_NEMOCHONK_SPEC_MTP_GATE": "0.0",
+            "STRATA_NEMOCHONK_MTP_HOT_EXPERTS": "256",
+            "STRATA_NEMOCHONK_MTP_ROUTER_MODE": "1",
+            "STRATA_NEMOCHONK_MTP_DEPTH": "5",
+            "STRATA_NEMOCHONK_DRAFT_CUTOFF": "0.20",
+            "STRATA_NEMOCHONK_SPEC_CPU_MISS": "1",
+            "STRATA_NEMOCHONK_CPU_INT8": "0",
+            "STRATA_NEMOCHONK_EXPERT_INT8_MODE": "2",
+            "STRATA_NEMOCHONK_CPU_MAX_PINNED": "6",
+            "STRATA_NEMOCHONK_PROMO_BUDGET": "2",
+            "STRATA_NEMOCHONK_ADMIT_MARGIN": "1.15",
         })
         if is_hip:
             env.update({
-                "NCX_HIP_LDS_TB": "1",
-                "NCX_HIP_LDS_RW": "2",
-                "NCX_HIP_DEDUP": "1",
-                "NCX_GGUF_Q8": "1",
-                "NCX_GGUF_SDOT4": "1",
-                "NCX_GGUF_CPU_AVX2": "1",
+                "STRATA_NEMOCHONK_HIP_LDS_TOKEN_BATCH": "1",
+                "STRATA_NEMOCHONK_HIP_LDS_ROWS_PER_WARP": "2",
+                "STRATA_NEMOCHONK_HIP_DEDUP": "1",
+                "STRATA_NEMOCHONK_GGUF_Q8": "1",
+                "STRATA_NEMOCHONK_GGUF_SDOT4": "1",
+                "STRATA_NEMOCHONK_GGUF_CPU_AVX2": "1",
             })
             if eff_os == "windows":
                 env["GPU_ENABLE_PAL_SDMA"] = "1"
+                if _windows_wddm_budget_off(gpu, eff_os):
+                    env["STRATA_WDDM_BUDGET"] = "0"
             elif eff_os == "linux":
                 env["HSA_ENABLE_SDMA"] = "1"
             if gpu_family == "rdna2":
-                env["NCX_RDNA2_HHS"] = "1"
+                env["STRATA_NEMOCHONK_RDNA2_HHS"] = "1"
+                arch = str(getattr(gpu, "arch", "") or "").split(":", 1)[0].strip().lower()
+                if arch == "gfx1030":
+                    env["STRATA_NEMOCHONK_R2_SDOT4"] = "3"
             tbl = _resolve_tuning_path(
                 gpu=gpu, eff_os=eff_os, tools_hip_dir=tools_hip_dir,
                 geometry="nemochonk", rocblas_version=rocblas_version,
@@ -428,7 +477,7 @@ def recommend_family_env(
                 env["STRATA_ROCBLAS_TUNING"] = tbl
         return env
 
-    if norm == "ink":
+    if norm == "inkling2mini":
         if is_hip:
             if eff_os == "windows":
                 env["GPU_ENABLE_PAL_SDMA"] = "1"
@@ -462,3 +511,46 @@ def hardware_summary(cpu: Any, mem: Any, gpu: Any, *, os_tag: str | None = None)
         "is_uma": bool(getattr(gpu, "is_uma", False)),
         "ram_total_gib": float(getattr(mem, "ram_total_gib", 0.0) or 0.0),
     }
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    import argparse
+    import json
+
+    from . import q4_setup
+
+    ap = argparse.ArgumentParser(description="Emit recommended family env & defaults as JSON")
+    ap.add_argument("--family", required=True, help="Canonical model family (q40, q38, glimmer15, nemochonk, ink)")
+    ap.add_argument("--kv", default=None, help="Explicit KV format override")
+    ap.add_argument("--os", dest="os_tag", default=None, help="Target OS tag (linux or windows)")
+    ap.add_argument("--tools-hip-dir", default=None, help="Optional rocBLAS tuning tables directory")
+    args = ap.parse_args(argv)
+
+    norm = model_state.normalize_model(args.family)
+    gpu = q4_setup.detect_gpu()
+    cpu = q4_setup.detect_cpu()
+    mem = q4_setup.detect_memory()
+    eff_os = _norm_os_tag(args.os_tag)
+    hip_dir = Path(args.tools_hip_dir) if args.tools_hip_dir else None
+    kv = args.kv or recommend_kv_format(norm, gpu)
+    env = recommend_family_env(
+        norm, cpu=cpu, gpu=gpu, mem=mem, os_tag=eff_os, tools_hip_dir=hip_dir, kv_format=kv,
+    )
+    out = {
+        "family": norm,
+        "os": eff_os,
+        "gpu_arch": str(getattr(gpu, "arch", "") or "unknown"),
+        "gpu_family": str(getattr(gpu, "family", "") or "other"),
+        "vram_total_mib": int(getattr(gpu, "vram_total_mib", 0) or 0),
+        "is_uma": bool(getattr(gpu, "is_uma", False)),
+        "kv_format": kv,
+        "vram_reserve_mib": recommend_vram_reserve_mib(gpu, os_tag=eff_os),
+        "pcie_frac": recommend_q40_pcie_frac(gpu) if norm in ("q40", "q38") else None,
+        "env": dict(sorted(env.items())),
+    }
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

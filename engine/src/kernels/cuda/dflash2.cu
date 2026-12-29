@@ -6,6 +6,7 @@
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/core/per_device_flag.hpp"
 #include "s26_tsum.cuh"
+#include "../../../../primitives/draft/dflash2/dflash2.hpp"
 
 #if !defined(__HIPCC__)
 #include <cuda_bf16.h>
@@ -35,7 +36,7 @@ void check(const char* what) {
     }
 }
 
-__device__ __forceinline__ float bf16f(uint16_t h) { return __uint_as_float((uint32_t) h << 16); }
+__device__ __forceinline__ float bf16f(uint16_t h) { return strata::primitives::dflash2::bf16_to_f32(h); }
 
 // Bit-exact Wave32 register-only butterfly reductions via s26ts::xmov (v_permlanex16_b32 + DPP row_xmask on gfx10+,
 // __shfl_xor_sync on CUDA / gfx906), eliminating ds_bpermute LDS round-trips across all DFlash2 drafter kernels.
@@ -1861,7 +1862,9 @@ __global__ void q4_tile_kernel(const uint8_t* __restrict__ blocks, uint8_t* __re
 
 // ---- top-16
 constexpr int TK_CHUNK_MAX = 4096;
-__device__ __forceinline__ bool better(float va, int ia, float vb, int ib) { return va > vb || (va == vb && ia < ib); }
+__device__ __forceinline__ bool better(float va, int ia, float vb, int ib) {
+    return strata::primitives::dflash2::better_cand(va, ia, vb, ib);
+}
 
 template <int MAX_T>
 __global__ void __launch_bounds__(256) topk_part_w32_kernel(const float* __restrict__ logits, int n, float* __restrict__ cval, int32_t* __restrict__ cidx) {
@@ -2056,7 +2059,7 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
     if (tid == 0) prev = *anchor_tok;
     __syncthreads();
     for (int i = 0; i < rows; ++i) {
-        const bool prev_ok = (prev >= 0) && (vocab <= 0 || prev < vocab);
+        const bool prev_ok = strata::primitives::dflash2::token_id_valid(prev, vocab);
         if (!prev_ok) {
             vp[tid] = 0.0f;
         } else if (Q4) {
@@ -2067,7 +2070,7 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
         __syncthreads();
         for (int j = w * 2; j < w * 2 + 2; ++j) {
             const int t = tok[i * kDf2TopK + j];
-            const bool t_ok = (t >= 0) && (vocab <= 0 || t < vocab);
+            const bool t_ok = strata::primitives::dflash2::token_id_valid(t, vocab);
             if (!t_ok) {
                 if (lane == 0) sc[j] = -INFINITY;
                 continue;
@@ -2089,7 +2092,7 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
             acc = df2_wave_sum(acc);
             if (lane == 0) {
                 const float s = unary[i * kDf2TopK + j] + acc;
-                sc[j] = isfinite(s) ? s : -INFINITY;
+                sc[j] = strata::primitives::dflash2::sanitize_score(s, strata::primitives::dflash2::kNegInf);
             }
         }
         __syncthreads();
@@ -2107,7 +2110,7 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
                 for (int j = 0; j < kDf2TopK; ++j)
                     if (isfinite(sc[j])) z += __expf(sc[j] - bv);
                 const int pick = tok[i * kDf2TopK + bj];
-                const bool pick_ok = (pick >= 0) && (vocab <= 0 || pick < vocab);
+                const bool pick_ok = strata::primitives::dflash2::token_id_valid(pick, vocab);
                 out_tok[i] = pick_ok ? pick : -1;
                 out_prob[i] = (pick_ok && isfinite(z) && z > 0.0f) ? (1.0f / z) : 0.0f;
                 prev = out_tok[i];

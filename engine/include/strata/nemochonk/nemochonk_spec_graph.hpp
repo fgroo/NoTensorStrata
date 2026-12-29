@@ -582,7 +582,7 @@ struct Dmtp5DrafterConfig {
     float    dcut_min_cum_conf    = 0.35f; // Device gate = 0.70f * dcut_min_cum_conf
     float    host_th              = 0.50f; // Tighter SpinWait host harvest threshold
     float    cum_th               = 0.35f; // Looser opportunistic draft_more() threshold
-    uint32_t prompt_lookup_ngram  = 8u;    // 8-token prompt lookup fast-skip length
+    uint32_t prompt_lookup_engram  = 8u;    // 8-token prompt lookup fast-skip length
     uint32_t num_slots            = kMaxRunningSlots; // C1..C8 continuous batching
     uint32_t dcut_max_nodes       = kMaxSpecTreeNodes;
 };
@@ -704,7 +704,7 @@ public:
     static bool find_prompt_lookup_match(
         const int32_t*        history,
         size_t                n,
-        uint32_t              ngram_len,
+        uint32_t              engram_len,
         uint32_t              max_drafts,
         std::vector<int32_t>& out_drafts
     );

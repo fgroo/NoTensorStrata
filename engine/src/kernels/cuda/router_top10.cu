@@ -52,6 +52,7 @@
 //     comparisons and that is the right trade here: n = 512, every comparison is independent, and the old
 //     version was O(k*n) with a serial `exp` inside.
 #include "strata/kernels/router_top10.hpp"
+#include "../../../../primitives/moe/router_pool/router_pool.hpp"
 
 #include <cuda_runtime.h>
 
@@ -61,6 +62,21 @@
 
 namespace strata::kernels {
 namespace {
+namespace rp = strata::primitives::router_pool;
+constexpr rp::RouterConfig kRouterRenormCfg = []() constexpr {
+    rp::RouterConfig c{};
+    c.routed_scale = 1.0f;
+    c.clamp_min = rp::kDefaultMinWeightSum;
+    c.renorm_mode = rp::RenormMode::ClampMin;
+    return c;
+}();
+__device__ __forceinline__ bool better_valid_pair(float key_a, int idx_a, float key_b, int idx_b) {
+#if defined(__clang__)
+    __builtin_assume(idx_a >= 0 && idx_a != rp::kInvalidExpert);
+    __builtin_assume(idx_b >= 0 && idx_b != rp::kInvalidExpert);
+#endif
+    return rp::better_pair(key_a, idx_a, key_b, idx_b);
+}
 
 constexpr int RT_MAX_THREADS = 512;
 
@@ -153,7 +169,7 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
         for (int off = 16; off > 0; off >>= 1) {
             const float ov = __shfl_down_sync(0xffffffffu, bv, off);
             const int oi = __shfl_down_sync(0xffffffffu, bi, off);
-            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+            if (better_valid_pair(ov, oi, bv, bi)) { bv = ov; bi = oi; }
         }
         if ((tid & 31) == 0) { s_red[tid >> 5] = bv; s_rid[tid >> 5] = bi; }
         __syncthreads();
@@ -164,7 +180,7 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
             for (int off = 16; off > 0; off >>= 1) {
                 const float ov = __shfl_down_sync(0xffffffffu, v, off);
                 const int oi = __shfl_down_sync(0xffffffffu, ix, off);
-                if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
+                if (better_valid_pair(ov, oi, v, ix)) { v = ov; ix = oi; }
             }
             if (tid == 0 && ix < n_expert) {
                 ids[(size_t) t * k + i] = ix;
@@ -180,7 +196,7 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     if (tid == 0) {
         double s = 0.0;
         for (int i = 0; i < k; ++i) s += (double) weights[(size_t) t * k + i];
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
+        const double sc = rp::compute_renorm_denom_f64(s, kRouterRenormCfg);       // 2**-14
         for (int i = 0; i < k; ++i)
             weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
     }
@@ -318,11 +334,8 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
     __syncthreads();
     double tot = 0.0;
     for (int w = 0; w < nw; ++w) tot += s_dred[w];
-    const double lo = tot * (1.0 - 0x1p-40), hi = tot * (1.0 + 0x1p-40);
-    const float f_lo = (float) (1.0 / hi), f_hi = (float) (1.0 / lo);
     float inv;
-    if (!FORCE_SERIAL && tot >= 1.0 && hi < 1e300 && f_lo == f_hi) {
-        inv = f_lo;
+    if (!FORCE_SERIAL && rp::softmax_inv_bracket_exact_f64(tot, inv)) {
     } else {   // block-uniform (every thread computed the same tot): the serial sum, exactly as router_top10_kernel
         if (tid == 0) {
             double sum = 0.0;
@@ -354,7 +367,7 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
         for (int off = 16; off > 0; off >>= 1) {
             const float ov = __shfl_xor_sync(0xffffffffu, bv, off);
             const int oi = __shfl_xor_sync(0xffffffffu, bi, off);
-            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+            if (better_valid_pair(ov, oi, bv, bi)) { bv = ov; bi = oi; }
         }
         if (bi >= n_expert) break;   // as router_top10_kernel: no rank i or later is written (every p left is NaN)
         if ((bi & 31) == lane) live &= ~(1u << (bi >> 5));
@@ -364,7 +377,7 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
     if (nsel == k) {
         double s = 0.0;
         for (int i = 0; i < k; ++i) s += (double) __shfl_sync(0xffffffffu, my_w, i);
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
+        const double sc = rp::compute_renorm_denom_f64(s, kRouterRenormCfg);       // 2**-14
         if (lane < k) {
             ids[(size_t) t * k + lane] = my_id;
             weights[(size_t) t * k + lane] = (float) ((double) my_w / sc);
@@ -375,7 +388,7 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
         if (lane == 0) {
             double s = 0.0;
             for (int i = 0; i < k; ++i) s += (double) weights[(size_t) t * k + i];
-            const double sc = fmax(s, 6.103515625e-05);
+            const double sc = rp::compute_renorm_denom_f64(s, kRouterRenormCfg);
             for (int i = 0; i < k; ++i)
                 weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
         }

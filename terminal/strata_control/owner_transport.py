@@ -68,6 +68,13 @@ def address_for(runtime_dir: Path, name: str) -> str:
     candidate = runtime_dir / f"{digest}.sock"
     if len(str(candidate).encode()) <= 90:
         return str(candidate)
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        xdg_dir = Path(xdg)
+        if xdg_dir.is_dir():
+            xdg_candidate = xdg_dir / f"strata-{digest}.sock"
+            if len(str(xdg_candidate).encode()) <= 90:
+                return str(xdg_candidate)
     return f"/tmp/strata-{os.getuid()}-{digest}.sock"
 
 

@@ -1,17 +1,17 @@
 """The NemoChonk-Nano-95B-A7B engine as serve sees it: `strata-nemochonk` behind the same `--serve` line protocol as the other engine programs,
 with its own short list of arguments.
 
-The program is the fork's ncx runtime (engine/src/nemochonk/ncx/ncx_main.cu, `main` :4742-4782 the flags, and `run_serve_ncx` of ncx_serve.inc:
-the protocol), NOT upstream's `nc_main.cpp` of PR #10138 (which has `--port` HTTP, `--chunk`, `--mtp`).  This module follows what that code really
+The program is the fork's ncx runtime (models/nemochonk/runtime/nemochonk_main.cu, `main` :4742-4782 the flags, and `run_serve_ncx` of nemochonk_serve.inc:
+the protocol), NOT the PR #10138 engine main (this tree spells it `nemochonk_main.cpp`; it has `--port` HTTP, `--chunk`, `--mtp`).  This module follows what that code really
 prints and takes.  The program takes token ids and gives token ids (the chat template, the Tekken v15 tokenizer, the reasoning effort and the
-tool-call spelling are all on this side: tools/nemochonk_tokenizer.py, serve/nemochonk_dialect.py, tokenizer-nemochonk/), and takes none of the
+tool-call spelling are all on this side: tools/nemochonk_tokenizer.py, serve/nemochonk_dialect.py, models/nemochonk/tokenizer/), and takes none of the
 Flash-Next flags serve adds to a Qwen start (drafter flags, card-fit rules, `--batch`, the expert profile, the saved tuning:
-an unknown flag is silently ignored, ncx_main.cu:4742-4782 has no `else` branch, so a stray one would never be missed - it is never sent;
-`--vram-reserve-mib` IS supported by ncx_main.cu:4768 and applied when `--vram-gib` is unset).  So
+an unknown flag is silently ignored, nemochonk_main.cu:4742-4782 has no `else` branch, so a stray one would never be missed - it is never sent;
+`--vram-reserve-mib` IS supported by nemochonk_main.cu:4768 and applied when `--vram-gib` is unset).  So
 `engine_args` returns the config's own arguments (the launcher wrote the model, context, vision, drafter and memory flags) and every step that
 would rewrite them is skipped by one test, `is_nemochonk(cfg)`: a config of any other engine takes exactly the path it took before.
 
-The protocol (what ncx_serve.inc does, checked against its source):
+The protocol (what nemochonk_serve.inc does, checked against its source):
     start    strata-nemochonk --serve --model Ultra.strata --ctx N --vision Vision.strata --vision-mode cpu --dmtp5 DMTP5.strata [--ram-gib F] [--vram-gib F]
              (serve puts `--serve` first; the launcher writes the rest: docs/dev-log/SERVE-KINDS-20261221.md)
     stdout   INFO engine=ncx-serve-0 arch=nemochonk backend=cuda gpus=1 blocks=44 vocab=N chunk=N vram_experts=A/B expert_slots=N experts=N
@@ -33,7 +33,7 @@ The protocol (what ncx_serve.inc does, checked against its source):
     ids      <s> 1, </s> 2 (the stop id), [IMG] 10, [IMG_BREAK] 12, [IMG_END] 13, [ARGS] 32, [THINK] 34, [/THINK] 35, [MODEL_SETTINGS] 36/37
              (the model's own tekken.json; config.json: bos 1, eos 2, pad 11, image 10, image_break 12, image_end 13).
 
-The START wait: the expert store fills before READY (a 47 GiB pack read from the disk; ncx_main.cu e.load before run_serve_ncx), so the READY
+The START wait: the expert store fills before READY (a 47 GiB pack read from the disk; nemochonk_main.cu e.load before run_serve_ncx), so the READY
 window of this kind is READY_WINDOW_S (1800 s, upstream's figure) when the config names none ("engine_ready_s" wins).
 """
 from __future__ import annotations
@@ -49,7 +49,7 @@ END_TEXTS = ("</s>",)
 #: the ids of the picture placeholders (serve/nemochonk_images.py writes them)
 IMG_ID, IMG_BREAK_ID, IMG_END_ID = 10, 12, 13
 #: the model card's own sampling (generation_config.json: do_sample true, temperature 1.0, top_p 1.0, min_p 0.005), applied by sampling_keys to
-#: a request that names none - the engine's own default is GREEDY (temperature 0, ncx_serve.inc:484), which the card never asks for
+#: a request that names none - the engine's own default is GREEDY (temperature 0, nemochonk_serve.inc:484), which the card never asks for
 CARD_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}
 #: the START wait in seconds used when the config names none ("engine_ready_s" wins): the expert store fills before READY (upstream's 1800)
 READY_WINDOW_S = 1800.0
@@ -57,7 +57,7 @@ READY_WINDOW_S = 1800.0
 MODEL_IDS = ("nemochonk", "nemochonk-ultra", "nemochonk-compact", "nemochonk-nano-95b-a7b", "nemochonk-nano-95b-a7b-ultra", "nemochonk-nano-95b-a7b-compact",
              "nemochonk-nano-95b-a7b-preview")
 #: what the engine cannot do for a request, with the reason a client reads (400 before anything is sent).  min_p is NOT here: the card's own
-#: sampling uses it.  The penalties: ncx_serve.inc:493-502 has no key for them, so a penalty would change nothing - refused, never ignored.
+#: sampling uses it.  The penalties: nemochonk_serve.inc:493-502 has no key for them, so a penalty would change nothing - refused, never ignored.
 REFUSED = {"logprobs": "logprobs: not supported by the NemoChonk-Nano-95B-A7B engine",
            "logit_bias": "logit_bias: not supported by the NemoChonk-Nano-95B-A7B engine",
            "repetition_penalty": "repetition_penalty: not supported by the NemoChonk-Nano-95B-A7B engine (the model card: never use one, it crushes the structural tokens)",
@@ -68,9 +68,9 @@ NO_IMAGES_REPLY = ("this NemoChonk-Nano-95B-A7B engine was started without its V
 #: the flags of Strata's engine that a Qwen start carries and ncx does not have (dropped when one is found in the args: the launcher's contract
 #: writes none, this is the belt over that)
 STRATA_ONLY_FLAGS = ("--native", "--draft", "--draft-conf", "--mtp", "--vision-reader", "--vision-elastic-mib", "--max-context", "--batch", "--slots",
-                     "--parallel", "--batch-groups", "--layer-split", "--split-skip-if-fits", "--resident-budget-gib",
-                     "--kv-resident", "--pool-workers", "--conversation-cache-slots", "--conversation-cache-min-tokens",
-                     "--conversation-cache-budget-mib", "--prompt-cache-spread", "--tail-role-token", "--native-video", "--dflash2-dir")
+                    "--parallel", "--batch-groups", "--layer-split", "--split-skip-if-fits", "--resident-budget-gib",
+                    "--pool-workers", "--conversation-cache-slots", "--conversation-cache-min-tokens",
+                    "--conversation-cache-budget-mib", "--prompt-cache-spread", "--tail-role-token", "--native-video", "--dflash2-dir")
 
 
 def _base(exe) -> str:
@@ -156,7 +156,7 @@ def ready_window(cfg: dict | None) -> float | None:
 
 def encode_path(path) -> str:
     """A file path as the protocol's `image=` value: it ends at the next space, so a space is %20 and a percent sign %25 (the engine decodes
-    every %XX, ncx_serve.inc:311-318 ncx_pct_decode)."""
+    every %XX, nemochonk_serve.inc:311-318 ncx_pct_decode)."""
     return str(path).replace("%", "%25").replace(" ", "%20")
 
 
@@ -177,11 +177,11 @@ def _num(v):
 
 
 def sampling_keys(sampling: dict) -> str:
-    """The GEN keys of a request, in ncx's words (ncx_serve.inc:493-502): temperature, top_p, top_k, min_p, seed and one `image=<path>` per
+    """The GEN keys of a request, in ncx's words (nemochonk_serve.inc:493-502): temperature, top_p, top_k, min_p, seed and one `image=<path>` per
     picture.  Nothing else is sent (the penalties are refused before this, nemochonk_kind.refuse; every other Flash-Next key would be ignored).
     Where the request, the Chat settings and the config's `sampling` block said nothing, the model card's own values go in (CARD_SAMPLING: the
     engine's default is greedy and its min_p 0.005 is the card's) - an explicit value wins, 0 included: `top_k: 0` is ncx's "all candidates"
-    (not Strata's cap of 64), `min_p: 0` is off (not the engine's 0.005), `temperature: 0` is greedy (no key: ncx_serve.inc:484-486, :703)."""
+    (not Strata's cap of 64), `min_p: 0` is off (not the engine's 0.005), `temperature: 0` is greedy (no key: nemochonk_serve.inc:484-486, :703)."""
     s = sampling or {}
     keys = ""
     t = s.get("temperature")
@@ -211,7 +211,7 @@ def sampling_keys(sampling: dict) -> str:
 
 
 def finish_word(finish: str) -> str:
-    """ncx says `stopped` for a STOP (ncx_serve.inc:689/:747/:772); serve's word is `cancel`."""
+    """ncx says `stopped` for a STOP (nemochonk_serve.inc:689/:747/:772); serve's word is `cancel`."""
     return "cancel" if finish == "stopped" else finish
 
 
@@ -234,7 +234,7 @@ def refuse(engine, req: dict) -> None:
     """A request for something this engine cannot do is a 400 with the reason, never a silent difference in the answer.  min_p is supported.
     logprobs and logit_bias are checked wherever this runs; the penalties only at the HTTP edge (a request carries `messages`): the server's
     own reasoning-loop recovery raises a request's presence_penalty for its retry pass, and for this engine that lever does not exist
-    (ncx_serve.inc:493-502 reads no penalty key) - it is left as it is, never refused mid-reply."""
+    (nemochonk_serve.inc:493-502 reads no penalty key) - it is left as it is, never refused mid-reply."""
     if getattr(engine, "nemochonk_engine", False) is not True:
         return
     from serve.server_parts.core import top_logprobs
@@ -291,7 +291,7 @@ EFFORT_MAP = {"none": None, "off": None, "minimal": "low", "disabled": None, "fa
 def ensure_tokenizer(cfg: dict, tpath) -> bool:
     """`serve._ensure_shape_tokenizer` for this kind: the directory serve reads (vocab.json, merges.txt, token_type.json, tokenizer.json,
     chat_template.jinja) made locally, from the pack's own tokenizer folder beside the model (`tokenizer.json` + `chat_template.jinja`, or
-    Mistral's `tekken.json` alone), else a copy of the tree's `tokenizer-nemochonk/`.  False when none is there (serve's own error follows).
+    Mistral's `tekken.json` alone), else a copy of the tree's `models/nemochonk/tokenizer/`.  False when none is there (serve's own error follows).
     Zero network calls.  (tools/nemochonk_tokenizer.py does the conversion.)"""
     import shutil
     import sys
@@ -334,7 +334,7 @@ def ensure_tokenizer(cfg: dict, tpath) -> bool:
             except Exception:  # noqa: BLE001
                 continue
     if made is None:
-        shipped = Path(__file__).resolve().parents[2] / "tokenizer-nemochonk"
+        shipped = Path(__file__).resolve().parents[2] / "models/nemochonk/tokenizer"
         if (shipped / "vocab.json").is_file():
             shutil.copytree(shipped, tpath, dirs_exist_ok=True)
             made = str(shipped)

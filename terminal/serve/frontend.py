@@ -347,7 +347,7 @@ def budget_effort(tokens) -> dict:
 #: it does not know is an inert Jinja variable; a wrong type is its own raise_exception, a 400).  19.12.: a whitelist in
 #: openai_to_messages kept four names and dropped the rest without a word, and the Anthropic and Responses routes never read the
 #: object, so a request's `terse: false` never reached the Sharp template: its terseness block sat on every system prompt and
-#: prompt_tokens did not move - one leg of the owner's "instruction ignoring" A/B (AGENT-COORDINATION 19.12. 04:38).
+#: prompt_tokens did not move - one leg of the owner's "instruction ignoring" A/B.
 THINKING_TEMPLATE_KWARGS = frozenset({"enable_thinking", "reasoning_effort", "thinking_mode"})
 #: names chat_template_kwargs may not set: ChatTemplate.render's own parameters (a **kw of that name is a TypeError at render) and
 #: every global of the template environment (a passed variable shadows a global: raise_exception is the templates' validator,

@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Zero-dependency local web dashboard launcher for NoTensorStrata."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_TERM_DIR = _SCRIPT_DIR.parent
+if str(_TERM_DIR) not in sys.path:
+    sys.path.insert(0, str(_TERM_DIR))
+
+from strata_control.ui_server import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

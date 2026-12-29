@@ -16,21 +16,21 @@ option(STRATA_PARITY_INK2_ATTN "Build the Inkling-2 paged-KV decode attention pa
 
 if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # ---- the fork's Inkling-2 kernels join the engine's kernel library (HIP-compiled like the rest of the list)
-  set_source_files_properties(src/kernels/cuda/inkling2_attn.cu src/kernels/cuda/inkling2_moe.cu PROPERTIES LANGUAGE HIP)
-  target_sources(strata_kernels PRIVATE src/kernels/cuda/inkling2_attn.cu src/kernels/cuda/inkling2_moe.cu)
+  set_source_files_properties(../models/inkling2mini/src/kernels/inkling2_attn.cu ../models/inkling2mini/src/kernels/inkling2_moe.cu PROPERTIES LANGUAGE HIP)
+  target_sources(strata_kernels PRIVATE ../models/inkling2mini/src/kernels/inkling2_attn.cu ../models/inkling2mini/src/kernels/inkling2_moe.cu)
 
   # ---- M2a: paged Q8 KV (KvPageQ8SoA) + split-K two-zone decode attention parity (gfx1030 HIP, synthetic data,
   # double-gold reference - docs/dev-log/m2a-verify.md); M4b: the elastic pool + KV bridge smoke
   if(STRATA_ENABLE_HIP AND (STRATA_BUILD_TESTS OR STRATA_PARITY_INK2_ATTN))
-    set_source_files_properties(src/kernels/inkling2_attn_parity.cpp
-                                src/kernels/inkling2_prefill_parity.cpp
-                                src/kernels/inkling2_orchestration_parity.cpp PROPERTIES LANGUAGE HIP)
-    add_executable(inkling2_attn_parity src/kernels/inkling2_attn_parity.cpp
-                                        src/kernels/cuda/inkling2_attn.cu)
-    add_executable(inkling2_prefill_parity src/kernels/inkling2_prefill_parity.cpp
-                                           src/kernels/cuda/inkling2_attn.cu)
-    add_executable(inkling2_orchestration_parity src/kernels/inkling2_orchestration_parity.cpp
-                                                 src/kernels/cuda/inkling2_attn.cu)
+    set_source_files_properties(../models/inkling2mini/src/kernels/inkling2_attn_parity.cpp
+                                ../models/inkling2mini/src/kernels/inkling2_prefill_parity.cpp
+                                ../models/inkling2mini/src/kernels/inkling2_orchestration_parity.cpp PROPERTIES LANGUAGE HIP)
+    add_executable(inkling2_attn_parity ../models/inkling2mini/src/kernels/inkling2_attn_parity.cpp
+                                        ../models/inkling2mini/src/kernels/inkling2_attn.cu)
+    add_executable(inkling2_prefill_parity ../models/inkling2mini/src/kernels/inkling2_prefill_parity.cpp
+                                           ../models/inkling2mini/src/kernels/inkling2_attn.cu)
+    add_executable(inkling2_orchestration_parity ../models/inkling2mini/src/kernels/inkling2_orchestration_parity.cpp
+                                                 ../models/inkling2mini/src/kernels/inkling2_attn.cu)
     target_include_directories(inkling2_attn_parity PRIVATE ${_strata_gpu_include_directories})
     target_include_directories(inkling2_prefill_parity PRIVATE ${_strata_gpu_include_directories})
     target_include_directories(inkling2_orchestration_parity PRIVATE ${_strata_gpu_include_directories})
@@ -46,19 +46,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     set_tests_properties(inkling2_orchestration_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     # M2d decode-tempo bench (manual - idle GPU only; allocates up to ~700 MiB of pages)
     if(STRATA_PARITY_INK2_ATTN)
-      set_source_files_properties(src/kernels/inkling2_attn_bench.cpp PROPERTIES LANGUAGE HIP)
-      add_executable(inkling2_attn_bench src/kernels/inkling2_attn_bench.cpp
-                                         src/kernels/cuda/inkling2_attn.cu)
+      set_source_files_properties(../models/inkling2mini/src/kernels/inkling2_attn_bench.cpp PROPERTIES LANGUAGE HIP)
+      add_executable(inkling2_attn_bench ../models/inkling2mini/src/kernels/inkling2_attn_bench.cpp
+                                         ../models/inkling2mini/src/kernels/inkling2_attn.cu)
       target_include_directories(inkling2_attn_bench PRIVATE ${_strata_gpu_include_directories})
       target_link_libraries(inkling2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
     endif()
     # M4b smoke: elastic pool + KV bridge feeding the real M2a kernels (storage compatibility: pool pages vs
     # plain allocations, writer + decode).
-    set_source_files_properties(src/kernels/inkling2_pool_bridge_smoke.cpp PROPERTIES LANGUAGE HIP)
-    add_executable(inkling2_pool_bridge_smoke src/kernels/inkling2_pool_bridge_smoke.cpp
+    set_source_files_properties(../models/inkling2mini/src/kernels/inkling2_pool_bridge_smoke.cpp PROPERTIES LANGUAGE HIP)
+    add_executable(inkling2_pool_bridge_smoke ../models/inkling2mini/src/kernels/inkling2_pool_bridge_smoke.cpp
                                            src/core/elastic_vram_pool.cpp
                                            src/core/elastic_vram_pool_bridge.cpp
-                                           src/kernels/cuda/inkling2_attn.cu)
+                                           ../models/inkling2mini/src/kernels/inkling2_attn.cu)
     target_compile_definitions(inkling2_pool_bridge_smoke PRIVATE STRATA_POOL_HIP)
     target_include_directories(inkling2_pool_bridge_smoke PRIVATE include ${_strata_gpu_include_directories})
     target_link_libraries(inkling2_pool_bridge_smoke PRIVATE ${_strata_gpu_runtime_target})
@@ -72,32 +72,40 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     if(NOT STRATA_NATIVE_EXPERTS)
       message(FATAL_ERROR "STRATA_INKLING2 requires STRATA_NATIVE_EXPERTS=ON for ggml's dequantizers")
     endif()
-    set_source_files_properties(src/inkling2/walk.cpp src/inkling2/forward.cpp src/inkling2/moe.cpp src/inkling2/chain_gold.cpp src/inkling2/main.cpp PROPERTIES LANGUAGE HIP)
+    set_source_files_properties(../models/inkling2mini/src/walk.cpp ../models/inkling2mini/src/forward.cpp ../models/inkling2mini/src/moe.cpp ../models/inkling2mini/src/chain_gold.cpp ../models/inkling2mini/src/main.cpp PROPERTIES LANGUAGE HIP)
     # the engine as a library: walk, the standalone strata-inkling2 binary and the family switch in `strata` all sit
     # on this one entry
     add_library(strata_inkling2 STATIC
-                                 src/inkling2/weights.cpp
-                                 src/inkling2/session.cpp
-                                 src/inkling2/forward.cpp
-                                 src/inkling2/moe.cpp
-                                 src/inkling2/model.cpp
-                                 src/inkling2/main.cpp
-                                 src/inkling2/dspark.cpp
-                                 src/inkling2/dspark_kernels.cu
-                                 src/inkling2/dflash2.cpp
-                                 src/inkling2/dflash2_kernels.cu)
-    set_source_files_properties(src/inkling2/dspark_kernels.cu PROPERTIES LANGUAGE HIP)
-    set_source_files_properties(src/inkling2/dflash2_kernels.cu PROPERTIES LANGUAGE HIP)
+                                 ../models/inkling2mini/src/weights.cpp
+                                 ../models/inkling2mini/src/session.cpp
+                                 ../models/inkling2mini/src/forward.cpp
+                                 ../models/inkling2mini/src/moe.cpp
+                                 ../models/inkling2mini/src/model.cpp
+                                 ../models/inkling2mini/src/main.cpp
+                                 ../models/inkling2mini/src/dspark.cpp
+                                 ../models/inkling2mini/src/dspark_kernels.cu
+                                 ../models/inkling2mini/src/dflash2.cpp
+                                 ../models/inkling2mini/src/dflash2_kernels.cu)
+    set_source_files_properties(../models/inkling2mini/src/dspark_kernels.cu PROPERTIES LANGUAGE HIP)
+    set_source_files_properties(../models/inkling2mini/src/dflash2_kernels.cu PROPERTIES LANGUAGE HIP)
     target_include_directories(strata_inkling2 PUBLIC include ${_strata_gpu_include_directories})
     target_link_libraries(strata_inkling2 PUBLIC strata_kernels strata_prefill ${_strata_gpu_runtime_target} ggml-base)
-    add_executable(inkling2_walk src/inkling2/walk.cpp
-                                 src/inkling2/chain_gold.cpp)
-    target_include_directories(inkling2_walk PRIVATE include ${_strata_gpu_include_directories})
-    target_link_libraries(inkling2_walk PRIVATE strata_inkling2 strata_kernels strata_prefill ${_strata_gpu_runtime_target} ggml-base)
-    add_executable(strata-inkling2 src/inkling2/inkling2_main.cpp)
-    target_include_directories(strata-inkling2 PRIVATE include ${_strata_gpu_include_directories})
-    target_link_libraries(strata-inkling2 PRIVATE strata_inkling2)
-    # the family switch: an inkling2/inkling2_loop model hands over to src/inkling2 (generate.cpp, STRATA_INKLING2)
+    add_executable(inkling2mini_walk ../models/inkling2mini/src/walk.cpp
+                                 ../models/inkling2mini/src/chain_gold.cpp)
+    target_include_directories(inkling2mini_walk PRIVATE include ${_strata_gpu_include_directories})
+    target_link_libraries(inkling2mini_walk PRIVATE strata_inkling2 strata_kernels strata_prefill ${_strata_gpu_runtime_target} ggml-base)
+    if(TARGET strata-inkling2mini)
+      # Unified binary: link the optional pack backend into strata-inkling2mini (keeps ggml-base off non-pack builds).
+      # strata-inkling2 remains a 1-release compat symlink/custom target -> strata-inkling2mini.
+      target_link_libraries(strata-inkling2mini PRIVATE strata_inkling2)
+      target_compile_definitions(strata-inkling2mini PRIVATE STRATA_INKLING2_PACK=1)
+    elseif(NOT TARGET strata-inkling2)
+      # Fallback when STRATA_BUILD_INKLING/STRATA_BUILD_INKLING2 is OFF: build standalone strata-inkling2.
+      add_executable(strata-inkling2 ../models/inkling2mini/src/inkling2_main.cpp)
+      target_include_directories(strata-inkling2 PRIVATE include ${_strata_gpu_include_directories})
+      target_link_libraries(strata-inkling2 PRIVATE strata_inkling2)
+    endif()
+    # the family switch: an inkling2/inkling2_loop model hands over to src/inkling2mini (generate.cpp, STRATA_INKLING2)
     if(TARGET strata)
       target_compile_definitions(strata PRIVATE STRATA_INKLING2=1)
       target_link_libraries(strata PRIVATE strata_inkling2)
@@ -177,14 +185,14 @@ if(STRATA_BUILD_TESTS)
   if(STRATA_INKLING2)
     # M3b/M3c: DSpark drafter host weights + device upload (mini-pack loading, finish folds, 2-bit screens; CPU tests,
     # the device path runs through the pool's ops seam).
-    set_source_files_properties(src/inkling2/dspark_kernels.cu PROPERTIES LANGUAGE HIP)
-    add_executable(inkling2_dspark_test src/inkling2/dspark_test.cpp src/inkling2/dspark.cpp
-                   src/inkling2/dspark_kernels.cu src/core/elastic_vram_pool.cpp)
+    set_source_files_properties(../models/inkling2mini/src/dspark_kernels.cu PROPERTIES LANGUAGE HIP)
+    add_executable(inkling2_dspark_test ../models/inkling2mini/src/dspark_test.cpp ../models/inkling2mini/src/dspark.cpp
+                   ../models/inkling2mini/src/dspark_kernels.cu src/core/elastic_vram_pool.cpp)
     target_include_directories(inkling2_dspark_test PRIVATE include ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
     add_test(NAME inkling2_dspark_test COMMAND inkling2_dspark_test)
     # M3c-3/4: the session hook's host state + the CPU Markov/mix/block-inputs references.
-    add_executable(inkling2_dspark_hook_test src/inkling2/dspark_hook_test.cpp src/inkling2/dspark_hook.cpp
-                   src/inkling2/dspark_kernels.cu src/inkling2/dspark.cpp src/core/elastic_vram_pool.cpp)
+    add_executable(inkling2_dspark_hook_test ../models/inkling2mini/src/dspark_hook_test.cpp ../models/inkling2mini/src/dspark_hook.cpp
+                   ../models/inkling2mini/src/dspark_kernels.cu ../models/inkling2mini/src/dspark.cpp src/core/elastic_vram_pool.cpp)
     target_include_directories(inkling2_dspark_hook_test PRIVATE include ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
     add_test(NAME inkling2_dspark_hook_test COMMAND inkling2_dspark_hook_test)
   endif()

@@ -323,11 +323,11 @@ fi
 echo ""
 echo "== 2/3 Checking fork engine binaries =="
 MISSING_BINS=""
-[ -x "$TERMINAL_DIR/qwen38-flash-next/strata" ] && echo "  ✓ terminal/qwen38-flash-next/strata (Flash-Next / Inkling)" || { echo "  ✗ terminal/qwen38-flash-next/strata missing"; MISSING_BINS="$MISSING_BINS build"; }
-[ -x "$TERMINAL_DIR/qwen4_lite/strata" ] && echo "  ✓ terminal/qwen4_lite/strata (Qwen4-35B-A3B)" || { echo "  ✗ terminal/qwen4_lite/strata missing"; MISSING_BINS="$MISSING_BINS build-q4"; }
+if [ -x "$TERMINAL_DIR/qwen38-flash-next/strata-qwen38fn" ]; then echo "  ✓ terminal/qwen38-flash-next/strata-qwen38fn (Flash-Next / Inkling)"; elif [ -x "$TERMINAL_DIR/qwen38-flash-next/strata" ]; then echo "  ✓ terminal/qwen38-flash-next/strata (Flash-Next / Inkling, compat)"; else echo "  ✗ terminal/qwen38-flash-next/strata-qwen38fn missing"; MISSING_BINS="$MISSING_BINS build"; fi
+if [ -x "$TERMINAL_DIR/qwen4_lite/strata-qwen4" ]; then echo "  ✓ terminal/qwen4_lite/strata-qwen4 (Qwen4-35B-A3B)"; elif [ -x "$TERMINAL_DIR/qwen4_lite/strata" ]; then echo "  ✓ terminal/qwen4_lite/strata (Qwen4-35B-A3B, compat)"; else echo "  ✗ terminal/qwen4_lite/strata-qwen4 missing"; MISSING_BINS="$MISSING_BINS build-q4"; fi
 [ -x "$TERMINAL_DIR/build-vision/bin/strata-vision" ] && echo "  ✓ terminal/build-vision/bin/strata-vision (CPU vision offload)" || { echo "  ✗ terminal/build-vision/bin/strata-vision missing"; MISSING_BINS="$MISSING_BINS build-vision"; }
 echo "  Optional fork binaries (informational):"
-[ -x "$TERMINAL_DIR/glimmer/strata-glimmer" ] && echo "    ✓ terminal/glimmer/strata-glimmer (Muse Glimmer 1.5)" || echo "    · terminal/glimmer/strata-glimmer not built (optional: ./setup.sh build-glimmer)"
+if [ -x "$TERMINAL_DIR/glimmer/strata-glimmer15" ]; then echo "    ✓ terminal/glimmer/strata-glimmer15 (Muse Glimmer 1.5)"; elif [ -x "$TERMINAL_DIR/glimmer/strata-glimmer" ]; then echo "    ✓ terminal/glimmer/strata-glimmer (Muse Glimmer 1.5, compat)"; else echo "    · terminal/glimmer/strata-glimmer15 not built (optional: ./setup.sh build-glimmer)"; fi
 [ -x "$TERMINAL_DIR/nemochonk/strata-nemochonk" ] && echo "    ✓ terminal/nemochonk/strata-nemochonk (NemoChonk 95B-A7B)" || echo "    · terminal/nemochonk/strata-nemochonk not built (optional: ./setup.sh build-nemochonk)"
 [ -x "$TERMINAL_DIR/build-vision-hip/bin/strata-vision-hip" ] && echo "    ✓ terminal/build-vision-hip/bin/strata-vision-hip (HIP vision offload)" || echo "    · terminal/build-vision-hip/bin/strata-vision-hip not built (optional)" 
 

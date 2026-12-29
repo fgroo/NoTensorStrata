@@ -9,6 +9,7 @@
 #include "strata/kernels/qsa_two_pass_status.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/core/amd_community.hpp"
+#include "../../../../primitives/attn/sparse_indexer/sparse_indexer.hpp"
 
 #include <cuda_runtime.h>
 
@@ -20,6 +21,8 @@
 
 namespace strata::kernels {
 namespace {
+namespace sp_idx = strata::primitives::sparse_indexer;
+constexpr float kTailBias = sp_idx::IndexerConfig{}.tail_bias;
 
 constexpr int IDX_DIM = 128, IDX_HEADS = 4, R = 4;
 static_assert(IDX_DIM == strata::core::kCompiledGeometry.idx_key_dim && IDX_HEADS == strata::core::kCompiledGeometry.idx_q_heads && R == strata::core::kCompiledGeometry.idx_block,
@@ -28,10 +31,7 @@ constexpr int SCORE_WARPS = 8;
 constexpr int TOPK_T = 256;
 
 __device__ __forceinline__ uint32_t order_key(float s) {
-    const float v = s + 0.0f;
-    if (!(v == v)) return 0u;
-    const uint32_t b = __float_as_uint(v);
-    return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
+    return sp_idx::score_to_order_key(s, true);
 }
 
 __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const float* __restrict__ pooled,
@@ -55,10 +55,10 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const fl
         float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
-        score += d > 0.0f ? d : 0.0f;
+        score += sp_idx::relu(d);
     }
     if (lane == 0) {
-        if (b == n_bid && n_kv % R != 0) score += 1e9f;
+        if (b == n_bid && n_kv % R != 0) score += kTailBias;
         out[qi * max_blocks + b] = score;
     }
 }
@@ -82,7 +82,7 @@ __global__ void __launch_bounds__(TOPK_T) block_topk_kernel(const float* __restr
     const int64_t nb = n_bid + 1;                      // blocks 0..n_bid, the last possibly empty
     const int64_t per = (nb + TOPK_T - 1) / TOPK_T;
     const int64_t b0 = (int64_t) t * per, b1 = (b0 + per < nb) ? b0 + per : nb;
-    auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+    auto weight = [&](int64_t b) -> int { return sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R); };
     // ---- radix select: the largest key thr with (cells with key >= thr) >= width, 8 bits at a time
     uint32_t prefix = 0;
     int above = 0;                                     // cells strictly above the digits fixed so far
@@ -497,10 +497,10 @@ __global__ void __launch_bounds__(32) block_scores_tail_kernel(const float* __re
         float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
-        score += d > 0.0f ? d : 0.0f;
+        score += sp_idx::relu(d);
     }
     if (lane == 0) {
-        if (n_kv % R != 0) score += 1e9f;
+        if (n_kv % R != 0) score += kTailBias;
         out[qi * max_blocks + n_bid] = score;
     }
 }
@@ -761,7 +761,7 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
     uint32_t key[PER];
 #pragma unroll
     for (int j = 0; j < PER; ++j) key[j] = (b0 + j < b1) ? order_key(sc[b0 + j]) : 0u;
-    auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+    auto weight = [&](int64_t b) -> int { return sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R); };
     uint32_t prefix = 0;
     int above = 0;
     for (int shift = 24; shift >= 0; shift -= 8) {
@@ -876,7 +876,7 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
     const float* sc = scores + qi * max_blocks;
     const int64_t nb = n_bid + 1;
     const int64_t per = (nb + TK_T - 1) / TK_T;       // rows of 32 blocks per warp
-    auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+    auto weight = [&](int64_t b) -> int { return sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R); };
     uint32_t prefix = 0;
     int above = 0;
     for (int shift = 24; shift >= 0; shift -= 8) {
@@ -1025,7 +1025,7 @@ __device__ __forceinline__ void block_scores_multi_body(const float* __restrict_
                 score += d > 0.0f ? d : 0.0f;
             }
             if (lane == 0) {
-                if (b == n_bid && s_nkv[qi] % R != 0) score += 1e9f;
+                if (b == n_bid && s_nkv[qi] % R != 0) score += kTailBias;
                 out[qi * max_blocks + b] = score;
             }
         }
@@ -1133,7 +1133,7 @@ __device__ __forceinline__ void block_scores_rows_body(const float* __restrict__
                 score += s1 > 0.0f ? s1 : 0.0f;
                 score += s2 > 0.0f ? s2 : 0.0f;
                 score += s3 > 0.0f ? s3 : 0.0f;
-                if (b == n_bid && s_nkv[qi] % R != 0) score += 1e9f;
+                if (b == n_bid && s_nkv[qi] % R != 0) score += kTailBias;
                 out[qi * max_blocks + b] = score;
             }
         }
@@ -2143,7 +2143,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_halve_kernel(co
             float score = 0.0f;
 #pragma unroll
             for (int h = 0; h < IDX_HEADS; ++h) score += d[h] > 0.0f ? d[h] : 0.0f;
-            if (b == s_nbid_r[qi & (NQ - 1)] && s_nkv[qi] % R != 0) score += 1e9f;
+            if (b == s_nbid_r[qi & (NQ - 1)] && s_nkv[qi] % R != 0) score += kTailBias;
             out[qi * max_blocks + b] = score;
         }
     }
@@ -2617,7 +2617,7 @@ __global__ void __launch_bounds__(SP_T) topk_split_hist_kernel(const float* __re
     const float* sc = scores + (int64_t) q * max_blocks;
     const int64_t b1 = b0 + SP_CH < nb ? b0 + SP_CH : nb;
     for (int64_t b = b0 + t; b < b1; b += SP_T) {
-        const int w = b < n_bid ? R : (int) (n_kv - n_bid * R);
+        const int w = sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R);
         if (w == 0) continue;
         const uint32_t k = order_key(sc[b]);
         if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(&hist[warp][(k >> shift) & 255], w);
@@ -2647,7 +2647,7 @@ __global__ void __launch_bounds__(SP_T) topk_split_count_kernel(const float* __r
     const float* sc = scores + (int64_t) q * max_blocks;
     int gt = 0, eq = 0;
     for (int64_t b = b0 + t; b < b1; b += SP_T) {
-        const int w = b < n_bid ? R : (int) (n_kv - n_bid * R);
+        const int w = sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R);
         if (w == 0) continue;
         const uint32_t k = order_key(sc[b]);
         if (k > thr) gt += w;
@@ -2701,7 +2701,7 @@ __global__ void __launch_bounds__(SP_T) topk_split_emit_kernel(const float* __re
     const int64_t per = (SP_CH / 32) / SP_W;           // rows of 32 blocks per warp
     const int64_t w0 = b0 + (int64_t) warp * 32 * per, w1 = w0 + 32 * per < b1 ? w0 + 32 * per : b1;
     const float* sc = scores + (int64_t) q * max_blocks;
-    auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+    auto weight = [&](int64_t b) -> int { return sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R); };
     int gt = 0, eq = 0;
     for (int64_t b = w0 + lane; b < w1; b += 32) {
         const int w = weight(b);
@@ -2853,7 +2853,7 @@ __global__ void __launch_bounds__(TK_T) block_topk_sample_kernel(const float* __
     }
     const float* sc = scores + qi * max_blocks;
     const int64_t nb = n_bid + 1;
-    auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+    auto weight = [&](int64_t b) -> int { return sp_idx::block_token_weight((int32_t) b, (int32_t) n_bid, (int32_t) n_kv, R); };
     int ts = TS_STRIDE;                           // the sampling stride: a function of nb, so uniform over the CTA
     while (ts < TS_STRIDE_MAX && nb > (int64_t) TS_CAP * ts) ts <<= 1;
     const int ns = (int) ((nb + ts - 1) / ts);

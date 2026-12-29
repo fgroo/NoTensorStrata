@@ -129,6 +129,8 @@ public:
     static int64_t pipe_key(double value);
     /// The stages of the prompt path from this one on (1 without a layer split).
     int stage_count() const;
+    /// N2: true when the build's int8 few-rows MoE route is available (BRIEF-46/47).
+    static bool few_rows_route_available() noexcept;
     /// --prefill-pipe on a layer split's first stage: the chunk an `n`-token segment is read in when it is read whole
     /// (pipeline_chunk over chunk(), the stage count and pipe_setting()), or 0 when the pipe is off here (one stage,
     /// value 0, or a later stage) and the buffers' chunk applies.  The engine plans a segment once, on its whole

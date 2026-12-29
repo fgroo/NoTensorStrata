@@ -24,11 +24,12 @@ class RemoteFileSpec:
     bytes: int
     sha256: str
     optional: bool = False
+    local_only: bool = False
 
     def validate(self) -> None:
-        if not self.id or not self.role or not self.repo:
+        if not self.id or not self.role or (not self.local_only and not self.repo):
             raise ValueError(f"RemoteFileSpec missing required id/role/repo: {self}")
-        if not _HEX40_RE.fullmatch(self.commit):
+        if not self.local_only and not _HEX40_RE.fullmatch(self.commit):
             raise ValueError(f"{self.id}: commit must be a 40-char lowercase hex SHA, got {self.commit!r}")
         if self.bytes <= 0:
             raise ValueError(f"{self.id}: bytes must be > 0, got {self.bytes}")
@@ -38,6 +39,8 @@ class RemoteFileSpec:
             raise ValueError(f"{self.id}: local_rel must be relative, got {self.local_rel!r}")
 
     def hf_url(self, endpoint: str | None = None) -> str:
+        if self.local_only:
+            raise ValueError(f"{self.id}: local_only file has no Hugging Face URL")
         host = (endpoint or os.environ.get("HF_ENDPOINT") or "https://huggingface.co").strip().rstrip("/")
         rel = self.remote_path.lstrip("/")
         return f"{host}/{self.repo}/resolve/{self.commit}/{rel}"

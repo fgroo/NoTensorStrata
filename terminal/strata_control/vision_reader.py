@@ -66,7 +66,7 @@ def wanted(asked: str | None, vram_gb: float | None, make: str = "", *, unified:
     return default_mode(vram_gb, make, unified=unified)
 
 #: Inkling-2-Mini (owner 2026-11-26, "Should Inkling follow the Qwen rule for pictures everywhere?" - "yes"): the same rule, but its reader is built into
-#: strata-inkling (no separate helper program), so the engine itself applies it on the card's real memory (engine/src/inkling2/ink_vision_policy.h: the same
+#: strata-inkling (no separate helper program), so the engine itself applies it on the card's real memory (engine/src/inkling2mini/ink_vision_policy.h: the same
 #: 23.5 GiB, the same Intel exception).  Control resolves the default the same way where it knows the card and writes the result as the engine's
 #: `--vision-reader gpu|cpu`, so the server (picture size cap, silence allowance) and the engine agree; where it cannot tell the card it leaves the flag out and the
 #: engine's own "auto" decides.  tools/test_vision_reader.py reads ink_vision_policy.h and keeps the numbers the same.
@@ -162,7 +162,7 @@ HIP_ELASTIC_IDLE_S = 180
 
 
 def elastic(reader: Reader | None) -> bool:
-    """The reader an AMD card gets on demand (`strata-vision-hip`): it holds no VRAM while idle, so nothing is reserved for it."""
+    """The reader an AMD card gets on demand (`strata-vision-hip`): its `--vision-elastic-mib` pad is carved out of `--vram-reserve-mib` (total cap)."""
     return reader is not None and reader.mode == "gpu" and reader.exe is not None and reader.exe.stem == GPU_READER
 
 

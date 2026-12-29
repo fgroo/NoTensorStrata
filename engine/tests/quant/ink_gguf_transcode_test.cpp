@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "inkling2/ink_gguf_transcode.h"
+#include "inkling2mini/ink_gguf_transcode.h"
 #include "strata/inkling2/inkling2_loop.hpp"
 #include "strata/quant/sk_codecs.hpp"
 

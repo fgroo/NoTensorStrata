@@ -2,7 +2,7 @@
 // one and the direct SSD reader).
 #define NOMINMAX
 #include "strata/artifact/gguf_reader.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/engram.hpp"
 #include "ggml.h"
 
 #include <algorithm>

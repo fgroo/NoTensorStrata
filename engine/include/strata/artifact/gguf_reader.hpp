@@ -101,6 +101,8 @@ inline const char* ggml_type_name(uint32_t t) {
         return "IQ4_XS";
     case 24:
         return "I8";
+    case 29:
+        return "IQ1_M";
     case 30:
         return "BF16";
     case 34:
@@ -767,8 +769,10 @@ inline std::string read_geometry(const GgufFile& f, core::ModelGeometry& g) {
     g = core::kCompiledGeometry;
     const MetaValue* arch = f.get("general.architecture");
     if (!arch) return "missing general.architecture";
-    if (arch->s != "qwen4exp") return "architecture is '" + arch->s + "', this engine requires 'qwen4exp'";
-    const std::string p = "qwen4exp.";
+    // qwen4exp + its fine-tunes that renamed the arch (qwen38fn): SAME architecture, same
+    // geometry keys - the metadata key prefix follows the FILE's arch string.
+    if (!is_flash_next_arch(arch->s)) return "architecture is '" + arch->s + "', this engine requires 'qwen4exp'";
+    const std::string p = arch->s + ".";
     std::string err;
     // an integer key into `out`: present and positive, or absent and not `required`
     auto read_int = [&](const char* key, int64_t& out, bool required) {

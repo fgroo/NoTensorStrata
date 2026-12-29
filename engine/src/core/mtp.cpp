@@ -34,7 +34,7 @@
 #include "strata/kernels/sampler.hpp"
 #include "strata/kernels/shared_expert.hpp"
 #include "strata/kernels/verify_kernels.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/engram.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 
 #include <algorithm>
@@ -1934,7 +1934,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         const Clock::time_point tp = Clock::now();
         struct PleT { bool on; double& acc; Clock::time_point t; ~PleT() { if (on) acc += std::chrono::duration<double, std::milli>(Clock::now() - t).count(); } } ple_t{dth, g_dt.ple_ms, tp};
         uint32_t rows16[strata::kernels::PLE_N_HEADS];
-        strata::kernels::ngram_rows(&tok, ple_prev, 1, pss->ple.consts, rows16);
+        strata::kernels::engram_rows(&tok, ple_prev, 1, pss->ple.consts, rows16);
         ple_prev[0] = ple_prev[1];
         ple_prev[1] = tok;
         pss->ple.table->prefetch_rows(rows16);
@@ -2851,7 +2851,7 @@ bool MtpDrafter::draft_slots(const BatchSlotDraft* items, int n_items, std::stri
             SessionState* pss = ple_ss_arr[i];
             if (pss == nullptr || tok < 0) return;
             uint32_t rows16[strata::kernels::PLE_N_HEADS];
-            strata::kernels::ngram_rows(&tok, ple_prev[i], 1, pss->ple.consts, rows16);
+            strata::kernels::engram_rows(&tok, ple_prev[i], 1, pss->ple.consts, rows16);
             ple_prev[i][0] = ple_prev[i][1];
             ple_prev[i][1] = tok;
             pss->ple.table->prefetch_rows(rows16);

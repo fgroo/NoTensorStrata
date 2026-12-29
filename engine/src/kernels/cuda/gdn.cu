@@ -3,6 +3,7 @@
 // See include/strata/kernels/gdn.hpp for the state layout (S, h_v, S) and for why the recurrence needs no
 // barrier at all: every line of it touches only one (j, h) column, so one thread owns a column end to end.
 #include "strata/kernels/gdn.hpp"
+#include "../../../../primitives/attn/gdn_gdp/gdn_gdp.hpp"
 
 #include <cuda_runtime.h>
 
@@ -32,8 +33,8 @@ constexpr int JTHREADS = 32;   ///< threads along j, the state's fast axis
 constexpr int MAX_H = 1;       ///< heads staged in shared memory per block
 
 /// ggml_compute_softplus_f32: log1p(exp(x)), with the large-x branch that avoids overflow.
-__device__ __forceinline__ float softplus_f(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
-__device__ __forceinline__ float sigmoid_f(float x) { return 1.0f / (1.0f + expf(-x)); }
+__device__ __forceinline__ float softplus_f(float x) { return strata::primitives::gdn_gdp::softplus_f32(x); }
+__device__ __forceinline__ float sigmoid_f(float x) { return strata::primitives::gdn_gdp::sigmoid_f32(x); }
 
 /// One step of the recurrence.  One thread per (h, j) column of the state.
 ///
@@ -56,7 +57,7 @@ __global__ void gdn_step_kernel(float* __restrict__ state, const float* __restri
     // stage this block's q/k rows and its per-head scalars
     for (int hi = 0; hi < nh; ++hi) {
         const int h = h0 + hi;
-        const int src = h % h_k;                       // MODULO head pairing
+        const int src = strata::primitives::gdn_gdp::qk_head_index(h, h_k); // MODULO head pairing
         for (int i = threadIdx.x; i < S; i += JTHREADS) {
             ks[hi][i] = k[src * S + i];
             qs[hi][i] = q[src * S + i];
@@ -82,7 +83,8 @@ __global__ void gdn_step_kernel(float* __restrict__ state, const float* __restri
             col[(size_t) i * stride] = s;
             sk += s * ks[hi][i];
         }
-        const float d = (v[(size_t) h * S + j] - sk) * b;
+        const float d = strata::primitives::gdn_gdp::delta_update_scalar(
+            v[(size_t) h * S + j], dec, sk, b, /*decayed_before=*/true);
         // pass 2: the rank-1 update, then read out against q using the UPDATED state
         float dot = 0.0f;
         for (int i = 0; i < S; ++i) {
@@ -102,12 +104,10 @@ __global__ void gdn_conv_kernel(float* __restrict__ cs, const float* __restrict_
     if (c >= C) return;
     float* st = cs + (size_t) c * (dc - 1);
     const float* w = kW + (size_t) c * dc;
-    float acc = 0.0f;
-    for (int i = 0; i < dc - 1; ++i) acc += st[i] * w[i];   // kernel[0] reads the OLDEST state row
-    acc += x[c] * w[dc - 1];                                // the new input lands in the LAST tap
-    out[c] = acc;
-    for (int i = 0; i < dc - 2; ++i) st[i] = st[i + 1];     // slide: drop the oldest, append the newest
-    st[dc - 2] = x[c];
+    const float xv = x[c];
+    out[c] = strata::primitives::gdn_gdp::conv_step_elem(
+        st, xv, w, dc, /*zero_bias_rn=*/false, /*apply_silu=*/false);
+    strata::primitives::gdn_gdp::conv_update_history_row(st, xv, dc);
 }
 
 /// `build_gdn_l2_norm`, one warp per row: x / sqrt(sum(x^2) + eps) over the last axis.
@@ -125,7 +125,8 @@ __global__ void gdn_l2_kernel(float* __restrict__ x, int cols, float eps) {
     __shared__ double ssum;
     if (threadIdx.x == 0) ssum = acc;
     __syncthreads();
-    const float inv = (float) (1.0 / sqrt(ssum + (double) eps));
+    const float inv = strata::primitives::gdn_gdp::l2_norm_inv_f64(
+        ssum, cols, eps, strata::primitives::gdn_gdp::NormMode::SumEps);
     for (int i = threadIdx.x; i < cols; i += blockDim.x) p[i] *= inv;
 }
 
@@ -145,7 +146,9 @@ __global__ void gdn_out_norm_kernel(const float* __restrict__ o, const float* __
     __syncthreads();
     const float inv = (float) (1.0 / sqrt(ssum / (double) S + (double) eps));
     for (int i = threadIdx.x; i < S; i += blockDim.x)
-        py[i] = po[i] * inv * ssm_norm[i] * sigmoid_f(pz[i]);
+        py[i] = po[i] * inv * ssm_norm[i]
+                * strata::primitives::gdn_gdp::apply_out_gate_act(
+                    pz[i], strata::primitives::gdn_gdp::OutGateAct::Sigmoid);
 }
 
 }  // namespace
@@ -216,7 +219,7 @@ void gdn_l2_norm(float* x, int64_t rows, int64_t cols, float eps, void* stream) 
 /// each other and neither was ever compared against the C++ that actually runs.
 __global__ void gdn_beta_gate_kernel(float* __restrict__ beta, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) beta[i] = sigmoid_f(beta[i]);
+    if (i < n) beta[i] = strata::primitives::gdn_gdp::compute_beta(beta[i], /*safe_clamp=*/false);
 }
 
 void gdn_beta_gate(float* beta, int64_t h_v, void* stream) {

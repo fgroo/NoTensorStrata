@@ -131,7 +131,9 @@ def flag_argv(flag: str, value: Any) -> list[str]:
     gets a value ("--kv-grow 0" is "unknown argument: 0" to the engine, and a bare "--kv-grow" meaning off enabled it)."""
     if flag in BOOLEAN_FLAGS or isinstance(value, bool):
         return [flag] if value in (True, "1", "true", "True") else []
-    if value is None or value == "":
+    if value is None:
+        return []
+    if value == "":
         return [flag]
     return [flag, str(value)]
 
@@ -267,8 +269,8 @@ def engine_accepts_flag(engine: Path, flag: str, timeout: float = 15.0) -> bool:
                               timeout=timeout, env=engine_env(engine))
     except (OSError, subprocess.SubprocessError):
         return False
-    answer = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-    return f"unknown argument: {flag}" not in answer
+    answer = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+    return f"unknown argument: {flag}".lower() not in answer
 
 
 # --------------------------------------------------------------------------- the job
@@ -343,6 +345,9 @@ class TuningPlan:
     #: match — see `tune_history.incomparable_reasons`.
     identity: dict[str, Any] = field(default_factory=dict)
     context: int | None = None
+    #: Search strategy: "grid" (deterministic prefix enumeration) or "tpe" (Halton + adaptive TPE).
+    strategy: str = "grid"
+    seed: int = 42
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -477,13 +482,58 @@ class Tuner:
             self.candidates.append(baseline)
             self.save()
 
-            grid = self._grid()
-            if baseline.ok and not grid:
+            offered_dims = self._offered_dimensions()
+            grid = self._grid() if self.plan.strategy != "tpe" else []
+            has_space = bool(offered_dims) if self.plan.strategy == "tpe" else bool(grid)
+            if baseline.ok and not has_space:
                 self.events.append({"seq": len(self.events), "at": self.clock(),
                                     "state": "no_dimensions",
                                     "reason": "this backend offers no searchable dimension; "
                                               "the baseline was measured and nothing was compared"})
-            if baseline.ok:
+            if baseline.ok and self.plan.strategy == "tpe" and offered_dims:
+                import random as _random
+                from strata_control import tpe_search
+
+                total_space = self._grid_size()
+                target_trials = min(total_space, self.plan.max_trials)
+                self._enter("searching", trials=target_trials, strategy="tpe")
+                dim_specs = [tpe_search.make_dim_spec(d.id, d.values) for d in offered_dims]
+                higher = self.plan.objective in ("generation", "prefill")
+                metric = self._objective_metric()
+                rng = _random.Random(self.plan.seed)
+                cfg = tpe_search.SearchConfig(
+                    startup_trials=min(6, max(3, target_trials // 3)),
+                    seed=self.plan.seed,
+                    maximize=higher,
+                )
+                seen: set[tuple[tuple[str, Any], ...]] = {tuple(sorted(baseline.settings.items()))}
+                records: list[tpe_search.TrialRecord] = []
+                started = self.clock()
+                for index in range(1, target_trials + 1):
+                    if self._cancel:
+                        break
+                    if self.clock() - started > self.plan.total_time_s:
+                        self.events.append({"seq": len(self.events), "at": self.clock(),
+                                            "state": "time_limit", "after": index - 1})
+                        break
+                    settings, src = tpe_search.suggest_tpe(dim_specs, records, seen, rng, cfg, index - 1)
+                    seen.add(tuple(sorted(settings.items())))
+                    candidate = Candidate(index=index, settings=settings,
+                                          args=self._args_for(settings))
+                    self._measure_candidate(candidate)
+                    self.candidates.append(candidate)
+                    self.trials_run += 1
+                    score = candidate.median(metric) if candidate.ok else None
+                    avg_metrics = ({k: statistics.median(m[k] for m in candidate.metrics if isinstance(m.get(k), (int, float)))
+                                    for k in candidate.metrics[0]} if candidate.ok and candidate.metrics else {})
+                    records.append(tpe_search.TrialRecord(
+                        index=index, params=dict(settings), score=score,
+                        metrics=avg_metrics, status="ok" if candidate.ok else "fail", source=src,
+                    ))
+                    self.events.append({"seq": len(self.events), "at": self.clock(),
+                                        "state": "trial_suggested", "index": index, "source": src})
+                    self.save()
+            elif baseline.ok:
                 self._enter("searching", trials=min(len(grid), self.plan.max_trials))
                 started = self.clock()
                 for index, settings in enumerate(grid, start=1):
@@ -569,17 +619,7 @@ class Tuner:
             candidate.metrics.append({k: v for k, v in m.items() if isinstance(v, (int, float))})
         candidate.status = "PASS"
 
-    def _grid(self) -> list[dict[str, Any]]:
-        """A bounded, deterministic grid over the offered dimensions.
-
-        Deterministic on purpose: a fixed seed and a fixed enumeration mean two sweeps are
-        comparable, and a reviewer can reproduce any candidate from its index. An adaptive search
-        (TPE) can be layered behind the same job contract later; it must log every suggestion and
-        every outcome, which this structure already records.
-        """
-        # The plan is authoritative for *which* dimensions are searched; the static table supplies
-        # the values and the flags. Reading the values from the plan as well (when it carries them)
-        # keeps a caller able to narrow a dimension without editing the table.
+    def _offered_dimensions(self) -> list[Dimension]:
         planned = {x.get("id"): x for x in self.plan.dimensions}
         offered: list[Dimension] = []
         for dim in DIMENSIONS:
@@ -590,6 +630,17 @@ class Tuner:
             offered.append(dim if values == dim.values else
                            Dimension(dim.id, dim.flags, values, dim.backends, dim.help,
                                      dim.benchmark_only))
+        return offered
+
+    def _grid(self) -> list[dict[str, Any]]:
+        """A bounded, deterministic grid over the offered dimensions.
+
+        Deterministic on purpose: a fixed seed and a fixed enumeration mean two sweeps are
+        comparable, and a reviewer can reproduce any candidate from its index. An adaptive search
+        (TPE) can be layered behind the same job contract via `strategy="tpe"`; it logs every
+        suggestion and every outcome in `self.events` and `self.candidates`.
+        """
+        offered = self._offered_dimensions()
         if not offered:
             return []
         combos: list[dict[str, Any]] = [{}]
@@ -612,7 +663,7 @@ class Tuner:
         args: dict[str, str] = {}
         for key, value in settings.items():
             dim = by_id.get(key)
-            if dim is None or dim.benchmark_only:
+            if dim is None or dim.benchmark_only or value is None or value == "":
                 continue
             flag = dim.flags[0]
             if isinstance(value, bool):
@@ -673,6 +724,38 @@ class Tuner:
                         "median": best_median,
                         "baseline_median": base_median,
                     }
+                    try:
+                        from strata_control import tpe_search
+                        b_scores = [m[metric] for m in baseline_ref.metrics if isinstance(m.get(metric), (int, float))]
+                        w_scores = [m[metric] for m in best.metrics if isinstance(m.get(metric), (int, float))]
+                        gain, ci_lo, ci_hi = tpe_search.bootstrap_ci_ratio(
+                            w_scores, b_scores, maximize=higher_is_better, seed=self.plan.seed + best.index,
+                        )
+                        recommendation["bootstrap_ci"] = {"gain": gain, "low": ci_lo, "high": ci_hi, "level": 0.95}
+                    except ImportError:
+                        pass
+
+        pareto_rows: list[dict[str, Any]] = []
+        try:
+            from strata_control import tpe_search
+            trial_recs = []
+            for c in trials:
+                if not c.ok or not c.metrics:
+                    continue
+                meds = {k: statistics.median(m[k] for m in c.metrics if isinstance(m.get(k), (int, float)))
+                        for k in c.metrics[0] if isinstance(c.metrics[0].get(k), (int, float))}
+                trial_recs.append(tpe_search.TrialRecord(
+                    index=c.index, params=c.settings, score=c.median(metric), metrics=meds, status="ok",
+                ))
+            objs = [(metric, higher_is_better)]
+            for extra_k, extra_max in (("prefill_tokens_per_s", True), ("ttft_ms", False), ("peak_memory_mib", False)):
+                if extra_k != metric and any(extra_k in r.metrics for r in trial_recs):
+                    objs.append((extra_k, extra_max))
+            if trial_recs:
+                pareto_rows = [{"candidate_index": r.index, "settings": r.params, "metrics": r.metrics}
+                               for r in tpe_search.pareto_frontier(trial_recs, objs)]
+        except ImportError:
+            pass
 
         drift = None
         if baselines and rechecks:
@@ -701,11 +784,13 @@ class Tuner:
                        if baseline_ref is None else ""),
             "candidates": [c.to_dict() for c in self.candidates],
             "trials_run": self.trials_run,
-            # The grid is enumerated deterministically; a bounded sweep evaluates a *prefix* of it.
+            "strategy": self.plan.strategy,
+            "pareto_frontier": pareto_rows,
+            # The grid is enumerated deterministically; a bounded grid sweep evaluates a *prefix* of it.
             # Reporting only "4 trials" would let a reader conclude that four was the whole space,
             # which is exactly how a partial search gets mistaken for a complete one.
             "combinations_total": self._grid_size(),
-            "trials_are_a_prefix": self.trials_run < self._grid_size(),
+            "trials_are_a_prefix": self.plan.strategy == "grid" and self.trials_run < self._grid_size(),
             "failures": [{"index": c.index, "status": c.status, "reason": c.reason}
                          for c in self.candidates if not c.ok],
             "drift": drift,
@@ -772,12 +857,17 @@ def plan_tuning(engine: Path, backend: str, model: str, objective: str,
                 hold: Sequence[str] = (), max_trials: int = 16, total_time_s: float = 1800.0,
                 repeats: int = 3, devices: Sequence[str] = (),
                 model_path: Path | None = None, context: int | None = None,
-                full_digests: bool = False) -> TuningPlan:
+                full_digests: bool = False, strategy: str = "grid",
+                seed: int = 42) -> TuningPlan:
     """Build the reviewable plan. Nothing is measured here; the plan is what a user approves.
 
     The default ``max_trials`` is the specification's short sweep. ``total_time_s`` is a displayed
     bound: a sweep stops starting new trials when it is reached, and the report says how many ran.
+    ``strategy`` selects ``"grid"`` (deterministic prefix enumeration, default) or ``"tpe"``
+    (Halton startup + adaptive Tree-structured Parzen Estimator).
     """
+    if strategy not in ("grid", "tpe"):
+        raise ValueError(f"unsupported tuning strategy: {strategy!r} (expected 'grid' or 'tpe')")
     flags = engine_flag_inventory(engine, wanted=dimension_flags() | _arm_flags())
     offered, excluded = validate_dimensions(backend, flags)
     held = set(hold)
@@ -811,7 +901,7 @@ def plan_tuning(engine: Path, backend: str, model: str, objective: str,
         engine_flags_known=flags is not None, model=model, profile_revision=profile_revision,
         objective=objective, workload=dict(workload), dimensions=dimensions, excluded=excluded,
         fixed=fixed, max_trials=max(0, int(max_trials)), total_time_s=float(total_time_s),
-        repeats=max(1, int(repeats)), devices=list(devices),
+        repeats=max(1, int(repeats)), devices=list(devices), strategy=strategy, seed=int(seed),
     )
 
 

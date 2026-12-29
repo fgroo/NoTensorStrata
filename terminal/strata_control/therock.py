@@ -392,6 +392,8 @@ def discover_therock(
     # Prebuilt zero-compile runtime bundled inside <repo_root>/terminal/therock-runtime
     rt_term = (Path(repo_root) / "terminal") if repo_root else Path(__file__).resolve().parents[1]
     candidates.append((rt_term / "therock-runtime", "prebuilt-runtime"))
+    if repo_root is not None:
+        candidates.append((Path(repo_root) / "therock" / "current", "hub-runtime"))
 
     for cand, kind in candidates:
         if _looks_like_rocm_root(cand, windows=win):
@@ -422,7 +424,7 @@ def discover_therock(
     # 24.12. (lead): the engines' OWN runtime - the `rocm` symlink beside each built engine binary ($ORIGIN/rocm, the
     # DT_RPATH the engines load libamdhip64/librocblas from) - is the ground truth of what a serve will run against.
     # Before this, a dev/release tree with its runtime at that symlink fell through to /opt/rocm (system ROCm 7.17,
-    # rocBLAS 5.8.0) and every family was handed a 5.8.0 tuning table the engine then rejected ("[ncx/hhs] tuning table
+    # rocBLAS 5.8.0) and every family was handed a 5.8.0 tuning table the engine then rejected ("[nemochonk/hhs] tuning table
     # skipped: rocBLAS version mismatch") - the tuned GEMMs were silently OFF for nemochonk and glimmer. Checked in
     # per-engine order so the first engine whose runtime exists wins (they share one dist in practice).
     if chosen_root is None:
@@ -589,6 +591,18 @@ def resolve_rocblas_tuning(
         for cand in candidates:
             if cand.is_file():
                 return str(cand), "exact"
+        # Header commit hash length (e.g. cmake 11-char vs DLL 7-char) can differ; match by active sha16 dir + os + geom.
+        if re.fullmatch(r"[0-9a-f]{16}", tools_hip_dir.name):
+            suf = f"-{eff_os}-{geom_tag}.txt" if geom_tag else f"-{eff_os}.txt"
+            prefix = f"{base_arch}-rocblas-"
+            for cand in sorted(tools_hip_dir.glob(f"{prefix}*{suf}")):
+                if not geom_tag:
+                    mid = cand.name[len(prefix):-len(suf)]
+                    if "-" in mid and not mid.endswith("-dirty"):
+                        continue
+                head = cand.read_text(encoding="utf-8", errors="replace")[:1024]
+                if f"os={eff_os}" in head and f"lib={tools_hip_dir.name}" in head:
+                    return str(cand), "exact"
         return str(tools_hip_dir), "dir-auto-missing"
     if tools_hip_dir.is_dir():
         return str(tools_hip_dir), "dir-auto"
@@ -656,7 +670,7 @@ def audit_fallbacks(
                 "severity": "warn",
                 "detail": (
                     f"No tuning table in {tools_hip_dir} for {arch} / rocBLAS {stack.rocblas_version}; "
-                    "prefill falls back to untuned rocBLAS kernels until tune_rocblas re-tunes"
+                    "prefill falls back to untuned rocBLAS kernels until tune_rocblas_v2 re-tunes"
                 ),
             })
 

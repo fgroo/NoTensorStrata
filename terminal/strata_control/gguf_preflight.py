@@ -128,7 +128,7 @@ def general_name(path: Path) -> str | None:
 
 def tensor_types(path: Path) -> dict[str, int]:
     """name -> GGML type of every tensor in one GGUF v3 shard's directory (a link to one is followed), read within the same bounds as
-    inspect_metadata; the metadata values are skipped. For the Qwen3.6 loader check (strata_control/q36_types.py)."""
+    inspect_metadata; the metadata values are skipped. For the Qwen3.6 loader check (strata_control/q35_types.py)."""
     try:
         path = real_model_file(Path(path))
         descriptor = os.open(path, os.O_RDONLY)

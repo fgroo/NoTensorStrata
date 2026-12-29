@@ -2,12 +2,13 @@
 # Produces:
 #   <OutDir>\strata-windows-rdna12-prebuilt-<Tag>.zip
 #   <OutDir>\SHA256SUMS.txt
-# Zero hardcoded operator paths; reads NOTENSOR_THEROCK_ROOT / NOTENSOR_WIN from environment or flags.
+# Zero hardcoded operator paths; reads NOTENSOR_THEROCK_ROOT / NOTENSOR_STATE_DIR (legacy NOTENSOR_WIN) from environment or flags.
 param(
     [string]$Tag = "",
     [string]$RepoRoot = "",
     [string]$TheRockRoot = "",
     [string]$OutDir = "",
+    [string]$TablesDir = "",
     [switch]$KeepStage
 )
 
@@ -42,7 +43,9 @@ if (-not $TheRockRoot -or -not (Test-Path $TheRockRoot)) {
 $TheRockRoot = (Resolve-Path $TheRockRoot).Path
 
 if (-not $OutDir) {
-    if ($env:NOTENSOR_WIN) {
+    if ($env:NOTENSOR_STATE_DIR) {
+        $OutDir = Join-Path $env:NOTENSOR_STATE_DIR "release-artifacts"
+    } elseif ($env:NOTENSOR_WIN) {
         $OutDir = Join-Path $env:NOTENSOR_WIN "release-artifacts"
     } else {
         $OutDir = Join-Path $RepoRoot "logs\release-artifacts"
@@ -72,11 +75,11 @@ $RuntimeDlls = @(
 )
 
 $EngineMap = @(
-    @{ Src = "qwen4_lite_windows_build\strata.exe"; Dst = "engines\qwen4_lite\strata.exe"; Required = $true },
-    @{ Src = "qwen4_lite_windows_build\tune_rocblas.exe"; Dst = "engines\qwen4_lite\tune_rocblas.exe"; Required = $false },
-    @{ Src = "flash_next_windows_build\strata.exe"; Dst = "engines\flash_next\strata.exe"; Required = $true },
-    @{ Src = "flash_next_windows_build\src\inkling2\strata-inkling.exe"; Dst = "engines\flash_next\src\inkling2\strata-inkling.exe"; Required = $true },
-    @{ Src = "glimmer_windows_build\strata-glimmer.exe"; Dst = "engines\glimmer\strata-glimmer.exe"; Required = $true },
+    @{ Src = "qwen4_lite_windows_build\strata-qwen4.exe"; Dst = "engines\qwen4_lite\strata-qwen4.exe"; Required = $true },
+    @{ Src = "qwen4_lite_windows_build\tune_rocblas_v2.exe"; Dst = "engines\qwen4_lite\tune_rocblas_v2.exe"; Required = $false },
+    @{ Src = "flash_next_windows_build\strata-qwen38fn.exe"; Dst = "engines\flash_next\strata-qwen38fn.exe"; Required = $true },
+    @{ Src = "flash_next_windows_build\src\inkling2mini\strata-inkling2mini.exe"; Dst = "engines\flash_next\src\inkling2mini\strata-inkling2mini.exe"; Required = $true },
+    @{ Src = "glimmer_windows_build\strata-glimmer15.exe"; Dst = "engines\glimmer\strata-glimmer15.exe"; Required = $true },
     @{ Src = "nemochonk_windows_build\strata-nemochonk.exe"; Dst = "engines\nemochonk\strata-nemochonk.exe"; Required = $true },
     @{ Src = "vision_hip_windows_build\bin\strata-vision-hip.exe"; Dst = "engines\vision_hip\bin\strata-vision-hip.exe"; Required = $true }
 )
@@ -111,16 +114,16 @@ try {
         }
     }
 
-    # 2. Windows V2 deterministic rocBLAS tuning tables
-    $hipDir = Join-Path $TerminalDir "tools\hip"
-    $winTables = Get-ChildItem -Path $hipDir -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue
+    # 2. Windows deterministic rocBLAS tuning tables
+    $srcTablesDir = if ($TablesDir) { (Resolve-Path $TablesDir).Path } else { Join-Path $TerminalDir "tools\hip" }
+    $winTables = Get-ChildItem -Path $srcTablesDir -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue
     if (-not $winTables -or $winTables.Count -eq 0) {
-        throw "No Windows rocBLAS tables (*-windows*.txt) found in $hipDir"
+        throw "No Windows rocBLAS tables (*-windows*.txt) found in $srcTablesDir"
     }
     foreach ($tbl in $winTables) {
         Copy-FileIntoStage -SrcPath $tbl.FullName -RelDst (Join-Path "tables" $tbl.Name)
     }
-    Write-Host "  [ok] tables  $($winTables.Count) Windows V2 rocBLAS table(s)" -ForegroundColor Green
+    Write-Host "  [ok] tables  $($winTables.Count) Windows rocBLAS table(s) from $srcTablesDir" -ForegroundColor Green
 
     # 3. Deduplicated TheRock runtime DLLs + Tensile library + .kpack + .info + version header
     $trBin = Join-Path $TheRockRoot "bin"
@@ -178,7 +181,7 @@ try {
     if (Test-Path $lockPath) {
         try {
             $lockObj = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
-            $therockPin = $lockObj.pin
+            $therockPin = if ($lockObj.pin_id) { $lockObj.pin_id } else { $lockObj.pin }
         } catch {}
     }
     $rbVersion = ""

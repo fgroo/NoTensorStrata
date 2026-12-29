@@ -50,7 +50,7 @@ if [ "$PROBE" = 1 ]; then
     return 1
   }
   if ! start_serve "$OUT/serve.log"; then
-    # classify the failure (docs/WINDOWS.md §5 / the ROCm-10 crash plan): userspace runtime vs kernel driver
+    # classify the failure (docs/guides/WINDOWS.md §5 / the ROCm-10 crash plan): userspace runtime vs kernel driver
     echo "serve from the TheRock build never got READY - classifying:" >&2
     dmesg -T 2>/dev/null | grep -iE 'amdgpu|kfd|fault|timeout|reset' | tail -12 > "$OUT/dmesg.txt" || true
     [ -s "$OUT/dmesg.txt" ] && { echo "  dmesg (amdgpu/kfd): see $OUT/dmesg.txt - a VM_L2_PROTECTION_FAULT / ring timeout is a KERNEL fault (driver or codegen), not userspace"; grep -iE 'fault|timeout' "$OUT/dmesg.txt" | tail -2 | sed 's/^/    /'; }

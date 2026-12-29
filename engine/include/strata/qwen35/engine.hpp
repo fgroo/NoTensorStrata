@@ -1,6 +1,6 @@
 // include/strata/qwen35/engine.hpp - the Qwen3.6-35B-A3B (GGUF architecture qwen35moe) engine path as a library:
-// `strata` hands a qwen35moe model to it at the top of main() (the family switch), and strata-q36 is a thin wrapper
-// around the same entry point.  See src/qwen35/q36_engine.cu.
+// `strata` hands a qwen35moe model to it at the top of main() (the family switch), and strata-q35 is a thin wrapper
+// around the same entry point.  See engine/src/qwen35moe/q35_engine.cu.
 #pragma once
 
 namespace strata::qwen35 {

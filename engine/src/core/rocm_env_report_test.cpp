@@ -78,6 +78,13 @@ int main() {
     clean.rocblas_tuning = "/repo/terminal/tools/hip/gfx1030-rocblas-5.10.0.bbbcf44c3-q4lite.txt";
     CHECK(collect_fallbacks(clean).empty());
 
+    // RDNA1 (gfx1010/1012) must also warn when STRATA_ROCBLAS_TUNING is unset
+    HipStackInfo rdna1 = clean;
+    rdna1.gcn_arch = "gfx1010";
+    rdna1.rocblas_tuning = "";
+    const auto r1_notes = collect_fallbacks(rdna1);
+    CHECK(any_contains(r1_notes, "STRATA_ROCBLAS_TUNING unset on RDNA1"));
+
     // Hermetic origin enforcement
     HipStackInfo non_hermetic;
     non_hermetic.is_windows = false;

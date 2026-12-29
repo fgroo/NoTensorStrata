@@ -73,7 +73,7 @@ struct SessionState {
     // was missing on the state side.
     //
     // `ple_prev` is the last two tokens OLDEST FIRST with `-1` where there is none, which is exactly
-    // `ngram_rows`' `prev` argument; `ple_token` is the token being decoded.  **They are advanced by the
+    // `engram_rows`' `prev` argument; `ple_token` is the token being decoded.  **They are advanced by the
     // DRIVER, once per token**, because the hash is a function of the sequence and not of a layer.
     int32_t ple_prev[2] = {-1, -1};
     int32_t ple_token = -1;

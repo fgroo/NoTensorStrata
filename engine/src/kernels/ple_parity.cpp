@@ -2,7 +2,7 @@
 //
 // THREE PARTS, THREE DIFFERENT ORACLES, and none of them is this project's own code:
 //
-//   A. THE HASH against `ref/ngram.py::ngram_rows`, via `ple_oracle_vectors.inc` (generated).  The properties
+//   A. THE HASH against `ref/ngram.py::engram_rows`, via `ple_oracle_vectors.inc` (generated).  The properties
 //      are asserted OBSERVABLE first - XOR vs sum, `%` vs `&`, the cut DIRECTION, the NULL sentinel - because
 //      each rival reading produces a perfectly valid index in range.
 //   B. THE TABLE against numpy reading the ORIGINAL GGUF at the offset the validated `gguf_reader` reports.
@@ -10,8 +10,8 @@
 //      `ple_layer_xcheck.cpp`.  That file records EVERY intermediate (key, value, gate, gated, normalized,
 //      conv_out, result), so a mismatch can be attributed to a stage instead of guessed at - and the weights
 //      in it were checked to be the artifact's real ones before this test was written.
-#include "strata/kernels/ple.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/ple.hpp"
+#include "strata/engram/engram.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "ple_oracle_vectors.inc"
@@ -153,7 +153,7 @@ bool load_capture(const char* in_path, const char* out_path, PleCapture& c) {
     // Validate before deriving sizes or allocating. This bounded diagnostic
     // format is for this model's geometry and at most 64 captured tokens.
     if (c.n_embd != k::NG_N_EMBD || c.hc != k::NG_HC || c.nt <= 0 || c.nt > 64 ||
-        c.kern != k::PLE_CONV_KERNEL || c.dil != k::NGRAM_SIZE || c.eps != k::NG_RMS_EPS) {
+        c.kern != k::PLE_CONV_KERNEL || c.dil != k::ENGRAM_SIZE || c.eps != k::NG_RMS_EPS) {
         std::fclose(fi); return false;
     }
     const long long nd = c.n_embd, hcd = (long long) c.hc * c.n_embd, nt = c.nt,
@@ -332,7 +332,7 @@ int main(int argc, char** argv) {
     for (int ci = 0; ci < o::kHashCaseCount; ++ci) {
         const o::HashCase& hc = o::kHashCases[ci];
         std::vector<uint32_t> got((size_t) hc.n_tokens * k::PLE_N_HEADS);
-        k::ngram_rows(hc.tokens, hc.prev, hc.n_tokens, C, got.data());
+        k::engram_rows(hc.tokens, hc.prev, hc.n_tokens, C, got.data());
         long long diff = 0;
         for (size_t i = 0; i < got.size(); ++i)
             if (got[i] != hc.rows[i]) ++diff;
@@ -361,31 +361,31 @@ int main(int argc, char** argv) {
     // has the power to catch them.
     {
         const o::HashCase& hc = o::kHashCases[0];   // the window-direction case, 4 tokens
-        const int T = hc.n_tokens, np = k::NGRAM_SIZE - 1, n_heads = k::PLE_N_HEADS;
+        const int T = hc.n_tokens, np = k::ENGRAM_SIZE - 1, n_heads = k::PLE_N_HEADS;
         std::vector<uint32_t> xor_v((size_t) T * n_heads), sum_v((size_t) T * n_heads),
             mask_v((size_t) T * n_heads), back_v((size_t) T * n_heads), zero_v((size_t) T * n_heads);
         for (int i = 0; i < T; ++i) {
-            int64_t ctx[k::NGRAM_SIZE];
+            int64_t ctx[k::ENGRAM_SIZE];
             ctx[0] = hc.tokens[i];
-            for (int s = 1; s < k::NGRAM_SIZE; ++s) ctx[s] = hc.prev[i * np + (np - s)];
-            for (int n = 2; n <= k::NGRAM_SIZE; ++n) {
+            for (int s = 1; s < k::ENGRAM_SIZE; ++s) ctx[s] = hc.prev[i * np + (np - s)];
+            for (int n = 2; n <= k::ENGRAM_SIZE; ++n) {
                 // (1) SUM instead of XOR
                 uint64_t sum = 0;
                 for (int j = 0; j < n; ++j) sum += (uint64_t) ctx[j] * C.mult[j];
                 // (2) mask instead of modulo: the vocab sizes are NOT powers of two
-                uint64_t xr = k::ngram_mixed(ctx, C.mult, n);
+                uint64_t xr = k::engram_mixed(ctx, C.mult, n);
                 // (4) token 0 treated as "missing" the way -1 is
-                int64_t ctx0[k::NGRAM_SIZE];
-                for (int j = 0; j < k::NGRAM_SIZE; ++j)
+                int64_t ctx0[k::ENGRAM_SIZE];
+                for (int j = 0; j < k::ENGRAM_SIZE; ++j)
                     ctx0[j] = (ctx[j] == k::TOKEN_NULL || ctx[j] == 0) ? k::PLE_EOS_TOKEN_ID : ctx[j];
-                uint64_t xr0 = k::ngram_mixed(ctx0, C.mult, n);
+                uint64_t xr0 = k::engram_mixed(ctx0, C.mult, n);
                 // (3) the window read NEWEST-first instead of oldest-first: prev index (s-1)
-                int64_t ctxb[k::NGRAM_SIZE];
+                int64_t ctxb[k::ENGRAM_SIZE];
                 ctxb[0] = hc.tokens[i];
-                for (int s = 1; s < k::NGRAM_SIZE; ++s) ctxb[s] = hc.prev[i * np + (s - 1)];
-                uint64_t xrb = k::ngram_mixed(ctxb, C.mult, n);
-                const int base = (n - 2) * k::HEADS_PER_NGRAM;
-                for (int g = 0; g < k::HEADS_PER_NGRAM; ++g) {
+                for (int s = 1; s < k::ENGRAM_SIZE; ++s) ctxb[s] = hc.prev[i * np + (s - 1)];
+                uint64_t xrb = k::engram_mixed(ctxb, C.mult, n);
+                const int base = (n - 2) * k::HEADS_PER_ENGRAM;
+                for (int g = 0; g < k::HEADS_PER_ENGRAM; ++g) {
                     const int h = base + g;
                     xor_v[(size_t) i * n_heads + h] = (uint32_t) (xr % C.vocab[h] + C.offset[h]);
                     sum_v[(size_t) i * n_heads + h] = (uint32_t) (sum % C.vocab[h] + C.offset[h]);
@@ -417,13 +417,13 @@ int main(int argc, char** argv) {
     // ---- the EOS cut DIRECTION, which needs a case where the two directions disagree ----------------
     {
         const o::HashCase& hc = o::kHashCases[1];   // [[N,N],[7,EOS],[EOS,7]]
-        const int T = hc.n_tokens, np = k::NGRAM_SIZE - 1, n_heads = k::PLE_N_HEADS;
+        const int T = hc.n_tokens, np = k::ENGRAM_SIZE - 1, n_heads = k::PLE_N_HEADS;
         std::vector<uint32_t> fwd((size_t) T * n_heads), bwd((size_t) T * n_heads);
         for (int i = 0; i < T; ++i) {
-            int64_t f[k::NGRAM_SIZE], b[k::NGRAM_SIZE];
+            int64_t f[k::ENGRAM_SIZE], b[k::ENGRAM_SIZE];
             f[0] = b[0] = hc.tokens[i];
             bool cf = false, cb = false;
-            for (int s = 1; s < k::NGRAM_SIZE; ++s) {
+            for (int s = 1; s < k::ENGRAM_SIZE; ++s) {
                 const int32_t fv = hc.prev[i * np + (np - s)];
                 cf = cf || fv < 0 || fv == k::PLE_EOS_TOKEN_ID;
                 f[s] = cf ? k::PLE_EOS_TOKEN_ID : fv;
@@ -432,10 +432,10 @@ int main(int argc, char** argv) {
                 b[s] = (bv < 0 || bv == k::PLE_EOS_TOKEN_ID) ? k::PLE_EOS_TOKEN_ID : bv;
                 (void) cb;
             }
-            for (int n = 2; n <= k::NGRAM_SIZE; ++n) {
-                const uint64_t mf = k::ngram_mixed(f, C.mult, n), mb = k::ngram_mixed(b, C.mult, n);
-                const int base = (n - 2) * k::HEADS_PER_NGRAM;
-                for (int g = 0; g < k::HEADS_PER_NGRAM; ++g) {
+            for (int n = 2; n <= k::ENGRAM_SIZE; ++n) {
+                const uint64_t mf = k::engram_mixed(f, C.mult, n), mb = k::engram_mixed(b, C.mult, n);
+                const int base = (n - 2) * k::HEADS_PER_ENGRAM;
+                for (int g = 0; g < k::HEADS_PER_ENGRAM; ++g) {
                     const int h = base + g;
                     fwd[(size_t) i * n_heads + h] = (uint32_t) (mf % C.vocab[h] + C.offset[h]);
                     bwd[(size_t) i * n_heads + h] = (uint32_t) (mb % C.vocab[h] + C.offset[h]);
@@ -582,7 +582,7 @@ int main(int argc, char** argv) {
     std::printf("  capture: n_embd %d, hc %d, nt %d, kern %d, dil %d, eps %g\n", cap.n_embd, cap.hc, cap.nt,
                 cap.kern, cap.dil, (double) cap.eps);
     if (cap.n_embd != k::NG_N_EMBD || cap.hc != k::NG_HC || cap.kern != k::PLE_CONV_KERNEL ||
-        cap.dil != k::NGRAM_SIZE) {
+        cap.dil != k::ENGRAM_SIZE) {
         std::printf("  *** the capture's geometry is not the artifact's ***\n");
         return 1;
     }
@@ -1023,7 +1023,7 @@ int main(int argc, char** argv) {
                 // `9-(3-kk)*3 == 3kk` identically.  It reported "0.00% apart" and was measuring nothing.
                 // The rival has to REVERSE the row order: `(K-1-kk)*dil` gives 9,6,3,0 against the correct
                 // 0,3,6,9, so tap 0 pairs the kernel's first weight with the NEWEST row instead of the oldest.
-                const int row = (k::PLE_CONV_KERNEL - 1 - kk) * k::NGRAM_SIZE;
+                const int row = (k::PLE_CONV_KERNEL - 1 - kk) * k::ENGRAM_SIZE;
                 // ROW-FASTEST: the capture's history is ggml's `ne=(hist, hc_dim)`, flat = row + hist*channel
                 const float v = (row == k::NG_HIST) ? cap.normalized[c]
                                                     : cap.hist[(size_t) row + (size_t) k::NG_HIST * c];
@@ -1108,7 +1108,7 @@ int main(int argc, char** argv) {
             for (size_t c = 0; c < H; ++c) {
                 float acc = 0;
                 for (int kk = 0; kk < k::PLE_CONV_KERNEL; ++kk) {
-                    const int row = k::NG_HIST - (k::PLE_CONV_KERNEL - 1 - kk) * k::NGRAM_SIZE;
+                    const int row = k::NG_HIST - (k::PLE_CONV_KERNEL - 1 - kk) * k::ENGRAM_SIZE;
                     // capture history is ggml `ne=(hist, hc_dim)`: flat = row + hist*channel.  `hist_ref` is
                     // the ADVANCED state, so this reference sees exactly what the GPU call saw.
                     const float vv = (row == k::NG_HIST) ? nm_ref[c]
@@ -1167,7 +1167,7 @@ int main(int argc, char** argv) {
         for (size_t c = 0; c < hcd; ++c) {
             double t_sum = 0;
             for (int kk = 0; kk < k::PLE_CONV_KERNEL; ++kk) {
-                const int row = k::NG_HIST - (k::PLE_CONV_KERNEL - 1 - kk) * k::NGRAM_SIZE;
+                const int row = k::NG_HIST - (k::PLE_CONV_KERNEL - 1 - kk) * k::ENGRAM_SIZE;
                 const float v = (row == k::NG_HIST)
                                     ? cap.normalized[(size_t) (cap.nt - 1) * hcd + c]
                                     : hist_last[(size_t) row + (size_t) k::NG_HIST * c];

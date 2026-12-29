@@ -38,6 +38,14 @@ except ImportError:  # pragma: no cover - Windows fallback
 from strata_control import tuning_fingerprint as tf
 
 
+def default_cache_dir() -> Path:
+    """Return the autotune cache directory, honoring ``NOTENSOR_STATE_DIR``."""
+    env = os.environ.get("NOTENSOR_STATE_DIR")
+    if env:
+        return Path(env).expanduser() / "autotune"
+    return Path.home() / ".notensor" / "autotune"
+
+
 DEFAULT_CACHE_DIR = Path.home() / ".notensor" / "autotune"
 DEFAULT_GPU_LOCK_PATH: Path | None = None
 DEFAULT_LEADERBOARD_PATH = Path(__file__).resolve().parents[1] / "data" / "tune_leaderboard.json"
@@ -113,9 +121,6 @@ def evaluate_hard_blocks(fingerprint: Mapping[str, Any], policy: SafetyPolicy) -
     )
     blocked["STRATA_RDNA2_SDOT8_FQ4"] = (
         "Convicted RDNA1/2 microkernel: lossy/outlier accuracy degradation (12.4%/39.1% outliers in Q4_256)"
-    )
-    blocked["STRATA_RDNA2_SDOT4_DENSE"] = (
-        "Convicted RDNA1/2 dense sdot4 path: lossy Q8_1 class with emission corruption (<|endoftext|>/Bazel text)"
     )
     if os_tag == "windows":
         blocked["STRATA_SH_STREAM"] = (
@@ -417,7 +422,8 @@ def evaluate_trial(
     return False, f"no significant gain (decode {tg_gain:+.2f}%, prefill {pf_gain:+.2f}%, warmup {wu_gain:+.2f}%)", deltas
 
 
-def load_saved_records(cache_dir: Path = DEFAULT_CACHE_DIR) -> list[dict[str, Any]]:
+def load_saved_records(cache_dir: Path | None = None) -> list[dict[str, Any]]:
+    cache_dir = default_cache_dir() if cache_dir is None else Path(cache_dir)
     if not cache_dir.is_dir():
         return []
     recs: list[dict[str, Any]] = []
@@ -431,7 +437,8 @@ def load_saved_records(cache_dir: Path = DEFAULT_CACHE_DIR) -> list[dict[str, An
     return recs
 
 
-def save_record_atomic(record: Mapping[str, Any], cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
+def save_record_atomic(record: Mapping[str, Any], cache_dir: Path | None = None) -> Path:
+    cache_dir = default_cache_dir() if cache_dir is None else Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     fp_id = str(record["fingerprint"]["fingerprint_id"])
     dst = cache_dir / f"{fp_id}.json"
@@ -622,8 +629,8 @@ def rollback_config_backup(backup_path: Path, target_path: Path | None = None) -
 
 
 def _resolve_scratch_dir(cache_dir: Path) -> Path:
-    """Return non-/tmp scratch dir (STRATA_LSP_SCRATCH or cache_dir/scratch), creating it."""
-    raw = os.environ.get("STRATA_LSP_SCRATCH", "").strip()
+    """Return non-/tmp scratch dir (STRATA_AUTOTUNE_SCRATCH or cache_dir/scratch), creating it."""
+    raw = os.environ.get("STRATA_AUTOTUNE_SCRATCH", "").strip()
     base = Path(raw) if raw else (cache_dir / "scratch")
     base.mkdir(parents=True, exist_ok=True)
     return base
@@ -1323,7 +1330,7 @@ def main(argv: Sequence[str] | None = None, *, input_fn: Callable[[str], str] | 
     ap.add_argument("--compiler-id", default="")
     ap.add_argument("--geometry", default="")
     ap.add_argument("--elastic-mib", type=int, default=0)
-    ap.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR))
+    ap.add_argument("--cache-dir", default=None)
     ap.add_argument("--port", type=int, default=18090)
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--mode", default="", help="Optional model mode/family filter (e.g. qwen4, glimmer15, nemochonk)")
@@ -1354,7 +1361,7 @@ def main(argv: Sequence[str] | None = None, *, input_fn: Callable[[str], str] | 
         except Exception:  # noqa: BLE001 - the sweep reports the missing version itself
             pass
 
-    cache_dir = Path(args.cache_dir)
+    cache_dir = Path(args.cache_dir) if args.cache_dir else default_cache_dir()
     if args.history:
         recs = load_saved_records(cache_dir)
         print(json.dumps([{

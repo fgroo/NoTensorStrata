@@ -284,19 +284,19 @@ def loop_visits(n_layers: int, start: int, end: int, passes: int) -> list[dict]:
 
 def derive_geometry(g: Gguf) -> dict:
     m = g.meta
-    if m.get("general.architecture") != "inkling2":
+    if m.get("general.architecture") not in ("inkling2", "inkling2_loop"):   # the ggufs carry the renamed arch since the inkling2mini wave
         raise SystemExit(f"general.architecture is {m.get('general.architecture')!r}, not 'inkling2'")
     layers = sorted({int(n.split(".")[1]) for n in g.tensors if n.startswith("blk.")})
     n_layers = len(layers)
     if layers != list(range(n_layers)):
         raise SystemExit(f"blk.* groups are not 0..N: {layers}")
-    start = int(m["inkling2.loop.core_start"])
-    end = int(m["inkling2.loop.core_end"])
-    passes = int(m["inkling2.num_loops"])
+    start = int(m["inkling2_loop.loop.core_start"])
+    end = int(m["inkling2_loop.loop.core_end"])
+    passes = int(m["inkling2_loop.num_loops"])
     visits = loop_visits(n_layers, start, end, passes)
-    if len(visits) != int(m["inkling2.block_count"]):
-        raise SystemExit(f"visit table has {len(visits)} entries, block_count says {m['inkling2.block_count']}")
-    pattern = m["inkling2.attention.sliding_window_pattern"]
+    if len(visits) != int(m["inkling2_loop.block_count"]):
+        raise SystemExit(f"visit table has {len(visits)} entries, block_count says {m['inkling2_loop.block_count']}")
+    pattern = m["inkling2_loop.attention.sliding_window_pattern"]
     if len(pattern) != len(visits):
         raise SystemExit(f"sliding_window_pattern has {len(pattern)} entries, visits {len(visits)}")
     swa, full_layers = [], []
@@ -310,10 +310,10 @@ def derive_geometry(g: Gguf) -> dict:
     return {
         "n_layers": n_layers, "loop_start": start, "loop_end": end, "loop_passes": passes,
         "visits": visits, "swa_per_layer": swa, "full_attention_layers": full_layers,
-        "n_embd": int(m["inkling2.embedding_length"]),
-        "n_ff_exp": int(m["inkling2.expert_feed_forward_length"]),
-        "n_expert": int(m["inkling2.expert_count"]),
-        "n_expert_used": int(m["inkling2.expert_used_count"]),
+        "n_embd": int(m["inkling2_loop.embedding_length"]),
+        "n_ff_exp": int(m["inkling2_loop.expert_feed_forward_length"]),
+        "n_expert": int(m["inkling2_loop.expert_count"]),
+        "n_expert_used": int(m["inkling2_loop.expert_used_count"]),
     }
 
 

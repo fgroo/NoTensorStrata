@@ -15,7 +15,7 @@ Paths come from environment variables so nothing is hard-wired to one box:
 |---|---|
 | `vcvars_env.cmd` | Imports VS 2022 Build Tools environment (called by `build-env.ps1`) |
 | `build-env.ps1` | Build shell helper: strips stray quotes in `PATH`, imports vcvars, activates TheRock venv, sets `ROCM_HOME` / `HIP_PATH` |
-| `build-windows.ps1` | Builds `q4_lite`, `flash_next`, `glimmer`, `nemochonk`, `vision_hip`, or `all` hermetically via TheRock Clang (`-Profile <name>`, `-Arch gfx1010;...;gfx1035`) with side-by-side DLL staging |
+| `build-windows.ps1` | Builds `q4_lite`, `flash_next`, `glimmer`, `nemochonk`, `vision_hip`, or `all` hermetically via TheRock Clang (`-Profile <name>`, `-Arch gfx1010;...;gfx1032`) with side-by-side DLL staging |
 | `package-artifacts.ps1` | Packages deduplicated Windows prebuilt release zip + `manifest.json` + `SHA256SUMS.txt` |
 | `install-prebuilt.ps1` | Verifies SHA-256 of every file in a prebuilt zip and installs runtime + engines via NTFS hardlinks |
 | `enable-large-pages.ps1` | Grants `SeLockMemoryPrivilege` (2 MiB Large Pages) via `secedit` + UAC (`-DryRun` supported) |

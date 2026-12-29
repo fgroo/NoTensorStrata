@@ -1,5 +1,5 @@
 // tests/hip/glimmer_iqs_mmvq_test.cpp - the IQ2_S (GGML 22) and IQ3_S (GGML 21) Wave32 decode kernels of the
-// glimmer engine (src/glimmer/glimmer_iqs_mmvq.cuh) on the real card.  Modelled on tests/hip/glimmer_iq2xxs_test.cpp.
+// glimmer engine (src/glimmer15/glimmer_iqs_mmvq.cuh) on the real card.  Modelled on tests/hip/glimmer_iq2xxs_test.cpp.
 // Compile-only on 23.12.2026 (no GPU was used for the kernels' development); the run gates are below, the lead runs them:
 //
 //   (0) device codebooks (iq2s_grid 1024 x 8 B, iq3s_grid 512 x 4 B), read from global and through the kernels' own
@@ -34,7 +34,7 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 
-#include "glimmer/glimmer_iqs_mmvq.cuh"
+#include "glimmer15/glimmer_iqs_mmvq.cuh"
 
 using namespace strata::glimmer::iqs;
 

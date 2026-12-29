@@ -1,23 +1,37 @@
-# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_WIN; this repo is found from THIS
-# script's own location ($PSScriptRoot), so the clone can sit anywhere. Repo convention: docs/WINDOWS.md.
+# The work dir (venv, logs, your posture JSON) comes from NOTENSOR_STATE_DIR (legacy NOTENSOR_WIN honored); this repo is found from THIS
+# script's own location ($PSScriptRoot), so the clone can sit anywhere. Repo convention: docs/guides/WINDOWS.md.
 param(
     [string]$ListenHost = "127.0.0.1",
     [int]$Port = 23420,
-    [string]$Config,   # default: <NOTENSOR_WIN>\q40-windows.json, resolved after the work dir below
+    [string]$Config,   # default: <NOTENSOR_STATE_DIR>\q40-windows.json, resolved after the work dir below
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs
 )
 
 $ErrorActionPreference = "Stop"
-if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = "C:\notensor-windows" }
-if (-not $Config) { $Config = Join-Path $env:NOTENSOR_WIN "q40-windows.json" }
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+if (-not $env:NOTENSOR_STATE_DIR) {
+    if ($env:NOTENSOR_WIN) {
+        $env:NOTENSOR_STATE_DIR = $env:NOTENSOR_WIN
+    } elseif (Test-Path (Join-Path $RepoRoot "docs\dev-log")) {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor-dev"
+    } else {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor"
+    }
+}
+if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = $env:NOTENSOR_STATE_DIR }
+if (-not $Config) {
+    $cand = Join-Path $env:NOTENSOR_STATE_DIR "q40-windows.json"
+    $legacy = "C:\notensor-windows\q40-windows.json"
+    $Config = if ((-not (Test-Path $cand)) -and (Test-Path $legacy)) { $legacy } else { $cand }
+}
 if (-not (Test-Path $Config)) {
     throw "Serve config not found: $Config. Generate optimal Windows configs with: .\setup.cmd -NoBuild -Models <models-dir>"
 }
 $terminalDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path   # <clone>\terminal
 
 # Activate TheRock Python venv (if present; explicit NOTENSOR_THEROCK_ROOT / ROCM_HOME also works)
-$venv = "${env:NOTENSOR_WIN}\.venv"
+$venv = if (Test-Path "${env:NOTENSOR_STATE_DIR}\.venv") { "${env:NOTENSOR_STATE_DIR}\.venv" } elseif (Test-Path "C:\notensor-windows\.venv") { "C:\notensor-windows\.venv" } else { "${env:NOTENSOR_STATE_DIR}\.venv" }
 if (Test-Path "$venv\Scripts\Activate.ps1") { . "$venv\Scripts\Activate.ps1" }
 
 $repoRoot = (Resolve-Path (Join-Path $terminalDir "..")).Path
@@ -56,7 +70,7 @@ try {
     }
 } catch {}
 
-# Full adopted Windows RDNA2 posture (Linux parity + Windows WDDM deltas: SH_STREAM=0, VERIFY_ASYNC_LAUNCH=1, PAL_SDMA=1)
+# Full adopted Windows RDNA2 posture (Linux parity + Windows WDDM deltas: SH_STREAM=0, VERIFY_ASYNC_LAUNCH=0, PAL_SDMA=1)
 Write-Host "run-q40: host AMD GPU arch: $detectedArch"
 $env:GPU_PINNED_MIN_XFER_SIZE = "1048576"
 $env:STRATA_L3_LOOKAHEAD = "0"
@@ -64,7 +78,7 @@ $env:STRATA_B6_MMVQ_ROWS = "1"
 $env:STRATA_PREFILL_EQUAL = "0"
 $env:STRATA_HIP_PROMPT_F16 = "1"
 $env:STRATA_SH_STREAM = "0"
-$env:STRATA_VERIFY_ASYNC_LAUNCH = "1"
+$env:STRATA_VERIFY_ASYNC_LAUNCH = "0"
 $env:GPU_ENABLE_PAL_SDMA = "1"
 $env:STRATA_SPEC_PCUM = "1"
 $env:STRATA_SPEC_PCUM_S1 = "0.20"
@@ -95,7 +109,7 @@ if (-not $env:STRATA_ROCBLAS_TUNING) {
     }
 }
 
-New-Item -ItemType Directory -Force -Path "${env:NOTENSOR_WIN}\logs" | Out-Null
+New-Item -ItemType Directory -Force -Path "${env:NOTENSOR_STATE_DIR}\logs" | Out-Null
 
 Push-Location $terminalDir
 try {

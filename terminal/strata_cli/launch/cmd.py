@@ -188,6 +188,9 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
     c.add_argument("--dry-run", action="store_true", help="with --write: preview what would be written or backed up without changing any file on disk")
     c.add_argument("--if-unchanged", action="store_true",
                    help="with --write: a file that already holds exactly the rendered content is left alone - no write, no backup (reported as unchanged)")
+    c.add_argument("--all-models", action="store_true",
+                   help="every preset of the tree (terminal/serve/strata-*.json), not only --model: files that can hold several models list "
+                        "them all (the --model one first); a file that holds one model keeps the --model one")
     c.add_argument("--yes", action="store_true", help="do not ask before --write")
     c.add_argument("--show-key", action="store_true", help="print the real key instead of a masked one")
     c.add_argument("--output", choices=("human", "json"), default="human")
@@ -1086,8 +1089,23 @@ def _connect_write(harness, out, a, machine: bool):
             return results, 1, f"Could not write {path}: {exc.strerror or exc}."
     return results, 0, ("Dry run: nothing was written." if dry_run else None)
 
+def _all_models_notes(h, am: dict, tgt) -> list[str]:
+    """The --all-models lines: how many models the files list (the --model one first), which files hold that one only, and a family the
+    catalog could not derive an id for. The catalog is explicit: it adds, never rewrites, never removes (`publish` says the same)."""
+    notes = []
+    if not any(f.make_all or f.upsert_by for f in h.files):
+        notes.append(f"[all-models] {h.title}'s file holds one model: this is the --model one ({tgt.model}); "
+                     f"{len(am['models']) - 1} other preset(s) are not written here")
+    else:
+        notes.append(f"[all-models] {len(am['models'])} model(s) rendered, {tgt.model} first: " + ", ".join(am["models"]))
+        if am["single_model_files"]:
+            notes.append("[all-models] holding the --model one only: " + ", ".join(am["single_model_files"]))
+    return notes + [f"[all-models] {note}" for note in am.get("skipped", [])]
+
+
 def run_connect(a: argparse.Namespace) -> int:
     from strata_cli.launch import harness
+    from strata_cli.launch import harness_registry
     machine = a.output == "json"
     if not a.harness:
         rows = [{"id": h.id, "title": h.title, "speaks": h.speaks, "status": h.status, "vendor_tested": h.tested or None} for h in harness.HARNESSES]
@@ -1114,7 +1132,9 @@ def run_connect(a: argparse.Namespace) -> int:
     model = a.model or info.get("model") or "strata"
     context = a.context or info.get("context") or 32768
     tgt = harness.target(url, key, model, context)
-    out = harness.render(h, tgt)
+    out = harness_registry.render_all(h, tgt) if getattr(a, "all_models", False) else harness.render(h, tgt)
+    if "all_models" in out:
+        out["all_models"]["notes"] = _all_models_notes(h, out["all_models"], tgt)
     shown_key = key if a.show_key else None
     if machine:
         payload = {"schema_version": 1, "ok": True, **{k: (harness.mask(v, key) if isinstance(v, str) else v) for k, v in out.items()
@@ -1155,6 +1175,8 @@ def run_connect(a: argparse.Namespace) -> int:
         print(json.dumps(payload))
         return 0
     _say(f"{h.title}  ({h.speaks}; {h.status})")
+    for note in out.get("all_models", {}).get("notes", []):
+        _say(note)
     if not info.get("running") and not a.url:
         _say("[!] No running Strata server was found, so this uses the default address. Start one with: strata launch")
     for f in out["files"]:

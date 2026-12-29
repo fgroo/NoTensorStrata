@@ -1,19 +1,17 @@
-# rocBLAS solution indices for the prompt path's FP16-out GEMMs (glimmer geometry); valid for this architecture and rocBLAS build only.
+# rocBLAS solution indices tuned with tune_rocblas_v2 (FP32 ref, outlier check, L2 flush, paired bootstrap CI).
 # rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
-# solution: rocBLAS's solution index, or `default` where its own choice measured best at that bucket (keeps T-bucket boundaries intact).
-# 25.12. (beryl): RE-TUNED on silicon against the rocBLAS the engines actually load (dist-linux-rdna12-7202007ee, lib sha16
-# 76a286461816ba05) with tune_rocblas (--min-gain 1.05, 12 rows).
-# tuned-on: 76a286461816ba05
-STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=76a286461816ba05 mp=30
-f16o 6656 19968 6656 512 -1086326315   # 12.1188 5.9156 ms (2.05x) [re-tuned 25.12.]
-f16o 6656 19968 6656 1024 -1086326315   # 21.8636 10.5349 ms (2.08x) [re-tuned 25.12.]
-f16o 6656 19968 6656 2048 -1086326299   # 39.8389 23.0729 ms (1.73x) [re-tuned 25.12.]
-f16o 19968 6656 19968 512 default   # 5.3297 ms (default wins; bounds neighbouring buckets)
-f16o 19968 6656 19968 1024 -1086326299   # 11.8026 9.9578 ms (1.19x) [re-tuned 25.12.]
-f16o 19968 6656 19968 2048 -1086326315   # 23.2329 22.0707 ms (1.05x) [re-tuned 25.12.]
-f16o 4096 6656 4096 512 -1086326318   # 1.4654 1.1701 ms (1.25x) [re-tuned 25.12.]
-f16o 4096 6656 4096 1024 default   # 2.3736 ms (default wins; bounds neighbouring buckets)
-f16o 4096 6656 4096 2048 default   # 4.2239 ms (default wins; bounds neighbouring buckets)
-f16o 6656 4096 6656 512 -1086326504   # 1.2657 1.1073 ms (1.14x) [re-tuned 25.12.]
-f16o 6656 4096 6656 1024 -1086326283   # 2.8987 2.0556 ms (1.41x) [re-tuned 25.12.]
-f16o 6656 4096 6656 2048 -1086326283   # 4.5743 4.0417 ms (1.13x) [re-tuned 25.12.]
+# note: wave36 shell5-v3-pkg STRATA_ROCBLAS_SKINNY_M=1 paired_rounds=12 ci=0.95 min_gain=1.05
+# tuned-on: 4fa9e3aad700c2a0
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b12c61-dirty os=linux lib=4fa9e3aad700c2a0 mp=30
+f16o 4096 6656 4096 512 -1086326513   # def=1.4856 win=1.36568 ci=[1.0721,1.10188] rf=63.2099%
+f16o 4096 6656 4096 1024 default   # def=2.41864 rf=71.3827%
+f16o 4096 6656 4096 2048 default   # def=4.31979 rf=79.9338%
+f16o 6656 4096 6656 512 -1086326283   # def=1.37956 win=1.25606 ci=[1.05082,1.13581] rf=68.7264%
+f16o 6656 4096 6656 1024 -1086326283   # def=3.07464 win=2.15344 ci=[1.39358,1.45765] rf=80.1735%
+f16o 6656 4096 6656 2048 -1086326315   # def=4.78069 win=4.23093 ci=[1.11253,1.14081] rf=81.6126%
+f16o 6656 19968 6656 512 -1086326283   # def=12.9418 win=6.12709 ci=[2.06107,2.1746] rf=68.6837%
+f16o 6656 19968 6656 1024 -1086326299   # def=22.668 win=10.8678 ci=[2.05803,2.13305] rf=77.4453%
+f16o 6656 19968 6656 2048 -1086326299   # def=42.4581 win=22.9642 ci=[1.8349,1.87553] rf=73.3021%
+f16o 19968 6656 19968 512 default   # def=5.91473 rf=71.1496%
+f16o 19968 6656 19968 1024 -1086326315   # def=13.3258 win=11.3825 ci=[1.16565,1.18071] rf=73.9435%
+f16o 19968 6656 19968 2048 -1086326299   # def=26.3343 win=22.7387 ci=[1.15138,1.16408] rf=74.0292%

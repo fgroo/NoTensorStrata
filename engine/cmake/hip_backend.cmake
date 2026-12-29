@@ -156,9 +156,9 @@ endif()
 target_compile_options(strata_hip_runtime INTERFACE
   "$<$<COMPILE_LANGUAGE:HIP>:-include>" "$<$<COMPILE_LANGUAGE:HIP>:${_strata_hip_force}>")
 
-option(STRATA_HERMETIC_ROCM "Bind HIP binaries hermetically to STRATA_THEROCK_ROOT (Linux DT_RPATH / Windows side-by-side DLL staging)" OFF)
+option(STRATA_HERMETIC_ROCM "Bind HIP binaries hermetically to STRATA_THEROCK_ROOT (Linux DT_RPATH / Windows side-by-side DLL staging)" ON)
 set(STRATA_THEROCK_ROOT "" CACHE PATH "Pinned TheRock root directory for hermetic RPATH and Windows DLL staging")
-option(STRATA_HERMETIC_BUNDLE_RPATH "Use relocatable $ORIGIN/rocm/lib RPATH instead of absolute STRATA_THEROCK_ROOT/lib" OFF)
+option(STRATA_HERMETIC_BUNDLE_RPATH "Use relocatable $ORIGIN/rocm/lib RPATH instead of absolute STRATA_THEROCK_ROOT/lib" ON)
 
 set(_strata_therock_root "")
 if(STRATA_HERMETIC_ROCM)
@@ -169,12 +169,16 @@ if(STRATA_HERMETIC_ROCM)
   elseif(DEFINED ENV{ROCM_HOME} AND NOT "$ENV{ROCM_HOME}" STREQUAL "")
     set(_strata_therock_root "$ENV{ROCM_HOME}")
   elseif(DEFINED hip_DIR AND NOT "${hip_DIR}" STREQUAL "")
-    get_filename_component(_strata_therock_root "${hip_DIR}/../../.." ABSOLUTE)
+    get_filename_component(_strata_hip_inferred "${hip_DIR}/../../.." ABSOLUTE)
+    if(NOT _strata_hip_inferred MATCHES "^(/opt/rocm(/.*|-.*)?|/usr(/.*)?)$")
+      set(_strata_therock_root "${_strata_hip_inferred}")
+    endif()
   endif()
   if("${_strata_therock_root}" STREQUAL "" OR NOT EXISTS "${_strata_therock_root}")
     message(FATAL_ERROR
-      "Strata HIP: STRATA_HERMETIC_ROCM=ON requires a valid TheRock root "
-      "(pass -DSTRATA_THEROCK_ROOT=<path> or -DROCM_HOME=<path>, got '${_strata_therock_root}')")
+      "Strata HIP: STRATA_HERMETIC_ROCM=ON (required default) needs a valid TheRock root "
+      "(pass -DSTRATA_THEROCK_ROOT=<path> or -DROCM_HOME=<path>, or pass -DSTRATA_HERMETIC_ROCM=OFF "
+      "only to intentionally fall back to system ROCm; got '${_strata_therock_root}')")
   endif()
   file(REAL_PATH "${_strata_therock_root}" _strata_therock_root)
   target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HERMETIC_ROCM=1)
@@ -214,6 +218,8 @@ if(STRATA_HERMETIC_ROCM)
     )
   endif()
   message(STATUS "Strata: hermetic TheRock binding active -> ${_strata_therock_root}")
+else()
+  message(WARNING "Strata HIP: [FALLBACK] STRATA_HERMETIC_ROCM=OFF — building against non-hermetic system ROCm")
 endif()
 
 set(_strata_stage_therock_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stage_therock_win.cmake")

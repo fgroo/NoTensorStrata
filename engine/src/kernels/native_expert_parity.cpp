@@ -25,7 +25,7 @@
 #include "strata/kernels/cpu/tq_cpu.hpp"
 #include "ggml-cpu.h"
 #include "strata/kernels/iq_kernels.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/engram.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/core/native_dense.hpp"
 #include "strata/core/expert_source.hpp"

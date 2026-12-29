@@ -1,6 +1,6 @@
-// strata-q36 (Qwen3.6-35B-A3B): the hybrid expert placement's slot count and its VRAM need, with the fallback of GitHub #5533 / #5285.
+// strata-q35 (Qwen3.6-35B-A3B): the hybrid expert placement's slot count and its VRAM need, with the fallback of GitHub #5533 / #5285.
 //
-// place_experts (src/qwen35/q36_engine.cu) puts every routed expert in host memory and S of them per layer in VRAM.  A prompt chunk above hybrid_t rows
+// place_experts (engine/src/qwen35moe/q35_engine.cu) puts every routed expert in host memory and S of them per layer in VRAM.  A prompt chunk above hybrid_t rows
 // streams each layer's experts through a staging PAIR (2 x the largest layer's experts, 1.3 GB for UD-Q6_K_XL) when the streamed prompt path is on.  On
 // a 10 GB card (RTX 3080, 0.97 GiB free after the weights, the context and the sessions) the pair alone was more than the free memory, whatever the
 // context, the slots, the reserve or the layer split: "not enough VRAM left for the hybrid experts' buffers and slots (1696 MiB needed, 989 MiB free ...):

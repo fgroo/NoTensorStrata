@@ -776,7 +776,7 @@ FAMILIES = {
 }
 MMPROJ = "mmproj-Qwen3.8-Flash-Next-BF16.gguf"
 # Qwen3.6-35B-A3B (GGUF architecture qwen35moe), Unsloth's GGUFs with the MTP block: a family with an engine path of its
-# own (src/qwen35; `strata` switches to it from the file's architecture).  No pack, no expert profile, no separate MTP
+# own (engine/src/qwen35moe; `strata` switches to it from the file's architecture).  No pack, no expert profile, no separate MTP
 # draft layer: the engine reads the GGUF as it is, keeps every expert it can in VRAM and computes the rest on the CPU
 # (the hybrid mode), and drafts with the file's own MTP block.  Not in FAMILIES (whose entries are Flash-Next files with
 # packs): OWN_PATH_FAMILIES, offered in the same menu and installed by install_own_path.  NVIDIA (CUDA) and AMD (HIP)
@@ -812,7 +812,7 @@ OWN_PATH_FAMILIES = {
                           "Q8_0": {"about": "8-bit, the closest to the full model", "ram_gb": 52}},
                "sha256": QWEN36_FILES,
                # the engine's KV cache per context token: 10 attention layers + the MTP block, 2 KV heads x 256, K and
-               # V in fp32 (strata-q36)
+               # V in fp32 (strata-q35)
                "kv_bytes_per_token": 11 * 2 * 256 * 2 * 4,
                "mtp": 2,                     # drafts per step (greedy requests): measured best on the R9700
                # pictures: Unsloth's mmproj (the same projector family as Flash-Next's: qwen3vl_merger) through
@@ -836,7 +836,7 @@ OWN_PATH_FAMILIES = {
                           "Q8_0": {"about": "8-bit, the closest to the full model", "ram_gb": 37.8}},
                "sha256": ORNITH_FILES,
                # the engine's KV cache per context token: the same 10 attention layers + the MTP block, 2 KV heads x 256,
-               # K and V in fp32 (strata-q36)
+               # K and V in fp32 (strata-q35)
                "kv_bytes_per_token": 11 * 2 * 256 * 2 * 4,
                "mtp": 2,                     # drafts per step: the same MTP block as qwen36
                "vision": True, "state_gb": 0.07}
@@ -9832,6 +9832,7 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     run([cmake, "--build", str(build_dir), "--target", target, "--config", "Release"])
     built = None
     for cand in (build_dir / exe_name, build_dir / "Release" / exe_name,
+                 build_dir / "src" / "inkling2mini" / exe_name, build_dir / "src" / "inkling2mini" / "Release" / exe_name,
                  build_dir / "src" / "inkling2" / exe_name, build_dir / "src" / "inkling2" / "Release" / exe_name):
         if cand.is_file():
             built = cand
@@ -9891,7 +9892,7 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
             fail("no ready-made AMD engine for this Strata version" + (" (--build)" if a.build else ""),
                  "compiling it on Windows: tools\\windows\\build-windows.ps1 builds the engine for the card in this PC "
                  "(auto-detected; STRATA_HIP_ARCHS overrides), then run START-HERE.bat --backend hip "
-                 "--prebuilt <its build folder> (docs/WINDOWS.md)")
+                 "--prebuilt <its build folder> (docs/guides/WINDOWS.md)")
         gpu = hip_card(eng, gpu, amd)
         a.gpu = gpu["index"] if gpu["count"] > 1 else a.gpu
     else:
@@ -12998,4 +12999,3 @@ if __name__ == "__main__":
         say("\nstopped.")
         event("error", message="stopped", exit_code=1, kind="interrupted")
         sys.exit(1)
-

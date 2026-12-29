@@ -23,6 +23,7 @@ if(NOT NEMOCHONK_VERSION)
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
+get_filename_component(_nc_rt "${CMAKE_CURRENT_SOURCE_DIR}/../../../models/nemochonk/runtime" ABSOLUTE)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
@@ -96,21 +97,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x86|i686)$")
 endif()
 
 set(_nc_core_srcs
-  nc_cpu_mxfp4.cpp
-  nc_kernels.cu
-  nc_kquant_kernels.cu
-  nc_engine.cu
+  nemochonk_cpu_mxfp4.cpp
+  nemochonk_kernels.cu
+  nemochonk_kquant_kernels.cu
+  nemochonk_engine.cu
 )
 if(_nc_is_x86)
   # Isolate AVX2+FMA+F16C strictly to runtime-dispatched x86 TUs (never compile baseline TUs or sk_codecs.cpp unconditionally with AVX2)
   list(APPEND _nc_core_srcs
-    nc_cpu_mxfp4_avx2.cpp
-    nc_sk_dispatch.cpp
-    ${_engine_root}/src/quant/sk_codecs_base.cpp
-    ${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp
+    nemochonk_cpu_mxfp4_avx2.cpp
+    nemochonk_sk_dispatch.cpp
+    ${_engine_root}/../quant/kernels/common/sk_codecs_base.cpp
+    ${_engine_root}/../quant/kernels/arch/avx2/sk_codecs_avx2.cpp
   )
 else()
-  list(APPEND _nc_core_srcs ${_engine_root}/src/quant/sk_codecs.cpp)
+  list(APPEND _nc_core_srcs ${_engine_root}/../quant/kernels/common/sk_codecs.cpp)
 endif()
 
 list(APPEND _nc_core_srcs ${_engine_root}/src/spec/suffix_drafter.cpp)
@@ -119,12 +120,13 @@ target_include_directories(nemochonk_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${_engine_root}/include
   ${_engine_root}
+  ${_engine_root}/..
   PRIVATE
-  ${_engine_root}/src/quant
+  ${_engine_root}/../quant/kernels/common
 )
 if(NEMOCHONK_HIP)
   set(_nc_hip_compat "${_engine_root}/include/strata/hip_compat")
-  set_source_files_properties(nc_kernels.cu nc_kquant_kernels.cu nc_engine.cu nc_main.cpp nc_unit_test.cpp PROPERTIES LANGUAGE HIP)
+  set_source_files_properties(nemochonk_kernels.cu nemochonk_kquant_kernels.cu nemochonk_engine.cu nemochonk_main.cpp nemochonk_unit_test.cpp PROPERTIES LANGUAGE HIP)
   target_include_directories(nemochonk_core BEFORE PUBLIC "${_nc_hip_compat}")
   target_compile_definitions(nemochonk_core PUBLIC STRATA_USE_HIP=1)
   # The shim renames the CUDA runtime to HIP; force-include it into every host and device source, as the main engine does.
@@ -139,17 +141,17 @@ else()
   )
 endif()
 
-# Per-TU SIMD flags: baseline ISA on nc_cpu_mxfp4.cpp, nc_sk_dispatch.cpp, sk_codecs_base.cpp; AVX2+FMA+F16C isolated in AVX2 TUs only
+# Per-TU SIMD flags: baseline ISA on nemochonk_cpu_mxfp4.cpp, nemochonk_sk_dispatch.cpp, sk_codecs_base.cpp; AVX2+FMA+F16C isolated in AVX2 TUs only
 if(_nc_is_x86)
   target_compile_definitions(nemochonk_core PRIVATE NC_HAVE_AVX2_TU=1 STRATA_SK_X86_TIERS=1)
   if(MSVC)
-    set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-    set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    set_source_files_properties(nemochonk_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    set_source_files_properties(${_engine_root}/../quant/kernels/arch/avx2/sk_codecs_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
   else()
-    set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
-    set_source_files_properties(${_engine_root}/src/quant/sk_codecs_base.cpp PROPERTIES
+    set_source_files_properties(nemochonk_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
+    set_source_files_properties(${_engine_root}/../quant/kernels/common/sk_codecs_base.cpp PROPERTIES
                                 COMPILE_OPTIONS "-O3;-ffp-contract=off;-mno-avx;-mno-avx2;-mno-fma;-mno-f16c")
-    set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp PROPERTIES
+    set_source_files_properties(${_engine_root}/../quant/kernels/arch/avx2/sk_codecs_avx2.cpp PROPERTIES
                                 COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c;-ffp-contract=off")
   endif()
 endif()
@@ -175,7 +177,7 @@ if(MSVC)
   set_target_properties(nemochonk_core PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
 endif()
 
-add_executable(strata-nemochonk nc_main.cpp)
+add_executable(strata-nemochonk nemochonk_main.cpp)
 target_compile_definitions(strata-nemochonk PRIVATE NEMOCHONK_VERSION="${NEMOCHONK_VERSION}")
 target_link_libraries(strata-nemochonk PRIVATE nemochonk_core)
 if(WIN32)
@@ -191,7 +193,7 @@ if(COMMAND strata_utf8_manifest)
   strata_utf8_manifest(strata-nemochonk)
 endif()
 
-add_executable(nc_unit_test nc_unit_test.cpp)
+add_executable(nc_unit_test nemochonk_unit_test.cpp)
 target_link_libraries(nc_unit_test PRIVATE nemochonk_core)
 if(_nc_target_cuda_archs)
   set_target_properties(nc_unit_test PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
@@ -216,8 +218,8 @@ add_library(ncx_zstd STATIC
   ${_ncx_zd}/decompress/zstd_decompress.c ${_ncx_zd}/decompress/zstd_decompress_block.c)
 target_include_directories(ncx_zstd PUBLIC ${_ncx_zd} ${_ncx_zd}/common ${_ncx_zd}/decompress)
 target_compile_definitions(ncx_zstd PRIVATE ZSTD_DISABLE_ASM=1)
-add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_pack.cpp ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
-target_include_directories(ncx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${_engine_root}/third_party/stb)
+add_executable(ncx ${_nc_rt}/nemochonk_main.cu ${_nc_rt}/nemochonk_peer.cu ${_nc_rt}/nemochonk_kernels.cu ${_nc_rt}/nemochonk_pack.cpp ${_nc_rt}/nemochonk_vision.cu ${_nc_rt}/nemochonk_vision_cpu.cpp ${_nc_rt}/nemochonk_vision_img.cpp)
+target_include_directories(ncx PRIVATE ${_nc_rt} ${_engine_root}/third_party/stb)
 target_link_libraries(ncx PRIVATE nemochonk_core ncx_zstd)
 target_compile_options(ncx PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>)
 # `--version` prints the shared engine version (engine/CMakeLists.txt), as build.py and verify_pkg.py check
@@ -233,12 +235,12 @@ if(_nc_target_cuda_archs)
 endif()
 
 # ---- ncx_vision: Pixtral vision encoder of the NemoChonk Vision pack (GPU via cuBLAS, CPU via AVX2 threads) ----
-add_library(ncx_vision STATIC ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
-target_include_directories(ncx_vision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${_engine_root}/third_party/stb)
+add_library(ncx_vision STATIC ${_nc_rt}/nemochonk_vision.cu ${_nc_rt}/nemochonk_vision_cpu.cpp ${_nc_rt}/nemochonk_vision_img.cpp ${_nc_rt}/nemochonk_kernels.cu ${_nc_rt}/nemochonk_pack.cpp)
+target_include_directories(ncx_vision PUBLIC ${_nc_rt} ${CMAKE_CURRENT_SOURCE_DIR} ${_engine_root}/.. PRIVATE ${_engine_root}/third_party/stb)
 target_link_libraries(ncx_vision PUBLIC CUDA::cudart CUDA::cublas Threads::Threads ncx_zstd)
 target_compile_options(ncx_vision PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O3>)
-add_executable(ncx_vision_test ncx/ncx_vision_test.cpp)
+add_executable(ncx_vision_test ${_nc_rt}/nemochonk_vision_test.cpp)
 target_link_libraries(ncx_vision_test PRIVATE ncx_vision)
 if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME ncx_image_cap COMMAND ncx_vision_test --cap-test)
@@ -253,30 +255,30 @@ endif()
 
 # ---- ncx CPU routed experts (nc-cuda lane): compute VRAM-pool misses in place on the CPU from RAM slabs ----
 # Baseline TU (pool, scalar kernels, dispatch) + AVX2 / AVX-512 TUs with per-file flags, chosen at runtime.
-set(_ncx_cpuexp_srcs ncx/ncx_cpu_expert.cpp)
+set(_ncx_cpuexp_srcs ${_nc_rt}/nemochonk_cpu_expert.cpp)
 if(_nc_is_x86)
-  list(APPEND _ncx_cpuexp_srcs ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp ncx/ncx_cpu_expert_ggufq.cpp
-       ncx/ncx_cpu_expert_avx512.cpp ncx/ncx_cpu_expert_avx512vnni.cpp ncx/ncx_cpu_expert_ggufq_avx512.cpp)
+  list(APPEND _ncx_cpuexp_srcs ${_nc_rt}/nemochonk_cpu_expert_avx2.cpp ${_nc_rt}/nemochonk_cpu_expert_avx2q.cpp ${_nc_rt}/nemochonk_cpu_expert_ggufq.cpp
+       ${_nc_rt}/nemochonk_cpu_expert_avx512.cpp ${_nc_rt}/nemochonk_cpu_expert_avx512vnni.cpp ${_nc_rt}/nemochonk_cpu_expert_ggufq_avx512.cpp)
 endif()
 add_library(ncx_cpuexp STATIC ${_ncx_cpuexp_srcs})
-target_include_directories(ncx_cpuexp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx)
+target_include_directories(ncx_cpuexp PUBLIC ${_nc_rt})
 target_compile_features(ncx_cpuexp PUBLIC cxx_std_20)
 target_link_libraries(ncx_cpuexp PUBLIC Threads::Threads)
 if(_nc_is_x86)
   target_compile_definitions(ncx_cpuexp PRIVATE NCX_CPUX_HAVE_X86=1)
   if(MSVC)
-    set_source_files_properties(ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-    set_source_files_properties(ncx/ncx_cpu_expert_avx512.cpp ncx/ncx_cpu_expert_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_avx2.cpp ${_nc_rt}/nemochonk_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_avx512.cpp ${_nc_rt}/nemochonk_cpu_expert_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
   else()
-    set_source_files_properties(ncx/ncx_cpu_expert_avx512vnni.cpp PROPERTIES
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_avx512vnni.cpp PROPERTIES
                                 COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mavx2;-mfma;-mf16c;-mbmi2")
-    set_source_files_properties(ncx/ncx_cpu_expert_ggufq_avx512.cpp PROPERTIES
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_ggufq_avx512.cpp PROPERTIES
                                 COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mavx2;-mfma;-mf16c;-mbmi2")
     target_compile_options(ncx_cpuexp PRIVATE -O3)
-    set_source_files_properties(ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-    set_source_files_properties(ncx/ncx_cpu_expert_ggufq.cpp PROPERTIES
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_avx2.cpp ${_nc_rt}/nemochonk_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_ggufq.cpp PROPERTIES
                                 COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-ffp-contract=off")
-    set_source_files_properties(ncx/ncx_cpu_expert_avx512.cpp PROPERTIES
+    set_source_files_properties(${_nc_rt}/nemochonk_cpu_expert_avx512.cpp PROPERTIES
                                 COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx2;-mfma;-mf16c;-mbmi2")
   endif()
 elseif(NOT MSVC)
@@ -284,8 +286,8 @@ elseif(NOT MSVC)
 endif()
 target_link_libraries(ncx PRIVATE ncx_cpuexp)
 
-add_executable(ncx_cpu_expert_test ncx/ncx_cpu_expert_test.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
-target_include_directories(ncx_cpu_expert_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(ncx_cpu_expert_test ${_nc_rt}/nemochonk_cpu_expert_test.cpp ${_nc_rt}/nemochonk_kernels.cu ${_nc_rt}/nemochonk_pack.cpp)
+target_include_directories(ncx_cpu_expert_test PRIVATE ${_nc_rt} ${CMAKE_CURRENT_SOURCE_DIR} ${_engine_root}/..)
 target_link_libraries(ncx_cpu_expert_test PRIVATE ncx_cpuexp ncx_zstd CUDA::cudart)
 target_compile_options(ncx_cpu_expert_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>
                        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>)

@@ -1,5 +1,5 @@
 #pragma once
-// #5012: the qwen35moe engine's (src/qwen35/q36_engine.cu) expert placement in its INFO line, the figures the Monitor shows as
+// #5012: the qwen35moe engine's (engine/src/qwen35moe/q35_engine.cu) expert placement in its INFO line, the figures the Monitor shows as
 // "Expert cache: <expert_slots> / <experts>": the main layers' routed experts resident in VRAM, all of them, and their VRAM.  The
 // MTP block's drafting experts are not counted, as in the main engine's INFO line (experts = n_layers x n_expert there too).
 // Header-only (no CUDA), so tests/qwen35/expert_info_test.cpp pins it without a GPU or a model.

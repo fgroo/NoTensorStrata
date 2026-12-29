@@ -310,7 +310,7 @@ def render_ascii_banner(
 
     # 1. Header
     target = " ".join(part for part in (mode, f":{port}" if port else "") if part)
-    head = f"STRATA UPDATE  [{state}]" + (f"  {target}" if target else "")
+    head = f"NOTENSORSTRATA UPDATE  [{state}]" + (f"  {target}" if target else "")
     lines: list[str] = [_truncate(head, w)]
 
     # 2. Pure-ASCII pipeline stepper wrapped on arrow boundaries to fit width

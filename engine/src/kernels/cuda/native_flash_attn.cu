@@ -46,7 +46,7 @@ __device__ __forceinline__ float warp_max(float x) {
 // D=256,ncols=1,F16/F16; 128 threads, nthreads_KQ=nthreads_V=8,
 // four values (float2) per load, four V columns per iteration. Padded length256
 // gives ntiles_KV=ceil(256/D)=1, so the pinned launcher selects grid.y=1.
-__launch_bounds__(128, 1)
+__launch_bounds__(128, 2)
 __global__ void attend(const float* __restrict__ q, const half* __restrict__ k,
                        const half* __restrict__ v, const int32_t* __restrict__ step,
                        int max_context, int padded_length, float scale, float* __restrict__ out, int32_t* __restrict__ status,
@@ -80,7 +80,7 @@ __global__ void attend(const float* __restrict__ q, const half* __restrict__ k,
     }
     for (int base = 0; base < padded_length; base += 128) {
         float score = 0.0f, next_max = maximum;
-#pragma unroll
+#pragma unroll 1
         for (int row = 0; row < 8; ++row) {
             const int cell = base + warp * 32 + (lane & ~7) + row;
             float dot = 0.0f;
@@ -110,7 +110,7 @@ __global__ void attend(const float* __restrict__ q, const half* __restrict__ k,
         sum = sum * rescale + score;
         tile[tid] = score;
         __syncwarp();
-#pragma unroll
+#pragma unroll 1
         for (int k0 = 0; k0 < 32; k0 += 4) {
             const int local = warp * 32 + k0 + lane / 8, cell = base + local;
             const float weight = tile[local];

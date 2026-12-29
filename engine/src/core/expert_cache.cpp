@@ -112,12 +112,22 @@ size_t device_free_bytes() {
         free_b = 0;
         (void) cudaGetLastError();
         static std::atomic<int> said{(int) cudaSuccess};
-        if (said.exchange((int) e) != (int) e)
+        if (said.exchange((int) e) != (int) e) {
             // the error's text and number: cudaGetErrorName is not in every build's runtime layer (the Mac's
             // metal_compat, the HIP shim)
-            std::fprintf(stderr, "strata: the free graphics memory could not be read (%s, error %d); the expert cache "
-                                 "counts it as none free, so it may start with no GPU slots. If this repeats, restart "
-                                 "the computer.\n", cudaGetErrorString(e), (int) e);
+            const char* err_msg = cudaGetErrorString(e);
+            const bool is_launch_fault = ((int) e == 719) || (err_msg && std::strstr(err_msg, "launch failure") != nullptr);
+            if (is_launch_fault) {
+                std::fprintf(stderr, "strata: the free graphics memory could not be read (%s, error %d): the GPU context is "
+                                     "poisoned by an earlier kernel/DMA fault (common causes: WDDM TDR, GPU_ENABLE_PAL_SDMA=1, "
+                                     "STRATA_VERIFY_ASYNC_LAUNCH=1 on RDNA1/2, or a conflicting amdhip64 DLL / LD_LIBRARY_PATH); "
+                                     "skipping auto sizing\n", err_msg ? err_msg : "unknown", (int) e);
+            } else {
+                std::fprintf(stderr, "strata: the free graphics memory could not be read (%s, error %d); the expert cache "
+                                     "counts it as none free, so it may start with no GPU slots. If this repeats, restart "
+                                     "the computer.\n", err_msg ? err_msg : "unknown", (int) e);
+            }
+        }
     }
 #if defined(__linux__) && !defined(STRATA_HIP_GFX906)   // (the gfx906 compat layer has no cudaDevAttrIntegrated; that GPU is discrete)
     // per device: a box can mix an integrated GPU (an APU) with a discrete one, and the answer is the CURRENT device's

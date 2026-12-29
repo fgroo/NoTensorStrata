@@ -1,0 +1,17 @@
+# rocBLAS solution indices tuned with tune_rocblas_v2 (FP32 ref, outlier check, L2 flush, paired bootstrap CI).
+# rows: type N K ldy T solution   (type f16o: FP16 in, FP16 out, FP32 compute; Gemm::f16_inplace)
+# note: win-shell5-v3-rdna12-hags2-rx6800-glimmer
+# tuned-on: b0762f57bc844fff
+STRATA_ROCBLAS_TUNING_V2 gfx1030 5.10.0.cd3e9b1-dirty os=windows lib=b0762f57bc844fff mp=30
+f16o 4096 6656 4096 512 -1086328259   # def=1.4931 win=1.36555 ci=[1.06787,1.1228] rf=63.2158%
+f16o 4096 6656 4096 1024 default   # def=2.42455 rf=71.2085%
+f16o 4096 6656 4096 2048 default   # def=4.38375 rf=78.7676%
+f16o 6656 4096 6656 512 default   # def=1.44685 rf=59.6636%
+f16o 6656 4096 6656 1024 -1086328277   # def=3.09475 win=2.3196 ci=[1.30999,1.40104] rf=74.4304%
+f16o 6656 4096 6656 2048 -1086328277   # def=4.87745 win=4.2631 ci=[1.10292,1.15799] rf=80.9968%
+f16o 6656 19968 6656 512 -1086328261   # def=12.2024 win=6.1272 ci=[1.91437,2.04054] rf=68.6824%
+f16o 6656 19968 6656 1024 -1086328277   # def=21.968 win=11.4495 ci=[1.87234,1.89649] rf=73.5111%
+f16o 6656 19968 6656 2048 -1086328245   # def=41.897 win=23.4728 ci=[1.75811,1.86605] rf=71.7137%
+f16o 19968 6656 19968 512 default   # def=5.8054 rf=72.4896%
+f16o 19968 6656 19968 1024 -1086328261   # def=13.332 win=11.6732 ci=[1.14504,1.18267] rf=72.1021%
+f16o 19968 6656 19968 2048 -1086328277   # def=26.5925 win=23.1349 ci=[1.14146,1.15238] rf=72.7611%

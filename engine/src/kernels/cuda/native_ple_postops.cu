@@ -21,7 +21,7 @@
 #include "strata/kernels/native_ple_postops.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/native_gr_norm.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/engram.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cmath>

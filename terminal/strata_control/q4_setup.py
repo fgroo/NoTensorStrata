@@ -1097,7 +1097,7 @@ def disk_covers_q40(disk: dict, quant_tag: str, drafter_choice: str, vision_choi
     qspec = q40_manifest.QWEN4_QUANTS.get(quant_tag)
     if qspec is None:
         return False
-    want_id = qspec.bundled_ple_id or qspec.default_ple_id
+    want_id = qspec.default_ple_id or qspec.bundled_ple_id
     want_prec = q40_manifest.ENGRAM_PRECISION.get(want_id, "")
     return any(prec.upper() == want_prec.upper() for prec in disk["engram_flavors"])
 
@@ -1178,11 +1178,12 @@ def format_quant_picker_table(
     bpt = Q4_KV_BYTES_PER_TOKEN.get(kv_format, Q4_KV_BYTES_PER_TOKEN["fp16"])
     eff_kvr = 0 if (kv_resident <= 0 or kv_resident >= context) else max(4096, kv_resident)
     kv_mib = ((eff_kvr or context) * bpt) / MiB
-    # secure elastic (08.12.): the setup writes the picture reader as the elastic GPU tower, and the server hands its
-    # room to the engine as --vision-elastic-mib (vision_reader.HIP_ELASTIC_MIB): the reader's room is carved out of
-    # the expert cache's budget at load, so the "In VRAM" share here prices it.  Shown before the wizard's vision
-    # question, so it prices the default (the elastic GPU reader); a no-vision start runs without the pad.
-    budget_mib = (gpu.vram_total_mib - max(DEFAULT_VRAM_RESERVE_MIB, reserve_mib) - vision_reader.HIP_ELASTIC_MIB
+    # secure elastic (total-cap rule): --vram-reserve-mib is the TOTAL headroom cap, so the engine carves the
+    # elastic GPU reader's pad (vision_reader.HIP_ELASTIC_MIB) out of it instead of stacking it on top (keeping a
+    # 512 MiB desktop safety floor when reserve < pad + 512).
+    eff_reserve_mib = max(DEFAULT_VRAM_RESERVE_MIB, reserve_mib)
+    total_held_mib = max(eff_reserve_mib, vision_reader.HIP_ELASTIC_MIB + 512.0)
+    budget_mib = (gpu.vram_total_mib - total_held_mib
                   - Q4_TRUNK_BASE_MIB - 511.0 - kv_mib)
 
     lines = [
@@ -1191,14 +1192,14 @@ def format_quant_picker_table(
         "  more quality; IQ4 keeps the most.  \"In VRAM\" is the share of the experts that lives on the card with KV streaming; the",
         "  rest streams from RAM.",
         "",
-        f"  {'#':>2}  {'Quant':<9} {'By':<12} {'Download':>10} {'Experts':>9} {'In VRAM':>9}  State here",
+        f"  {'#':>2}  {'Quant':<14} {'By':<12} {'Download':>10} {'Experts':>9} {'In VRAM':>9}  State here",
     ]
     for idx, q in enumerate(q40_manifest.QWEN4_QUANTS.values(), 1):
         slot_mib = (q.experts_gib * 1024.0) / Q4_EXPERT_SLOTS_TOTAL
         slots = min(Q4_EXPERT_SLOTS_TOTAL, int(max(0.0, budget_mib) / max(slot_mib, 0.1)))
         res_pct = 100.0 * slots / Q4_EXPERT_SLOTS_TOTAL
         lines.append(
-            f"  {idx:>2}  {quant_name(q):<9} {QUANT_LAB.get(q.vendor, q.vendor):<12} {q.approx_download_gb:>7.1f} GB "
+            f"  {idx:>2}  {quant_name(q):<14} {QUANT_LAB.get(q.vendor, q.vendor):<12} {q.approx_download_gb:>7.1f} GB "
             f"{q.experts_gib:>5.1f} GB {res_pct:>7.1f}%   {q.plain_state}"
         )
     return lines
@@ -1332,6 +1333,39 @@ def _backup_if_diff(target: Path, new_text: str) -> Path | None:
     return bak
 
 
+def _build_serve_v2_block(profile: dict[str, Any]) -> dict[str, Any]:
+    """Map model_sampling_and_thinking() fields into Serve Config v2's exact 13-key `serve` block."""
+    return {
+        "sampling": dict(profile["sampling"]),
+        "sampling_off": dict(profile["sampling_off"]) if profile.get("sampling_off") is not None else None,
+        "reasoning_effort": profile.get("reasoning_effort"),
+        "reasoning_effort_map": (
+            dict(profile["reasoning_effort_map"]) if profile.get("reasoning_effort_map") is not None else None
+        ),
+        "reasoning_budget_tokens": profile.get("reasoning_budget_tokens"),
+        "reasoning_loop_recovery": profile.get("reasoning_loop_recovery"),
+        "reasoning_close_retry": profile.get("reasoning_close_retry"),
+        "content_loop_recovery": profile.get("content_loop_recovery"),
+        "no_think_switch": profile.get("no_think_switch"),
+        "think_end": profile.get("think_end"),
+        "effort_position": profile.get("effort_position"),
+        "fit_max_tokens": profile.get("fit_max_tokens"),
+        "answer_room": profile.get("answer_room"),
+    }
+
+
+def _validate_serve_v2_or_raise(doc: dict[str, Any], label: str) -> dict[str, Any]:
+    """Validate a Serve Config Schema v2 document strictly before writing it."""
+    repo_root = str(Path(__file__).resolve().parents[2])
+    if repo_root not in sys.path:
+        sys.path.append(repo_root)
+    from runtime.config_gen.serve_schema import validate_serve_v2
+    errs = validate_serve_v2(doc)
+    if errs:
+        raise ValueError(f"{label}: invalid serve config v2: " + "; ".join(errs))
+    return doc
+
+
 def generate_windows_serve_configs(
     *,
     models_root: Path,
@@ -1343,16 +1377,14 @@ def generate_windows_serve_configs(
     engram: str = "auto",
     drafter: str = "dflash2",
 ) -> dict[str, Any]:
-    """Generate optimal runnable Windows serve JSONs (q40-windows.json & q40-1m-windows.json).
+    """Generate optimal runnable Windows serve JSONs (q40-windows.json, q40-512k-windows.json, q40-1m-windows.json).
 
-    Mirrors Linux `terminal/serve/strata-qwen4*.json` while applying the verified Windows RDNA2
-    posture (`STRATA_SH_STREAM=0`, `STRATA_VERIFY_ASYNC_LAUNCH=1`, `GPU_ENABLE_PAL_SDMA=1`,
-    `--ple-io mmap`, WDDM-adjusted `--vram-reserve-mib 2048`, `STRATA_WDDM_BUDGET=0`, `STRATA_ROUTE_RESIDENT=1.25`, `effort_position: "end"`,
-    and the full adopted `STRATA_EXPDEC_*` + `W32_FDOT2` + `QFUSE` + `PLE_BATCH` flags).
+    Always emits Serve Config Schema v2 (`schema_version: 2`, validated via `validate_serve_v2()`),
+    including when `paths.ple_gguf` is absent or external vision runs on CPU (`external_cpu`).
     """
     from strata_control import therock
 
-    target_dir = Path(out_dir) if out_dir else Path(os.environ.get("NOTENSOR_WIN") or r"C:\notensor-windows")
+    target_dir = Path(out_dir) if out_dir else Path(os.environ.get("NOTENSOR_STATE_DIR") or os.environ.get("NOTENSOR_WIN") or (Path.home() / ".notensor"))
     fam_dir = Path(models_root) / q40_manifest.QWEN4_MANIFEST.family_dir_name
     strata_dir = fam_dir / "strata"
 
@@ -1383,8 +1415,9 @@ def generate_windows_serve_configs(
     else:
         eff_reserve = max(1024, int(reserve_mib))
 
-    hip_dir = Path(repo_root) / "terminal" / "tools" / "hip"
-    stack = therock.discover_therock(explicit_root=os.environ.get("NOTENSOR_THEROCK_ROOT") or None)
+    explicit_tr = os.environ.get("NOTENSOR_THEROCK_ROOT") or None
+    hip_dir = model_profiles.resolve_active_tuning_dir(Path(repo_root), explicit_tr)
+    stack = therock.discover_therock(explicit_root=explicit_tr, repo_root=repo_root)
     rb_ver = (stack.rocblas_version if stack else None) or gpu.rocblas_version
     rec_kv = model_profiles.recommend_kv_format("q40", gpu)
     plan = plan_q4_setup(
@@ -1403,7 +1436,10 @@ def generate_windows_serve_configs(
         kv_format=plan.kv_format,
     )
 
-    exe_path = Path(repo_root) / "terminal" / "qwen4_lite_windows_build" / "strata.exe"
+    q4_dir = Path(repo_root) / "terminal" / "qwen4_lite_windows_build"
+    exe_path = q4_dir / "strata-qwen4.exe"
+    if not exe_path.is_file() and (q4_dir / "strata.exe").is_file():
+        exe_path = q4_dir / "strata.exe"
     vis_exe = Path(repo_root) / "terminal" / "vision_hip_windows_build" / "bin" / "strata-vision-hip.exe"
     mmproj_path = fam_dir / "mmproj-F16.gguf"
     lib_dirs: list[str] = []
@@ -1417,80 +1453,152 @@ def generate_windows_serve_configs(
     if df2_vocab is None and _is_valid_nonempty_file(strata_dir / "mtp-q4-rt" / "draft_vocab.bin"):
         df2_vocab = strata_dir / "mtp-q4-rt" / "draft_vocab.bin"
 
-    def _make_cfg(model_name: str, max_ctx: int, conv_slots: int, log_name: str) -> dict[str, Any]:
-        args = [
-            "--pack", str(chosen_q.pack_dir),
-            "--native", str(chosen_q.trunk_gguf),
-            "--native-dense-gguf", str(chosen_q.trunk_gguf),
-        ]
-        if ple_path is not None:
-            args.extend(["--ple-gguf", str(ple_path), "--ple-io", "mmap"])
-        args.extend(["--spec", "6", "--spec-min-p", "0.4"])
-        if _is_valid_nonempty_file(prof_path):
-            args.extend(["--expert-profile", str(prof_path)])
-        args.extend([
-            "--expert-cache", "auto",
-            "--vram-reserve-mib", str(eff_reserve),
-            "--prefill", "auto",
-            "--kv", plan.kv_format,
-            "--pcie-frac", model_profiles.recommend_q40_pcie_frac(gpu),
-            "--prompt-cache-every", "1024",
-            "--prompt-cache-tail",
-            "--conversation-cache-min-tokens", "1024",
-            "--max-context", str(max_ctx),
-        ])
-        use_vis = vision != "off" and _is_valid_nonempty_file(mmproj_path) and _is_valid_nonempty_file(vis_exe)
-        if use_vis:
-            args.append("--vision")
-        if drafter != "none" and df2_pack is not None:
-            args.extend([
-                "--draft", "dflash2",
-                "--draft-model", str(df2_pack),
-                "--draft-tap", "block-input",
-                "--draft-fallback", "none",
-            ])
-            if df2_vocab is not None:
-                args.extend(["--mtp-draft-vocab", str(df2_vocab)])
-            args.extend(["--draft-conf", "0.35"])
-        args.extend(["--kv-resident", "32768", "--conversation-cache-slots", str(conv_slots)])
+    backend = gpu.backend if gpu.backend in ("hip", "cuda") else "hip"
+    pcie_frac_s = model_profiles.recommend_q40_pcie_frac(gpu)
+    q40_st = model_profiles.model_sampling_and_thinking("q40")
 
-        cfg: dict[str, Any] = {
-            "exe": str(exe_path),
-            "args": args,
-            "cwd": str(exe_path.parent),
-            "tokenizer": str(tok_dir),
-            "model_name": model_name,
-            "log": str(target_dir / "logs" / log_name),
-            "lib_dirs": lib_dirs,
-            "backend": gpu.backend if gpu.backend in ("hip", "cuda") else "hip",
-            "env": dict(win_env),
-        }
+    def _make_cfg(fname: str, variant: str, model_name: str, max_ctx: int, conv_slots: int, log_name: str) -> dict[str, Any]:
+        use_vis = vision != "off" and _is_valid_nonempty_file(mmproj_path) and _is_valid_nonempty_file(vis_exe)
+        use_df2 = drafter != "none" and df2_pack is not None
+        media_obj: dict[str, Any]
         if use_vis:
-            cfg["vision"] = {
-                "exe": str(vis_exe),
+            media_obj = {
+                "vision_mode": "external_cpu" if vision == "cpu" else "external_gpu",
                 "mmproj": str(mmproj_path),
-                "model": "",
-                "gpu": vision != "cpu",
+                "pack": None,
+                "exe": str(vis_exe),
+                "cpu_exe": None,
                 "elastic": True,
                 "elastic_mib": 1024,
                 "elastic_idle_s": 180,
                 "max_tokens": 300,
                 "threads": "auto",
-                "video": {"fps": 2, "long_edge": 768, "max_frames": 24},
+                "video": {
+                    "enabled": True,
+                    "mode": "auto",
+                    "fps": 2.0,
+                    "long_edge": 768,
+                    "max_frames": 24,
+                    "max_pairs": 64,
+                    "tokens_per_pair": 256,
+                },
             }
-            cfg["video"] = {"enabled": True, "mode": "auto", "fps": 2.0, "max_pairs": 64, "tokens_per_pair": 256}
-        cfg.update(model_profiles.model_sampling_and_thinking("q40"))
-        return cfg
+        else:
+            media_obj = {
+                "vision_mode": "off",
+                "mmproj": None,
+                "pack": None,
+                "exe": None,
+                "cpu_exe": None,
+                "elastic": None,
+                "elastic_mib": None,
+                "elastic_idle_s": None,
+                "max_tokens": None,
+                "threads": None,
+                "video": None,
+            }
+        doc: dict[str, Any] = {
+            "schema_version": 2,
+            "identity": {
+                "family": "qwen4",
+                "architecture": "moe_ple_gdn_qsa",
+                "variant": variant,
+                "model_name": model_name,
+                "description": f"Qwen4 35B-A3B MoE (PLE + GDN + QSA), Windows {variant.upper()} context preset",
+                "exe": str(exe_path),
+                "cwd": str(exe_path.parent),
+                "tokenizer": str(tok_dir),
+                "log": str(target_dir / "logs" / log_name),
+                "backend": backend,
+                "port": 23420,
+                "lib_dirs": lib_dirs,
+            },
+            "paths": {
+                "model": str(chosen_q.trunk_gguf),
+                "pack": str(chosen_q.pack_dir),
+                "ple_gguf": str(ple_path) if ple_path is not None else None,
+                "expert_profile": str(prof_path) if _is_valid_nonempty_file(prof_path) else None,
+            },
+            "context": {
+                "max_tokens": max_ctx,
+                "kv_format": plan.kv_format,
+                "kv_resident_tokens": 32768,
+                "elastic": None,
+                "kv_init_tokens": None,
+                "vram_reserve_mib": eff_reserve,
+                "prompt_cache": {
+                    "every_tokens": 1024,
+                    "tail": True,
+                    "conversation_min_tokens": 1024,
+                    "conversation_slots": conv_slots,
+                    "conversation_mib": None,
+                    "conversation_spill_persist": False,
+                },
+            },
+            "arch_options": {
+                "kind": "moe_ple_gdn_qsa",
+                "ple_io": "mmap" if ple_path is not None else None,
+                "expert_cache": "auto",
+                "expert_cache_per_layer": False,
+                "prefill": (
+                    "auto:16384"
+                    if (
+                        str(getattr(gpu, "family", "") or "").lower() == "rdna2"
+                        and not bool(getattr(gpu, "is_uma", False))
+                        and int(getattr(gpu, "vram_total_mib", 0) or 0) >= 15_360
+                        and float(getattr(mem, "ram_total_gib", 0.0) or 0.0) >= 56.0
+                    )
+                    else "auto"
+                ),
+                "pcie_frac": float(pcie_frac_s),
+                "loop": None,
+            },
+            "draft": (
+                {
+                    "mode": "dflash2",
+                    "enabled": True,
+                    "model": str(df2_pack),
+                    "tap": "block-input",
+                    "fallback": "none",
+                    "vocab": str(df2_vocab) if df2_vocab is not None else None,
+                    "spec_len": 6,
+                    "spec_min_p": 0.4,
+                    "confidence": 0.35,
+                    "temp": None,
+                    "survival_thresh": None,
+                    "auto_solo": None,
+                }
+                if use_df2
+                else {
+                    "mode": "none",
+                    "enabled": True,
+                    "model": None,
+                    "tap": None,
+                    "fallback": None,
+                    "vocab": None,
+                    "spec_len": 6,
+                    "spec_min_p": 0.4,
+                    "confidence": None,
+                    "temp": None,
+                    "survival_thresh": None,
+                    "auto_solo": None,
+                }
+            ),
+            "media": media_obj,
+            "serve": _build_serve_v2_block(q40_st),
+            "env": dict(win_env),
+        }
+        return _validate_serve_v2_or_raise(doc, fname)
 
     target_dir.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
     backups: list[str] = []
-    for fname, mname, mctx, cslots, lname in (
-        ("q40-windows.json", "qwen4-35b-a3b", 262144, 4, "strata-qwen4-serve.log"),
-        ("q40-512k-windows.json", "qwen4-35b-a3b-512k", 524288, 3, "strata-qwen4-512k-serve.log"),
-        ("q40-1m-windows.json", "qwen4-35b-a3b-1m", 1048576, 2, "strata-qwen4-1m-serve.log"),
+    for fname, variant, mname, mctx, cslots, lname in (
+        ("q40-windows.json", "256k", "qwen4-35b-a3b", 262144, 4, "strata-qwen4-serve.log"),
+        ("q40-512k-windows.json", "512k", "qwen4-35b-a3b-512k", 524288, 3, "strata-qwen4-512k-serve.log"),
+        ("q40-1m-windows.json", "1m", "qwen4-35b-a3b-1m", 1048576, 2, "strata-qwen4-1m-serve.log"),
     ):
-        obj = _make_cfg(mname, mctx, cslots, lname)
+        obj = _make_cfg(fname, variant, mname, mctx, cslots, lname)
         body = json.dumps(obj, indent=2) + "\n"
         out_p = target_dir / fname
         bak = _backup_if_diff(out_p, body)
@@ -1513,7 +1621,7 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     ap.add_argument("--json", action="store_true", help="Emit JSON plan")
     ap.add_argument("--save", type=Path, default=default_prefs_path(), help="Output preferences JSON path")
     ap.add_argument("--emit-windows-configs", action="store_true", help="Generate optimal q40-windows.json and q40-1m-windows.json")
-    ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for --emit-windows-configs (default NOTENSOR_WIN)")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for --emit-windows-configs (default NOTENSOR_STATE_DIR, legacy NOTENSOR_WIN)")
     ap.add_argument("--win-reserve-mib", type=int, default=None, help="Override --vram-reserve-mib for Windows configs (default 2048)")
     ap.add_argument("--vision", default="gpu", choices=("gpu", "cpu", "off"), help="Vision mode for --emit-windows-configs")
     ap.add_argument("--engram", default="auto", choices=("auto", "q8", "bf16"), help="Engram preference for --emit-windows-configs")

@@ -1,0 +1,114 @@
+{
+  "schema_version": 2,
+  "identity": {
+    "family": "nemochonk",
+    "architecture": "moe_dsa_mxfp4",
+    "variant": "iq3xxs-mx-prior",
+    "model_name": "nemochonk-nano-95b-a7b-ultra-iq3xxs-mx-prior",
+    "description": "EXPERIMENTAL: the output differs from the stock pack at token 0 and its quality is unscored. NemoChonk Nano 95B-A7B MoE (DSA + MXFP4), 128K context, IQ3_XXS GGUF with MXFP4 trunk, routing prior and external draft32k ids (the STRATA_NEMOCHONK_DRAFT32K_IDS_FILE env keeps the drafter on for a .gguf trunk). Placeholder __NEMOCHONK_DIR__ = the directory of the resolved stock pack (models root / nemochonk-nano): notstrata nemochonk-iq3xxs-mx-prior substitutes it in paths.model and the two *_FILE env values.",
+    "exe": "nemochonk/strata-nemochonk",
+    "cwd": ".",
+    "tokenizer": "models/nemochonk/tokenizer",
+    "log": "logs/strata-nemochonk-iq3xxs-mx-prior-serve.log",
+    "backend": "hip",
+    "port": 23420,
+    "lib_dirs": []
+  },
+  "paths": {
+    "model": "__NEMOCHONK_DIR__/iq3xxs/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf",
+    "pack": null,
+    "ple_gguf": null,
+    "expert_profile": null
+  },
+  "context": {
+    "max_tokens": 131072,
+    "kv_format": "q8_0",
+    "kv_resident_tokens": null,
+    "elastic": null,
+    "kv_init_tokens": null,
+    "vram_reserve_mib": 2048,
+    "prompt_cache": null
+  },
+  "arch_options": {
+    "kind": "moe_dsa_mxfp4",
+    "cpu_experts": 12
+  },
+  "draft": {
+    "mode": "dmtp5",
+    "enabled": true,
+    "model": "__NEMOCHONK_DMTP5__",
+    "tap": null,
+    "fallback": null,
+    "vocab": null,
+    "spec_len": 1,
+    "spec_min_p": null,
+    "confidence": null,
+    "temp": null,
+    "survival_thresh": null,
+    "auto_solo": null
+  },
+  "media": {
+    "vision_mode": "in_process_cpu",
+    "mmproj": null,
+    "pack": "__NEMOCHONK_VISION__",
+    "exe": null,
+    "cpu_exe": null,
+    "elastic": null,
+    "elastic_mib": null,
+    "elastic_idle_s": null,
+    "max_tokens": null,
+    "threads": null,
+    "video": null
+  },
+  "serve": {
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "min_p": 0.005
+    },
+    "sampling_off": null,
+    "reasoning_effort": "high",
+    "reasoning_effort_map": {
+      "none": null,
+      "off": null,
+      "minimal": "low",
+      "disabled": null,
+      "false": null,
+      "low": "low",
+      "medium": "high",
+      "high": "high",
+      "xhigh": "max",
+      "max": "max",
+      "maximum": "max"
+    },
+    "reasoning_budget_tokens": null,
+    "reasoning_loop_recovery": null,
+    "reasoning_close_retry": null,
+    "content_loop_recovery": null,
+    "no_think_switch": null,
+    "think_end": null,
+    "effort_position": null,
+    "fit_max_tokens": null,
+    "answer_room": null
+  },
+  "env": {
+    "STRATA_NEMOCHONK_SPEC_MTP": "1",
+    "STRATA_NEMOCHONK_SPEC_MTP_GATE": "0.0",
+    "STRATA_NEMOCHONK_MTP_HOT_EXPERTS": "256",
+    "STRATA_NEMOCHONK_MTP_ROUTER_MODE": "1",
+    "STRATA_NEMOCHONK_MTP_DEPTH": "5",
+    "STRATA_NEMOCHONK_DRAFT_CUTOFF": "0.20",
+    "STRATA_NEMOCHONK_SPEC_CPU_MISS": "1",
+    "STRATA_NEMOCHONK_CPU_INT8": "0",
+    "STRATA_NEMOCHONK_EXPERT_INT8_MODE": "2",
+    "STRATA_NEMOCHONK_HIP_LDS_TOKEN_BATCH": "1",
+    "STRATA_NEMOCHONK_HIP_LDS_ROWS_PER_WARP": "2",
+    "STRATA_NEMOCHONK_HIP_DEDUP": "1",
+    "STRATA_NEMOCHONK_CPU_MAX_PINNED": "6",
+    "STRATA_NEMOCHONK_PROMO_BUDGET": "2",
+    "STRATA_NEMOCHONK_ADMIT_MARGIN": "1.15",
+    "STRATA_NEMOCHONK_GGUF_TRUNK": "mx",
+    "STRATA_NEMOCHONK_PRIOR_FILE": "__NEMOCHONK_DIR__/iq3xxs/ultra_prior_14336.f32",
+    "STRATA_NEMOCHONK_DRAFT32K_IDS_FILE": "__NEMOCHONK_DIR__/iq3xxs/ultra_draft32k_ids.i32"
+  }
+}

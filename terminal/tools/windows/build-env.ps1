@@ -4,10 +4,19 @@ param(
     [switch]$CheckOnly
 )
 
-if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = "C:\notensor-windows" }   # repo convention: docs/WINDOWS.md
 $env:PATH = $env:PATH.Replace('"', '')
 $terminalDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $repoRoot = (Resolve-Path (Join-Path $terminalDir "..")).Path
+if (-not $env:NOTENSOR_STATE_DIR) {
+    if ($env:NOTENSOR_WIN) {
+        $env:NOTENSOR_STATE_DIR = $env:NOTENSOR_WIN
+    } elseif (Test-Path (Join-Path $repoRoot "docs\dev-log")) {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor-dev"
+    } else {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor"
+    }
+}
+if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = $env:NOTENSOR_STATE_DIR }
 
 function Write-Preflight {
     param([string]$Message, [string]$Color = "Gray")
@@ -91,11 +100,12 @@ foreach ($t in $toolHints) {
     }
 }
 
-# 3. Auto-discover Python venv ($env:NOTENSOR_WIN\.venv, terminal\.venv, terminal\python)
+# 3. Auto-discover Python venv ($env:NOTENSOR_STATE_DIR\.venv, terminal\.venv, terminal\python, legacy C:\notensor-windows\.venv)
 $venvCandidates = @(
-    (Join-Path $env:NOTENSOR_WIN ".venv"),
+    (Join-Path $env:NOTENSOR_STATE_DIR ".venv"),
     (Join-Path $terminalDir ".venv"),
-    (Join-Path $terminalDir "python")
+    (Join-Path $terminalDir "python"),
+    "C:\notensor-windows\.venv"
 )
 $script:strataPy = $null
 foreach ($vc in $venvCandidates) {
@@ -127,7 +137,7 @@ if (-not $script:strataPy) {
 
 # 4. Initialize MSVC x64 environment via vcvars_env.cmd (auto-discovers via vswhere.exe)
 $vcvars = Join-Path $PSScriptRoot "vcvars_env.cmd"
-if (-not (Test-Path $vcvars)) { $vcvars = Join-Path $env:NOTENSOR_WIN "vcvars_env.cmd" }
+if (-not (Test-Path $vcvars)) { $vcvars = Join-Path $env:NOTENSOR_STATE_DIR "vcvars_env.cmd" }
 if (-not (Test-Path $vcvars)) {
     throw "vcvars_env.cmd not found at $vcvars"
 }
@@ -173,10 +183,11 @@ if ($env:NOTENSOR_THEROCK_ROOT -and (Test-Path $env:NOTENSOR_THEROCK_ROOT)) {
     $llvmBin = Join-Path $env:ROCM_HOME "lib\llvm\bin"
 } else {
     $detArch = Get-DetectedAmdArch
-    throw ("No TheRock / ROCm stack found (checked strata_control.therock and rocm-sdk).`n" +
-           "Install TheRock into your active venv for your detected GPU arch ($detArch):`n" +
-           "  pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ `"rocm[libraries,devel,device-$detArch]`"`n" +
-           "Or run .\setup.cmd -Check for full diagnostics (see docs/WINDOWS.md).")
+    throw ("No pinned TheRock / ROCm stack found (checked strata_control.therock and legacy rocm-sdk; detected arch: $detArch).`n" +
+           "Provide pinned TheRock 10.4.0-strata-rdna12-7202007ee (see therock.lock.json):`n" +
+           "  .\setup.cmd -PrebuiltZip strata-windows-rdna12-prebuilt-release-20261229.zip`n" +
+           "Or set NOTENSOR_THEROCK_ROOT (or build from source via strata_control.therock_source_build + terminal\tools\hip\therock-patches\).`n" +
+           "Run .\setup.cmd -Check for full diagnostics (see docs/guides/WINDOWS.md).")
 }
 $env:PATH = "$rocmBin;$llvmBin;$env:PATH"
 Write-Preflight "  [ok] env ready: ROCM_HOME=$env:ROCM_HOME | python=$script:strataPy" "DarkGreen"

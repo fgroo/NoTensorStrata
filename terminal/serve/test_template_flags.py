@@ -3,7 +3,7 @@
 chat_template_kwargs is the vLLM / llama.cpp convention: the object's keys are the chat template's own flags.  19.12.: the frontends
 kept the three thinking-level keys and dropped every other one without a word (the Anthropic and Responses routes never read the
 object), so a request's `terse: false` never reached the Qwen4 Sharp template: its terseness block sat on every system prompt and
-prompt_tokens did not move (AGENT-COORDINATION 19.12. 04:38).  Now every key but the level's is forwarded as given and the template
+prompt_tokens did not move.  Now every key but the level's is forwarded as given and the template
 decides - a name it does not know is inert, a wrong type is its own 400.
 
     python -m unittest serve.test_template_flags -v

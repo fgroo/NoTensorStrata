@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "family": "qwen4",
+  "display_name": "Qwen4-35B-A3B",
+  "tokenizer_dir": "models/qwen4/tokenizer",
+  "inherited_primitives": [
+    "primitives/attn/gdn_gdp",
+    "primitives/attn/sparse_indexer",
+    "primitives/gemm/rocblas_v2",
+    "primitives/moe/router_pool",
+    "primitives/residual/wide_hc"
+  ],
+  "engine_source_dir": "engine/src/program",
+  "engine_binary": "strata-qwen4",
+  "geometry_header": "engine/include/strata/core/geometries/q4_lite.hpp",
+  "serve_presets": [
+    "terminal/serve/strata-qwen4.json",
+    "terminal/serve/strata-qwen4-512k.json",
+    "terminal/serve/strata-qwen4-1m.json"
+  ],
+  "tables": [
+    "models/qwen4/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-q4lite.txt",
+    "models/qwen4/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-q4lite-ext.txt",
+    "models/qwen4/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows-q4lite.txt",
+    "models/qwen4/tables/gfx1031-rocblas-5.10.0.cd3e9b12c61-dirty-windows-q4lite.txt"
+  ],
+  "golden_ref": "baselines#qwen4",
+  "dims": {
+    "n_layers": 40,
+    "n_mtp_layers": 1,
+    "n_embd": 2048,
+    "n_head": 16,
+    "n_head_kv": 2,
+    "head_dim": 256,
+    "ssm_v_heads": 32,
+    "ssm_k_heads": 16,
+    "ssm_state_size": 128,
+    "hc": 4,
+    "hc_lr": 256,
+    "n_expert": 256,
+    "n_expert_used": 8,
+    "n_ff": 512,
+    "n_ff_shexp": 512,
+    "vocab_size": 248320,
+    "preset_max_context": 262144,
+    "preset_max_context_variants": [
+      262144,
+      524288,
+      1048576
+    ]
+  },
+  "default_flags": {},
+  "env": {},
+  "notes": "Layer-3 env inherits canonical defaults from runtime/defaults.json (including os_arch windows/gfx1030 overrides). q4_lite.hpp (2048/40/256/top-8/512) is built via engine/src/program/generate*.cpp + engine/src/prefill/prefill*.cpp + engine/src/kernels/cuda/ (not engine/src/split/, whose model.hpp builds only Flash-Next / 27B)."
+}

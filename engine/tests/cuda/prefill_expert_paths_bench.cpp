@@ -10,8 +10,8 @@
 //            an expert with 1..kFewRows rows runs fewrows_record + native_expert_grouped on the GGUF blob instead of the dequantize and the two GEMMs
 //            (prefill.cpp, "if (fr_env) { ... fewrows_takes(...) ... fewrows_record ... native_expert_grouped(...) }")
 //   GRP      the whole layer in one native_expert_grouped call (the grouped decode-family kernels on q8_1 activations): what the Qwen3.6 engine
-//            (q36_engine.cu) runs for a layer with neither fused kernels nor MMQ, and what the verify window uses.  Off unless --grouped or --shape=q36.
-//   FUSED    Strata's own fused int8 kernels (moe_fused_iq.hpp experts_native; at the Qwen3.6 shape the copy moe_fused_iq_q36.cu's experts_native_ext)
+//            (q35_engine.cu) runs for a layer with neither fused kernels nor MMQ, and what the verify window uses.  Off unless --grouped or --shape=q36.
+//   FUSED    Strata's own fused int8 kernels (moe_fused_iq.hpp experts_native; at the Qwen3.6 shape the copy moe_fused_iq_q35.cu's experts_native_ext)
 //            where the card has them for the pair.  The opt-in switches that select them (STRATA_PF_FUSED=1, _KQ, _Q50, _Q8D, _Q8GU, _Q6K) are set
 //            when not already set, so the column shows what the kernels do, not what the engine picks by default on this card.
 // No model file is read.  Every path's output is hashed (FNV-1a over the bits, in pair order) and a sample of pairs (default 96) is compared with a
@@ -38,7 +38,7 @@
 #include "strata/prefill/moe_fused_iq.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #if !defined(FB_HIP)
-#include "strata/prefill/moe_fused_q36.hpp"
+#include "strata/prefill/moe_fused_q35.hpp"
 #endif
 
 #include "ggml.h"
@@ -383,7 +383,7 @@ struct Fp16Path {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// GRP: the whole layer in one native_expert_grouped call (q36_engine.cu's fallback for a layer without fused kernels and without MMQ)
+// GRP: the whole layer in one native_expert_grouped call (q35_engine.cu's fallback for a layer without fused kernels and without MMQ)
 struct GrpPath {
     Dev xq, scr, ptr, start, ngroups, dst, tok;
     kern::NativeExpertLayout L;
@@ -460,7 +460,7 @@ struct FusedFlash {
     }
 };
 #if !defined(FB_HIP)
-namespace fq = strata::prefill::fused_q36;
+namespace fq = strata::prefill::fused_q35;
 struct FusedQ36 {
     using Batch = fq::Batch;
     using Geom = fq::NativeGeom;
@@ -738,9 +738,9 @@ void run_cell(const Pair& p, const Shape& s, int T, const Opts& o, const Card& c
     const bool fp16_ok = !o.no_fp16 && fp16_shape_ok && kern::iq_supported((int) p.gu) && kern::iq_supported((int) p.d);
     const bool fused_flash = !o.no_fused && N == (int) fused::kMoeEmbd && FF == (int) fused::kMoeFF && FusedFlash::supported((int) p.gu, (int) p.d);
 #if !defined(FB_HIP)
-    const bool fused_q36 = !o.no_fused && !fused_flash && N == fq::kQ36Embd && FF == fq::kQ36FF && FusedQ36::supported((int) p.gu, (int) p.d);
+    const bool fused_q35 = !o.no_fused && !fused_flash && N == fq::kQ36Embd && FF == fq::kQ36FF && FusedQ36::supported((int) p.gu, (int) p.d);
 #else
-    const bool fused_q36 = false;
+    const bool fused_q35 = false;
 #endif
     const bool grp_ok = !o.no_grp && (o.grouped || s.name == "q36") && kern::native_expert_supported((int) p.gu, (int) p.d, N, FF);
     const bool fr_ok = fp16_ok && kern::native_expert_supported((int) p.gu, (int) p.d, N, FF);
@@ -757,7 +757,7 @@ void run_cell(const Pair& p, const Shape& s, int T, const Opts& o, const Card& c
     if (i8_ok) ip = std::make_unique<I8Path>(p, s, T, rows, r, blob, dm);
     if (fused_flash) fu = std::make_unique<FusedPath<FusedFlash>>(p, geo, s, T, rows, ids, blob, dm);
 #if !defined(FB_HIP)
-    if (fused_q36) fu = std::make_unique<FusedPath<FusedQ36>>(p, geo, s, T, rows, ids, blob, dm);
+    if (fused_q35) fu = std::make_unique<FusedPath<FusedQ36>>(p, geo, s, T, rows, ids, blob, dm);
 #endif
     ck(cudaDeviceSynchronize(), "uploads");   // (the uploads above are on the legacy stream, the work below on a non-blocking one)
 

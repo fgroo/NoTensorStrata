@@ -427,7 +427,7 @@ inline Sm120Decision ink_sm120_decide(const Sm120Dev& dev, Getenv&& env_get) {
     // master and exact, new name first, the two old names as aliases
     int master = -1, exact = -1;
     {
-        // the names are read with env_get("STRATA_...") calls so that tools/settings_register.py finds them (the register lists every setting the engine reads)
+        // the names are read with env_get("STRATA_...") calls so setting scanners discover them
         auto flag_of = [](const char* a, const char* b, const char* c) -> int {
             const char* v = (a && *a) ? a : ((b && *b) ? b : ((c && *c) ? c : nullptr));
             return v ? ((v[0] == '0') ? 0 : 1) : -1;

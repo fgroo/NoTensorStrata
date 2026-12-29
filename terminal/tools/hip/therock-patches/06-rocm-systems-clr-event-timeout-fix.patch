@@ -1,0 +1,31 @@
+--- a/projects/clr/hipamd/src/hip_event.cpp
++++ b/projects/clr/hipamd/src/hip_event.cpp
+@@ -59,7 +59,7 @@
+   // Check HW status of the ROCcrl event. Note: not all ROCclr modes support HW status
+   constexpr bool kWaitCompletion = true;
+   const amd::SyncPolicy policy =
+-      (flags_ == hipEventBlockingSync) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
++      ((flags_ & hipEventBlockingSync) != 0) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
+ 
+   const amd::Device* device = g_devices[deviceId()]->devices()[0];
+   if (!device->IsHwEventReady(*event_, kWaitCompletion, policy)) {
+@@ -75,7 +75,7 @@
+ bool EventDD::awaitEventCompletion() {
+   constexpr bool kWaitCompletion = true;
+   const amd::SyncPolicy policy =
+-      (flags_ == hipEventBlockingSync) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
++      ((flags_ & hipEventBlockingSync) != 0) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
+   return g_devices[deviceId()]->devices()[0]->IsHwEventReady(*event_, kWaitCompletion, policy);
+ }
+ 
+--- a/projects/clr/rocclr/device/rocm/rocvirtual.hpp
++++ b/projects/clr/rocclr/device/rocm/rocvirtual.hpp
+@@ -51,7 +51,7 @@
+ constexpr static uint64_t kUnlimitedWait = std::numeric_limits<uint64_t>::max();
+ constexpr static uint64_t kInvalidQueueIndex = std::numeric_limits<uint64_t>::max();
+ 
+-constexpr static uint64_t kTimeout4Secs = 4 * M;
++constexpr static uint64_t kTimeout4Secs = 4 * G;
+ 
+ inline bool WaitForSignal(hsa_signal_t signal, bool active_wait = false, bool yield = false,
+                           bool device_memory = false) {

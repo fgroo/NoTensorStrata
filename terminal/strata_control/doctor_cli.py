@@ -43,6 +43,38 @@ def _read_nr_hugepages() -> int:
         return 0
 
 
+def _mem_available_kib() -> int | None:
+    """Linux MemAvailable in KiB (what is left after the hugepage pool and every reservation), None elsewhere."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _cpu_model_name() -> str:
+    """The CPU's model line ("model name" in /proc/cpuinfo), '' on other OSes or when unreadable."""
+    if not sys.platform.startswith("linux"):
+        return ""
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("model name"):
+                return line.partition(":")[2].strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def _desktop_session() -> bool:
+    """A graphical desktop session is running (X11 / Wayland / a named session type): a compositor holds the
+    card's VRAM and dies first when the engine squeezes it out."""
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_DESKTOP"))
+
+
 def _binary_has(path: Path, needle: bytes, chunk: int = 1 << 20) -> bool:
     """Whether a built binary carries a marker string (VIDEO_PAIR1, native_video) - the doctor's grep -aq in
     Python.  The tail keeps a needle straddling the chunk boundary from being missed."""
@@ -80,28 +112,47 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
         lines.append(f"  [MISS] ROCm/HIP incomplete ({', '.join(miss)})")
         if rc["install_hint_build"]:
             lines.append(f"         install ({rc['distro_family']}): {rc['install_hint_build']}")
-        next_cmds.append("./setup.sh --check")
+        next_cmds.append(r".\setup.cmd -Check" if os.name == "nt" else "./setup.sh --check")
 
-    wrapper = Path.home() / ".local" / "bin" / "notstrata"
-    if wrapper.is_file() and str(wrapper.parent) in os.environ.get("PATH", "").split(os.pathsep):
-        lines.append("  [ok] notstrata on PATH (~/.local/bin/notstrata)")
-    elif wrapper.is_file():
-        lines.append("  [warn] the notstrata wrapper exists but ~/.local/bin is off PATH")
-        lines.append("         add it once:  export PATH=\"$HOME/.local/bin:$PATH\"")
+    if os.name == "nt":
+        win_wrap = shutil.which("notstrata") or shutil.which("notstrata.cmd")
+        if win_wrap:
+            lines.append(f"  [ok] notstrata on PATH ({win_wrap})")
+        elif (repo_root / "notstrata.cmd").is_file():
+            lines.append(f"  [ok] Windows launcher present ({repo_root / 'notstrata.cmd'})")
+        else:
+            lines.append("  [warn] notstrata.cmd not found - run .\\setup.cmd")
+            next_cmds.append(r".\setup.cmd")
     else:
-        lines.append("  [warn] the notstrata wrapper is not installed - run ./setup.sh (or any notstrata setup <model>)")
-        next_cmds.append("./setup.sh")
+        wrapper = Path.home() / ".local" / "bin" / "notstrata"
+        if wrapper.is_file() and str(wrapper.parent) in os.environ.get("PATH", "").split(os.pathsep):
+            lines.append("  [ok] notstrata on PATH (~/.local/bin/notstrata)")
+        elif wrapper.is_file():
+            lines.append("  [warn] the notstrata wrapper exists but ~/.local/bin is off PATH")
+            lines.append("         add it once:  export PATH=\"$HOME/.local/bin:$PATH\"")
+        else:
+            lines.append("  [warn] the notstrata wrapper is not installed - run ./setup.sh (or any notstrata setup <model>)")
+            next_cmds.append("./setup.sh")
     for shim_warn in config_migrate.check_stale_shims(repo_root):
         lines.append(f"  [warn] {shim_warn}")
 
     lines.append("host memory:")
-    hp = _read_nr_hugepages()
-    if hp >= 15951:
+    if os.name == "nt":
+        lines.append("  [info] Windows host uses 2 MiB Large Pages (SeLockMemoryPrivilege); see windows scheduler section below")
+    hp = _read_nr_hugepages() if os.name != "nt" else -1
+    if os.name == "nt":
+        pass
+    elif hp >= 15951:
         lines.append(f"  [ok] vm.nr_hugepages={hp} (covers 31 GiB Flash-Next and 13.2 GiB Qwen4 arenas)")
     elif hp >= 6761:
         lines.append(f"  [warn] vm.nr_hugepages={hp} (covers Qwen4 13.2 GiB arena; Flash-Next needs 15951)")
     else:
-        lines.append(f"  [warn] vm.nr_hugepages={hp} (no hugepage pool — run: notstrata ram reserve)")
+        lines.append(f"  [warn] vm.nr_hugepages={hp} (no hugepage pool — run: notstrata ram reserve; why: docs/arch/HOST-MEMORY.md)")
+    avail = _mem_available_kib()
+    if avail is not None and avail < 1_572_864:
+        lines.append(f"  [warn] MemAvailable {avail >> 10} MiB is under 1.5 GiB of free RAM after the hugepage "
+                     "reserve — the engines' host KV overflow and the page cache need headroom "
+                     "(free RAM or shrink the pool: notstrata ram free)")
     try:
         sw = int(Path("/proc/sys/vm/swappiness").read_text(encoding="utf-8").strip())
         if sw <= 60:
@@ -117,8 +168,18 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
 
     # the rocBLAS table resolved dynamically against the active TheRock/ROCm stack (prefers V2 5.10.0)
     hip_dir = terminal_dir / "tools" / "hip"
+    if tr_stack is not None and (tr_stack.root.parent / "tables" / "current").is_dir():
+        hip_dir = tr_stack.root.parent / "tables" / "current"
+    _det_arch = "gfx1030"
+    try:
+        from strata_control import q4_setup as _qs
+        _dg = _qs.detect_gpu()
+        if getattr(_dg, "arch", None):
+            _det_arch = str(_dg.arch).split(":", 1)[0].strip().lower() or "gfx1030"
+    except Exception:
+        pass
     tbl, tbl_mode = therock.resolve_rocblas_tuning(
-        hip_dir, "gfx1030", geometry="q4_lite",
+        hip_dir, _det_arch, geometry="q4_lite",
         rocblas_version=(tr_stack.rocblas_version if tr_stack else None),
     )
     if tbl and tbl_mode == "exact":
@@ -144,11 +205,20 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
         suffix = f" ({mig_recs} recommendation(s); see: notstrata migrate --check)" if mig_recs else ""
         lines.append(f"  [ok] all {len(mig_reports)} saved config file(s) at schema v{config_migrate.SCHEMA_VERSION}{suffix}")
 
-    vis = terminal_dir / "build-vision" / "bin" / "strata-vision"
-    if vis.is_file() and os.access(vis, os.X_OK):
+    _vis_hint = r".\terminal\tools\windows\build-windows.ps1 -Profile vision_hip" if os.name == "nt" else "notstrata build-vision"
+    _vis_cands = (
+        (terminal_dir / "vision_hip_windows_build" / "bin" / "strata-vision-hip.exe",
+         terminal_dir / "vision_hip_windows_build" / "strata-vision-hip.exe",
+         terminal_dir / "build-vision" / "bin" / "strata-vision.exe")
+        if os.name == "nt"
+        else (terminal_dir / "build-vision-hip" / "bin" / "strata-vision-hip",
+              terminal_dir / "build-vision" / "bin" / "strata-vision")
+    )
+    vis = next((c for c in _vis_cands if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), _vis_cands[0])
+    if vis.is_file() and (os.name == "nt" or os.access(vis, os.X_OK)):
         lines.append(f"  [ok] vision helper: {vis}")
     else:
-        lines.append(f"  [warn] vision helper not built ({vis}) — run: notstrata build-vision")
+        lines.append(f"  [warn] vision helper not built ({vis}) — run: {_vis_hint}")
 
     # video (the retired doctor's section, ported with it): the decode tools, the reader's temporal-pair mark and
     # the engine's native_video marker.  A binary that is not built is "unknown", never a failure of the doctor's
@@ -157,17 +227,38 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         lines.append("  [ok] ffmpeg + ffprobe present")
     else:
-        lines.append("  [MISS] ffmpeg/ffprobe missing - video input needs them (Arch: pacman -S ffmpeg)")
+        _ff_hint = "winget install ffmpeg" if os.name == "nt" else "Arch: pacman -S ffmpeg"
+        lines.append(f"  [MISS] ffmpeg/ffprobe missing - video input needs them ({_ff_hint})")
         failures += 1
-    if vis.is_file() and os.access(vis, os.X_OK):
+    if vis.is_file() and (os.name == "nt" or os.access(vis, os.X_OK)):
         if _binary_has(vis, b"VIDEO_PAIR1"):
             lines.append(f"  [ok] native video reader: VIDEO_PAIR1 ({vis})")
         else:
             lines.append(f"  [warn] native video reader: not in this build ({vis})")
     else:
-        lines.append(f"  [warn] native video reader: unknown ({vis} not built - run: notstrata build-vision)")
-    for eng in (terminal_dir / "qwen38-flash-next" / "strata", terminal_dir / "qwen4_lite" / "strata"):
-        if eng.is_file() and os.access(eng, os.X_OK):
+        lines.append(f"  [warn] native video reader: unknown ({vis} not built - run: {_vis_hint})")
+    def _pick_eng(*candidates: Path) -> Path:
+        for cand in candidates:
+            if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                return cand
+        return candidates[0]
+
+    _q38_cands = (
+        (terminal_dir / "flash_next_windows_build" / "strata-qwen38fn.exe",
+         terminal_dir / "qwen38-flash-next" / "strata-qwen38fn.exe")
+        if os.name == "nt"
+        else (terminal_dir / "qwen38-flash-next" / "strata-qwen38fn",
+              terminal_dir / "qwen38-flash-next" / "strata")
+    )
+    _q40_cands = (
+        (terminal_dir / "qwen4_lite_windows_build" / "strata-qwen4.exe",
+         terminal_dir / "qwen4_lite" / "strata-qwen4.exe")
+        if os.name == "nt"
+        else (terminal_dir / "qwen4_lite" / "strata-qwen4",
+              terminal_dir / "qwen4_lite" / "strata")
+    )
+    for eng in (_pick_eng(*_q38_cands), _pick_eng(*_q40_cands)):
+        if eng.is_file() and (os.name == "nt" or os.access(eng, os.X_OK)):
             if _binary_has(eng, b"native_video"):
                 lines.append(f"  [ok] native video engine: INFO native_video ({eng})")
             else:
@@ -187,6 +278,13 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     return lines, next_cmds, failures
 
 
+def _safe_is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
 def _q40_pieces(fam: Path, prefs: dict | None) -> tuple[list[str], int]:
     """What the chosen quant's shard holds (trunk, the MTP block in-file, the n-gram table), whether each drafter that is
     built fits that model, where the MTP runtime came from and which n-gram table the `notstrata q40` launch reads (the
@@ -197,15 +295,22 @@ def _q40_pieces(fam: Path, prefs: dict | None) -> tuple[list[str], int]:
     except ImportError:
         return [], 0
     tag = (prefs or {}).get("quant_tag") or q40_manifest.QWEN4_MANIFEST.default_quant
+    if not (prefs or {}).get("quant_tag") and fam.is_dir():
+        def_spec = q40_manifest.QWEN4_QUANTS.get(tag)
+        if def_spec is None or not _safe_is_file(fam / q40_manifest.QWEN4_FILES[def_spec.file_ids[0]].local_rel):
+            for _cand_tag, _cand_spec in q40_manifest.QWEN4_QUANTS.items():
+                if _safe_is_file(fam / q40_manifest.QWEN4_FILES[_cand_spec.file_ids[0]].local_rel):
+                    tag = _cand_tag
+                    break
     qspec = q40_manifest.QWEN4_QUANTS.get(tag)
     if qspec is None:
         return [f"  [warn] the setup state names quant {tag}, which this build does not list"], 0
     out: list[str] = []
     failures = 0
     shard1 = fam / q40_manifest.QWEN4_FILES[qspec.file_ids[0]].local_rel
-    if not shard1.is_file():
+    if not _safe_is_file(shard1):
         # not at the layout's place: anywhere else under the family folder, said so (the layout keeps every install the same)
-        elsewhere = sorted(p for p in fam.rglob(shard1.name) if p.is_file()) if fam.is_dir() else []
+        elsewhere = sorted(p for p in fam.rglob(shard1.name) if _safe_is_file(p)) if fam.is_dir() else []
         if not elsewhere:
             return [f"  [MISS] the chosen quant's shard is neither at {shard1} nor anywhere under {fam} (run: notstrata setup q40)"], 1
         shard1 = elsewhere[0]
@@ -308,7 +413,15 @@ def _inspect_engine_family(norm: str, models_root: Path, terminal_dir: Path, rep
             next_cmds.append(cmd)
         return f"  {miss} {line}"
 
-    eng = Path(os.environ[spec["engine_env"]]) if os.environ.get(spec["engine_env"]) else terminal_dir / spec["engine_rel"]
+    if os.environ.get(spec["engine_env"]):
+        eng = Path(os.environ[spec["engine_env"]])
+    else:
+        eng = terminal_dir / spec["engine_rel"]
+        compat_rel = spec.get("engine_rel_compat")
+        if not (eng.is_file() and os.access(eng, os.X_OK)) and compat_rel:
+            compat_eng = terminal_dir / compat_rel
+            if compat_eng.is_file() and os.access(compat_eng, os.X_OK):
+                eng = compat_eng
     sib = repo_root.parent / spec["sibling_rel"] if spec.get("sibling_rel") else None
     if not (eng.is_file() and os.access(eng, os.X_OK)) and sib is not None and sib.is_file() and os.access(sib, os.X_OK):
         eng = sib
@@ -376,8 +489,13 @@ def inspect_model(
         scan_data = _scan_models_json(terminal_dir, models_root)
 
     if norm == "q40":
-        eng = terminal_dir / "qwen4_lite" / "strata"
-        if eng.is_file() and os.access(eng, os.X_OK):
+        _cands = (
+            (terminal_dir / "qwen4_lite_windows_build" / "strata-qwen4.exe", terminal_dir / "qwen4_lite" / "strata-qwen4.exe")
+            if os.name == "nt"
+            else (terminal_dir / "qwen4_lite" / "strata-qwen4", terminal_dir / "qwen4_lite" / "strata")
+        )
+        eng = next((c for c in _cands if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), _cands[0])
+        if eng.is_file() and (os.name == "nt" or os.access(eng, os.X_OK)):
             lines.append(f"  [ok] engine: {eng}")
         else:
             lines.append(f"  [MISS] q4_lite engine missing: {eng} — run: notstrata build-q4")
@@ -390,6 +508,16 @@ def inspect_model(
             lines.append(f"  [ok] setup state: {pfile} (quant={prefs.get('quant_tag')}, drafter={prefs.get('drafter')}, ctx={prefs.get('context')})")
         else:
             lines.append(f"  [warn] setup state missing: {pfile} (run: notstrata setup q40)")
+        # Advisory posture checks (warn-only; each one names its fix). Never counted as failures.
+        if (prefs or {}).get("kv_format") == "int8":
+            lines.append("  [warn] the setup state serves int8 KV on q40 — nvfp4 measured fastest on every decode row of the "
+                         "08.12. four-KV comparison (all formats passed); recommend --kv nvfp4 "
+                         "(notstrata migrate --check prints the same advisory; the stored choice is never rewritten)")
+        res_mib = (prefs or {}).get("reserve_mib")
+        if isinstance(res_mib, int) and res_mib < 1536 and _desktop_session():
+            lines.append(f"  [warn] reserve_mib={res_mib} under 1536 MiB while a desktop session runs — the compositor "
+                         "holds the card and dies first when VRAM runs out (raise it: notstrata setup q40, or the "
+                         "config's --vram-reserve-mib)")
 
         fam = models_root / "qwen4-35b-a3b"
         packs = sorted((fam / "strata").glob("pack-*")) if (fam / "strata").is_dir() else []
@@ -405,6 +533,16 @@ def inspect_model(
             lines.append(f"  [MISS] Qwen4 artifacts missing under {fam / 'strata'}")
             next_cmds.append("notstrata setup q40")
             failures += 1
+        # CPU-pairing note (warn-only, one line): the PCIe-heavier IQ3_S/IQ4 packs on a CPU without 3D V-Cache,
+        # where the --pcie-frac tuning surface tempts and was a measured no-win on text.
+        cpu_name = _cpu_model_name()
+        x3d = "x3d" in cpu_name.lower() or "3d v-cache" in cpu_name.lower()
+        iq34_packs = sorted({p.name for p in packs if "iq3_s" in p.name.lower() or "iq4" in p.name.lower()}
+                            | ({str(prefs.get("quant_tag"))} if (prefs or {}).get("quant_tag") in ("iq3_s", "iq4_xs", "iq4_nl") else set()))
+        if cpu_name and not x3d and iq34_packs:
+            lines.append(f"  [warn] {cpu_name} has no 3D V-Cache and the pack(s) {', '.join(iq34_packs)} are the "
+                         "PCIe-heavier IQ3_S/IQ4 builds — the --pcie-frac tuning surface exists (arch_options.pcie_frac) "
+                         "but was a measured no-win on text; leave it unless you re-measure")
 
         has_df2 = bool(fam.is_dir() and list((fam / "strata").glob("dflash2*.pack")))
         has_mtp = (fam / "strata" / "mtp-q4-rt" / "dense.txt").is_file()
@@ -420,7 +558,9 @@ def inspect_model(
             next_cmds.append("notstrata setup q40")
             failures += 1
 
-        conn = ((scan_data or {}).get("connectors") or [{}])[0].get("path")
+        conns = [c for c in (scan_data or {}).get("connectors", []) if c.get("path")]
+        q4_conns = [c for c in conns if "qwen4" in c["path"].lower()]
+        conn = q4_conns[0]["path"] if q4_conns else ((fam / "mmproj-F16.gguf").as_posix() if (fam / "mmproj-F16.gguf").is_file() else None)
         if conn:
             lines.append(f"  [ok] connector: {conn}")
         else:
@@ -431,8 +571,13 @@ def inspect_model(
         failures += piece_failures
 
     elif norm == "q38":
-        eng = terminal_dir / "qwen38-flash-next" / "strata"
-        if eng.is_file() and os.access(eng, os.X_OK):
+        _cands = (
+            (terminal_dir / "flash_next_windows_build" / "strata-qwen38fn.exe", terminal_dir / "qwen38-flash-next" / "strata-qwen38fn.exe")
+            if os.name == "nt"
+            else (terminal_dir / "qwen38-flash-next" / "strata-qwen38fn", terminal_dir / "qwen38-flash-next" / "strata")
+        )
+        eng = next((c for c in _cands if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), _cands[0])
+        if eng.is_file() and (os.name == "nt" or os.access(eng, os.X_OK)):
             lines.append(f"  [ok] engine: {eng}")
         else:
             lines.append(f"  [MISS] engine missing: {eng} — run: notstrata build")
@@ -448,17 +593,21 @@ def inspect_model(
 
         # the pack lives at the REPO ROOT (pack -> the pack store), not under terminal/ - the launcher's
         # ./pack/<name> args resolve against the repo root, and so must this check
-        pack_ok = (terminal_dir.parent / "pack" / "qwen38fn-ud31" / "native_experts.txt").is_file()
+        pack_ok = (terminal_dir.parent / "pack" / "qwen38fn-iq1s" / "native_experts.txt").is_file()
         if pack_ok:
-            lines.append("  [ok] pack/qwen38fn-ud31 present")
+            lines.append("  [ok] pack/qwen38fn-iq1s present")
         else:
-            lines.append("  [MISS] pack/qwen38fn-ud31 missing — run: notstrata pack")
+            lines.append("  [MISS] pack/qwen38fn-iq1s missing — run: notstrata pack")
             next_cmds.append("notstrata pack")
             failures += 1
 
         cands = [
             c for c in (scan_data or {}).get("candidates", [])
-            if c.get("complete") and c.get("serves_experts") and "flash" in (c.get("model_name") or "").lower()
+            if c.get("complete") and c.get("serves_experts") and (
+                "flash-next" in (c.get("model_name") or "").lower()
+                or "qwen3.8" in (c.get("dir") or "").lower()
+                or "qwen38" in (c.get("dir") or "").lower()
+            )
         ]
         if cands:
             lines.append(f"  [ok] Flash-Next candidate: {cands[0]['dir']}")
@@ -476,18 +625,32 @@ def inspect_model(
             next_cmds.append("notstrata models")
             failures += 1
 
-    elif norm == "ink":
-        ink_up = terminal_dir / "qwen38-flash-next" / "src" / "inkling2" / "strata-inkling"
-        eng = terminal_dir / "qwen38-flash-next" / "strata"
-        if (ink_up.is_file() and os.access(ink_up, os.X_OK)) or (eng.is_file() and os.access(eng, os.X_OK)):
+    elif norm == "inkling2mini":
+        _icands = (
+            (terminal_dir / "flash_next_windows_build" / "src" / "inkling2mini" / "strata-inkling2mini.exe",
+             terminal_dir / "qwen38-flash-next" / "src" / "inkling2mini" / "strata-inkling2mini.exe")
+            if os.name == "nt"
+            else (terminal_dir / "qwen38-flash-next" / "src" / "inkling2mini" / "strata-inkling2mini",
+                  terminal_dir / "qwen38-flash-next" / "src" / "inkling2mini" / "strata-inkling")
+        )
+        ink_up = next((c for c in _icands if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), _icands[0])
+        _ecands = (
+            (terminal_dir / "flash_next_windows_build" / "strata-qwen38fn.exe",
+             terminal_dir / "qwen38-flash-next" / "strata-qwen38fn.exe")
+            if os.name == "nt"
+            else (terminal_dir / "qwen38-flash-next" / "strata-qwen38fn",
+                  terminal_dir / "qwen38-flash-next" / "strata")
+        )
+        eng = next((c for c in _ecands if c.is_file() and (os.name == "nt" or os.access(c, os.X_OK))), _ecands[0])
+        if (ink_up.is_file() and (os.name == "nt" or os.access(ink_up, os.X_OK))) or (eng.is_file() and (os.name == "nt" or os.access(eng, os.X_OK))):
             lines.append(f"  [ok] ink engine: {ink_up if ink_up.is_file() else eng}")
         else:
             lines.append("  [MISS] ink engine missing — run: notstrata build")
             next_cmds.append("notstrata build")
             failures += 1
 
-        prefs = model_state.load_model_prefs("ink")
-        pfile = model_state.prefs_path("ink")
+        prefs = model_state.load_model_prefs("inkling2mini")
+        pfile = model_state.prefs_path("inkling2mini")
         if prefs:
             lines.append(f"  [ok] setup state: {pfile}")
         else:
@@ -519,6 +682,7 @@ def run_doctor(
     terminal_dir: Path,
     repo_root: Path,
     model: str | None = None,
+    include_windows_scheduler: bool | None = None,
 ) -> tuple[str, int]:
     """Run shared + model-scoped checks and emit single actionable `next:` line."""
     all_lines: list[str] = [f"models root: {models_root}"]
@@ -529,6 +693,18 @@ def run_doctor(
     all_lines.extend(shared_lines)
     next_queue.extend(shared_next)
     failures += shared_fail
+
+    if sys.platform == "win32" if include_windows_scheduler is None else include_windows_scheduler:
+        from strata_control import windows_scheduler
+
+        all_lines.extend(
+            windows_scheduler.format_windows_scheduler_lines(windows_scheduler.audit_windows_scheduler())
+        )
+        from strata_control import windows_wddm_doctor
+
+        all_lines.extend(
+            windows_wddm_doctor.format_windows_wddm_lines(windows_wddm_doctor.audit_windows_wddm())
+        )
 
     scan_data = _scan_models_json(terminal_dir, models_root) if models_root.is_dir() else None
     targets = [model_state.normalize_model(model)] if model else list(model_state.SUPPORTED_MODELS)
@@ -552,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--models", required=True, type=Path)
     ap.add_argument("--model", default=None, help=f"Model to check ({', '.join(model_state.SUPPORTED_MODELS)}); omit for all")
     ap.add_argument("--repo-root", default=None, type=Path)
+    ap.add_argument("--windows-scheduler", action="store_true", help="Include Windows scheduler & OS-hygiene audit")
     args = ap.parse_args(argv)
 
     terminal_dir = Path(__file__).resolve().parents[1]
@@ -562,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
             terminal_dir=terminal_dir,
             repo_root=repo_root,
             model=args.model,
+            include_windows_scheduler=True if args.windows_scheduler else None,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

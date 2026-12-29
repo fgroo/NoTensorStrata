@@ -1,78 +1,113 @@
 {
-  "exe": "./qwen38-flash-next/strata",
-  "args": [
-    "--pack",
-    "./pack/qwen38fn-ud31",
-    "--native",
-    "__MODELS_ROOT__/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
-    "--prefill",
-    "auto",
-    "--mtp",
-    "./pack/mtp-rt-final",
-    "--spec",
-    "6",
-    "--spec-min-p",
-    "0.4",
-    "--expert-cache",
-    "4000",
-    "--expert-cache-per-layer",
-    "--expert-profile",
-    "data/expert-profile-ud31.bin",
-    "--max-context",
-    "140000",
-    "--kv",
-    "fp16",
-    "--pcie-frac",
-    "0.30",
-    "--prompt-cache-tail",
-    "--conversation-cache-mib",
-    "6144",
-    "--conversation-cache-min-tokens",
-    "1024",
-    "--conversation-spill-persist",
-    "--mtp-draft-vocab",
-    "data/draft_vocab_latin.bin"
-  ],
-  "cwd": ".",
-  "tokenizer": "tokenizer-sharp-q38fn",
-  "model_name": "swift-ud31-strata",
-  "log": "logs/strata-ud31-serve.log",
-  "lib_dirs": [],
-  "video": {
+  "schema_version": 2,
+  "identity": {
+    "family": "qwen38fn",
+    "architecture": "moe_ple_gdn_qsa",
+    "variant": "256k",
+    "model_name": "qwen3.8-flash-next",
+    "description": "Qwen3.8 Flash-Next MoE (PLE + GDN + QSA), 256K context preset",
+    "exe": "qwen38-flash-next/strata-qwen38fn",
+    "cwd": ".",
+    "tokenizer": "models/qwen38fn/tokenizer",
+    "log": "logs/strata-qwen38fn-serve.log",
+    "backend": "hip",
+    "port": 23420,
+    "lib_dirs": []
+  },
+  "paths": {
+    "model": "__MODELS_ROOT__/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf",
+    "pack": "./pack/qwen38fn-iq1s",
+    "ple_gguf": null,
+    "expert_profile": "data/expert-profile.bin"
+  },
+  "context": {
+    "max_tokens": 262144,
+    "kv_format": "nvfp4",
+    "kv_resident_tokens": 32768,
+    "elastic": null,
+    "kv_init_tokens": null,
+    "vram_reserve_mib": 2048,
+    "prompt_cache": {
+      "every_tokens": null,
+      "tail": true,
+      "conversation_min_tokens": 1024,
+      "conversation_slots": null,
+      "conversation_mib": 6144,
+      "conversation_spill_persist": true
+    }
+  },
+  "arch_options": {
+    "kind": "moe_ple_gdn_qsa",
+    "ple_io": "mmap",
+    "expert_cache": "auto",
+    "expert_cache_per_layer": false,
+    "prefill": "auto",
+    "pcie_frac": 0,
+    "loop": null
+  },
+  "draft": {
+    "mode": "mtp",
     "enabled": true,
-    "mode": "auto",
-    "fps": 2.0,
-    "max_pairs": 64,
-    "tokens_per_pair": 256
+    "model": "./pack/qwen38fn-mtp-q2_0",
+    "tap": null,
+    "fallback": null,
+    "vocab": "data/draft_vocab_latin.bin",
+    "spec_len": 6,
+    "spec_min_p": 0.4,
+    "confidence": null,
+    "temp": null,
+    "survival_thresh": null,
+    "auto_solo": null
   },
-  "backend": "hip",
-  "port": 23420,
-  "reasoning_loop_recovery": "recover",
-  "reasoning_close_retry": true,
-  "sampling": {
-    "temperature": 1.0,
-    "top_p": 0.95,
-    "top_k": 20,
-    "min_p": 0.0,
-    "presence_penalty": 0.0,
-    "repetition_penalty": 1.0
+  "media": {
+    "vision_mode": "off",
+    "mmproj": null,
+    "pack": null,
+    "exe": null,
+    "cpu_exe": null,
+    "elastic": null,
+    "elastic_mib": null,
+    "elastic_idle_s": null,
+    "max_tokens": null,
+    "threads": null,
+    "video": {
+      "enabled": true,
+      "mode": "auto",
+      "fps": 2.0,
+      "long_edge": null,
+      "max_frames": null,
+      "max_pairs": 64,
+      "tokens_per_pair": 256
+    }
   },
-  "sampling_off": {
-    "temperature": 0.7,
-    "top_p": 0.8,
-    "top_k": 20,
-    "min_p": 0.0,
-    "presence_penalty": 1.5,
-    "repetition_penalty": 1.0
+  "serve": {
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "sampling_off": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 1.5,
+      "repetition_penalty": 1.0
+    },
+    "reasoning_effort": null,
+    "reasoning_effort_map": null,
+    "reasoning_budget_tokens": null,
+    "reasoning_loop_recovery": "recover",
+    "reasoning_close_retry": true,
+    "content_loop_recovery": "stop",
+    "no_think_switch": null,
+    "think_end": null,
+    "effort_position": null,
+    "fit_max_tokens": true,
+    "answer_room": true
   },
-  "fit_max_tokens": true,
-  "content_loop_recovery": "stop",
-  "answer_room": true,
-  "env": {
-    "STRATA_SPEC_PCUM": "1",
-    "STRATA_LOOKUP_CAP_T": "3",
-    "STRATA_B6_MMVQ_ROWS": "1",
-    "STRATA_PREFILL_EQUAL": "0"
-  },
-  "_comment_native": "23.12.: for the q38 family the launcher substitutes __MODELS_ROOT__ with the FAMILY dir (models/qwen3.8-flash-next) - so the preset names only the shard (abrel F1/F4: the old unsloth-ud31 path, then a doubled family segment, both dead at startup)"
+  "env": {}
 }

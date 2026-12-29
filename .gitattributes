@@ -39,7 +39,7 @@ engine/third_party/strata-llama/** text eol=lf
 # (terminal/tools/test_te_tokenizer.py: a CR at a line end made every merge unknown on a Windows checkout); never convert its line endings
 terminal/tools/image/gate/data/** -text
 
-tokenizer-qwen4/** -text
+models/qwen4/tokenizer/** -text
 
 # TheRock source patches are SHA-256 verified and must stay LF-only everywhere
 *.patch text eol=lf

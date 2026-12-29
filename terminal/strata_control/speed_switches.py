@@ -67,7 +67,7 @@ SWITCHES: tuple[Switch, ...] = (
            choice_note="Lower numbers skip more parts and are faster; answers can change more. Only 7 has been measured.",
            choice_sets="set 7 to turn it on, or 1 to 9 to choose how much is skipped"),
     # Inkling-2-Mini opt-in router tail skip (lane TAILSKIP, owner 2026-11-26): two presets, both OFF by default and never the default.  `strata launch --turbo` and
-    # `--turbo-max` write STRATA_INK_TAIL_SKIP=turbo / turbo-max, the engine expands the names (engine/src/inkling2/cuda/ink_tail_skip.cuh).  Terminal only.
+    # `--turbo-max` write STRATA_INK_TAIL_SKIP=turbo / turbo-max, the engine expands the names (engine/src/inkling2mini/cuda/ink_tail_skip.cuh).  Terminal only.
     # turbo: Pass 2 only, about 3 % of the expert reads skipped, KL about 1e-3.  turbo-max: about 16 % skipped, KL about 1.3e-2.  docs/INKLING_TURBO.md.
     Switch("inkling_turbo", "Inkling: skip rarely used experts (turbo)",
            "Faster answers on Inkling-2-Mini: experts that matter least for a word are not read. Answers differ slightly from exact. Off by default.",

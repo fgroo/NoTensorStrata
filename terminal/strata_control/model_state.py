@@ -10,7 +10,7 @@ from typing import Any
 
 from strata_control import atomic
 
-SUPPORTED_MODELS = ("q40", "q38", "ink", "glimmer15", "nemochonk")
+SUPPORTED_MODELS = ("q40", "q38", "inkling2mini", "glimmer15", "nemochonk")
 
 _ALIASES = {
     "q4": "q40",
@@ -25,11 +25,12 @@ _ALIASES = {
     "qwen38": "q38",
     "flash-next": "q38",
     "qwen4exp": "q38",
-    "ink": "ink",
-    "ink-fast": "ink",
-    "inkling": "ink",
-    "inkling2": "ink",
-    "inkling-2-mini": "ink",
+    "inkling2mini": "inkling2mini",
+    "ink": "inkling2mini",
+    "ink-fast": "inkling2mini",
+    "inkling": "inkling2mini",
+    "inkling2": "inkling2mini",
+    "inkling-2-mini": "inkling2mini",
     "glimmer15": "glimmer15",
     "glimmer1.5": "glimmer15",
     "glimmer": "glimmer15",
@@ -43,11 +44,13 @@ _ALIASES = {
 }
 
 #: The context token a launcher preset carries after the family's name (`q40-512k`, `nemochonk_1M`, either case; the plain
-#: preset has none).  The family is the word before it - the launcher's own spellings, nothing else.
+#: preset has none).  The family is the word before it - the launcher's own spellings, nothing else.  A model variant is spelled
+#: the same way (`nemochonk-trunk-mx`, `nemochonk-iq3xxs-mx-prior`: the experimental packs) but is no context - it only names
+#: the family's preset here (one setup JSON per family); ENGINE_FAMILIES' `variants` stays the context table alone.
 _PRESET_SUFFIX = {
     "q40": r"(256k|512k|1m|1024k|262144|524288|1048576)?",
     "glimmer15": r"(32k|128k|32768|131072)?",              # 512K / 1M are refused: every KV cell stays in VRAM (no RAM streaming)
-    "nemochonk": r"(128k|512k|1m|1024k|131072|524288|1048576)?",
+    "nemochonk": r"(128k|512k|1m|1024k|131072|524288|1048576|trunk-mx|iq3xxs-mx-prior)?",   # the last two: model variants, not context
 }
 
 #: Where the two engine families' model files lie by default (the templates' placeholders resolve here unless the setup
@@ -74,26 +77,27 @@ def _default_models_root() -> str:
 DEFAULT_MODELS_ROOT = _default_models_root()
 
 #: The two engine families the launcher serves from their own binary (not the Qwen engines): Muse Glimmer 1.5 (`strata-glimmer`,
-#: engine/src/glimmer) and Mistral 5 NemoChonk-Nano (`strata-nemochonk`, the ncx runtime of engine/src/nemochonk).  Both speak the
+#: engine/src/glimmer15) and Mistral 5 NemoChonk-Nano (`strata-nemochonk`, the ncx runtime of engine/src/nemochonk).  Both speak the
 #: stdio line protocol, both run their vision encoder in-process (no Qwen-style reader block).  One table for `setup`, `doctor`
 #: and the launcher's derivation layer: `paths` is the setup JSON's key -> (the template's placeholder, the engine's flag,
 #: the file under the models root); `variants` the config-variant suffix -> context (the plain preset first); `tuning_env` /
 #: `tuning_file` a rocBLAS table the launcher adds to the config's env only while the file exists; `never_env` keys the
 #: launcher never writes (a known regression).  `kv_env`: the families whose engine takes its KV format from an environment
-#: variable instead of a flag (nemochonk: NCX_KV_TYPE); `kv_formats` empty: the engine keeps its own default.
+#: variable instead of a flag (nemochonk: STRATA_NEMOCHONK_KV_TYPE, expanded to legacy NCX_KV_TYPE); `kv_formats` empty: the engine keeps its own default.
 ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
     "glimmer15": {
         "label": "Muse Glimmer 1.5 30B (fq4)",
-        "engine": "strata-glimmer",
+        "engine": "strata-glimmer15",
         "engine_env": "NOTENSOR_GLIMMER_ENGINE",
-        "engine_rel": "glimmer/strata-glimmer",                 # under terminal/
+        "engine_rel": "glimmer/strata-glimmer15",               # under terminal/
+        "engine_rel_compat": "glimmer/strata-glimmer",
         "sibling_rel": None,
         "build_cmd": "notstrata build-glimmer",
         "build_hint": "notstrata build-glimmer (cmake -S ../engine -B glimmer -DSTRATA_BUILD_MUSE_GLIMMER=ON ... from terminal/)",
         "port": 23420,
         "ctx_flag": "--capacity",
         "model_name": "muse-glimmer-1.5-30b-fq4",
-        "tokenizer": "tokenizer-glimmer15",
+        "tokenizer": "models/glimmer15/tokenizer",
         "kv_default": "q4_0",
         "kv_formats": ("fp16", "q8_0", "q5_0", "q4_0"),
         "kv_note": "the engine's own --kv: fp16 | q8_0 | q5_0 | q4_0 (q4_0 is the preset)",
@@ -113,7 +117,7 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         # IQ2_XXS (33.4/29.8 tok/s solo) is faster still but stays out of the default until its quality gate runs.
         "target": ("__GLIMMER_TARGET__", "--model", "muse-glimmer15-int4/fq4-hybrid/target-hybrid.fq4.json"),
             "draft": ("__GLIMMER_DRAFT__", "--draft", "muse-glimmer15-int4/fq4/drafter.fq4.json"),
-            "mmproj": ("__GLIMMER_MMPPROJ__", "--mmproj", "muse-glimmer15/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"),
+            "mmproj": ("__GLIMMER_MMPROJ__", "--mmproj", "muse-glimmer15/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"),
         },
         "variants": {"": 32_768, "-128k": 131_072},
     },
@@ -128,16 +132,16 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         "port": 23420,
         "ctx_flag": "--ctx",
         "model_name": "nemochonk-nano-95b-a7b-ultra",
-        "tokenizer": "tokenizer-nemochonk",
+        "tokenizer": "models/nemochonk/tokenizer",
         # The pack was trained with an FP8 KV cache (tokenizer/params.json: dsa.fp8_kv_cache = true): E4M3 with one power-of-two
         # scale per 128 values, per Mistral's vLLM reference; the experts are the MXFP4-fake-quant part.  The ncx runtime has no
-        # FP8 KV: bf16 | q8_0 | q4_0 (ncx_main.cu:409-412).  q8_0 keeps the trained width at half of bf16's bytes but is another
+        # FP8 KV: bf16 | q8_0 | q4_0 (nemochonk_main.cu:409-412).  q8_0 keeps the trained width at half of bf16's bytes but is another
         # format (int8, FP16 block scale of 32, no power-of-two scale); q4_0 is below the trained width.  The faithful format
         # (FP8) is not implemented in this engine.
         "kv_default": "q8_0",
         "kv_formats": ("q8_0", "q4_0", "bf16"),
-        "kv_env": "NCX_KV_TYPE",
-        "kv_note": "the engine's NCX_KV_TYPE: q8_0 | q4_0 | bf16 (q8_0 is the preset: the trained width, 8-bit; the trained format itself, FP8, is not implemented)",
+        "kv_env": "STRATA_NEMOCHONK_KV_TYPE",
+        "kv_note": "the engine's STRATA_NEMOCHONK_KV_TYPE (legacy NCX_KV_TYPE): q8_0 | q4_0 | bf16 (q8_0 is the preset: the trained width, 8-bit; the trained format itself, FP8, is not implemented)",
         "drafter_key": "dmtp5",
         "vision_key": "vision_pack",                       # the file; "vision" (cpu | off) is the switch - one JSON, two keys
         "vision_flags": ("--vision", "--vision-mode"),
@@ -159,7 +163,8 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
 def normalize_model(name: str) -> str:
     """Map launcher/model spelling onto a canonical isolation key (`q40`, `q38`, `ink`, `glimmer15`, `nemochonk`).  The presets
     carry their context as a token after the name (q40-512k, q40_1M, glimmer15-128k, nemochonk-512k - the launcher's spelling,
-    either case): the family is the word before it.  A token the family has no preset for (glimmer15-512k) stays unknown here -
+    either case): the family is the word before it; a model variant (nemochonk-trunk-mx) the same way.  A token the family has
+    no preset for (glimmer15-512k) stays unknown here -
     the launcher's own parser refuses it with the reason."""
     key = (name or "").strip().lower()
     for fam, suffix in _PRESET_SUFFIX.items():
@@ -170,11 +175,26 @@ def normalize_model(name: str) -> str:
 
 
 def state_dir() -> Path:
-    """Directory holding per-model setup files (respects `NOTENSOR_STATE_DIR`)."""
+    """Directory holding per-model setup files (respects `NOTENSOR_STATE_DIR`; defaults to `~/.notensor` / `%USERPROFILE%\\.notensor`)."""
     override = os.environ.get("NOTENSOR_STATE_DIR", "").strip()
     if override:
         return Path(override).expanduser()
     return Path.home() / ".notensor"
+
+
+def logs_dir() -> Path:
+    """Engine & launcher logs under `state_dir()/logs`."""
+    return state_dir() / "logs"
+
+
+def cache_dir() -> Path:
+    """Autotune / reusable caches under `state_dir()/cache`."""
+    return state_dir() / "cache"
+
+
+def tmp_dir() -> Path:
+    """Ephemeral launcher scratch / derived configs under `state_dir()/tmp` (avoids `/tmp` scatter)."""
+    return state_dir() / "tmp"
 
 
 def prefs_path(model: str) -> Path:
@@ -194,6 +214,8 @@ def load_model_prefs(model: str) -> dict[str, Any] | None:
     candidates = [prefs_path(norm)]
     if norm == "q40":
         candidates.append(legacy_q4_prefs_path())
+    elif norm == "inkling2mini":
+        candidates.append(state_dir() / "ink-setup.json")
     for cand in candidates:
         if cand.is_file():
             try:

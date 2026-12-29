@@ -15,12 +15,29 @@ namespace strata::core {
 /// The reader's room, the same number as the server's VISION_RESERVE_MIB (serve/server.py) and the reader's elastic_mib.
 inline constexpr int kReaderRoomMib = 2048;
 
+/// Minimum always-free VRAM floor (MiB) kept beside the armed picture-reader pad when
+/// `--vram-reserve-mib` is enforced as the TOTAL headroom cap (`vision_pad` counts inside it).
+inline constexpr int kVisionPadDesktopFloorMib = 512;
+
 /// The VRAM reserve the expert cache is sized with.  `vision`: the engine serves pictures (--vision); `vram_elastic`: the cache was
 /// asked to give the reader its room on demand (--vram-elastic); `ram_copy_mode`: the resident RAM mode, in which the cache refuses
 /// to resize.  Only all three together raise the reserve, and never above what was asked when that is larger.
 inline int reader_room_reserve_mib(int reserve_mib, bool vision, bool vram_elastic, bool ram_copy_mode) {
     if (vision && vram_elastic && ram_copy_mode && reserve_mib < kReaderRoomMib) return kReaderRoomMib;
     return reserve_mib;
+}
+
+/// Free-VRAM reserve (MiB) kept beside an already-allocated `vision_pad` (`pad_mib` MiB).
+/// `--vram-reserve-mib` is the TOTAL headroom cap (pad + free VRAM), so when `vision_pad` is
+/// armed we carve `pad_mib` out of `total_reserve_mib` while retaining at least `floor_mib`
+/// (capped at `total_reserve_mib` when the caller explicitly asked for less) so a tiny reserve
+/// paired with a large pad never drops the card to 0 MiB free when the reader spawns.
+inline int effective_reserve_after_vision_pad_mib(int total_reserve_mib, int pad_mib,
+                                                  int floor_mib = kVisionPadDesktopFloorMib) noexcept {
+    if (pad_mib <= 0) return total_reserve_mib;
+    const int floor = total_reserve_mib < floor_mib ? total_reserve_mib : floor_mib;
+    const int rem = total_reserve_mib - pad_mib;
+    return rem > floor ? rem : floor;
 }
 
 }  // namespace strata::core

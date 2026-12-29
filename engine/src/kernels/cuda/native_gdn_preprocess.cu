@@ -23,6 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/kernels/native_gdn_preprocess.hpp"
+#include "../../../../primitives/attn/gdn_gdp/gdn_gdp.hpp"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstddef>
@@ -48,7 +49,7 @@ __device__ __forceinline__ float norm_sum(float value, float* sums) {
     value = lane < 8 ? sums[lane] : 0.0f;
     return warp_sum(value);
 }
-__device__ __forceinline__ float sigmoid(float value) { return 1.0f / (1.0f + expf(-value)); }
+__device__ __forceinline__ float sigmoid(float value) { return strata::primitives::gdn_gdp::sigmoid_f32(value); }
 
 __global__ void conv_silu(float* __restrict__ history, const float* __restrict__ input,
                            const float* __restrict__ weights, float* __restrict__ raw_output,
@@ -56,13 +57,11 @@ __global__ void conv_silu(float* __restrict__ history, const float* __restrict__
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= channels) return;
     float values[4] = {history[c * 3], history[c * 3 + 1], history[c * 3 + 2], input[c]};
-    float sum = 0.0f;
-#pragma unroll
-    for (int tap = 0; tap < 4; ++tap) sum += values[tap] * weights[c * 4 + tap];
     // The native SSM kernel adds its zero bias even when there is no bias input.
-    sum = __fadd_rn(sum, 0.0f);
+    const float sum = strata::primitives::gdn_gdp::conv_step_elem(
+        values, values[3], weights + c * 4, 4, /*zero_bias_rn=*/true, /*apply_silu=*/false);
     raw_output[c] = sum;
-    silu_output[c] = sum / (1.0f + expf(-sum));
+    silu_output[c] = strata::primitives::gdn_gdp::silu_f32(sum);
 #pragma unroll
     for (int tap = 0; tap < 3; ++tap) history[c * 3 + tap] = values[tap + 1];
 }
@@ -75,25 +74,30 @@ __global__ void l2_norm(float* input, float epsilon, float scale_after) {
     if (col < S) partial += value * value;
     __shared__ float sums[32];
     partial = norm_sum(partial, sums);
-    const float scale = rsqrtf(partial / S + epsilon);
+    const float scale = strata::primitives::gdn_gdp::l2_norm_inv_f32(
+        partial, S, epsilon, strata::primitives::gdn_gdp::NormMode::MeanEpsScaled);
     if (col < S) {
         // Preserve the FP32 store boundary between RMSNorm and ggml_scale.
-        const float normalized = __fmul_rn(scale, value);
-        input[col] = __fmaf_rn(normalized, scale_after, 0.0f);
+        const float normalized = strata::primitives::gdn_gdp::f32_mul_rn(scale, value);
+        input[col] = strata::primitives::gdn_gdp::f32_fma(normalized, scale_after, 0.0f);
     }
 }
 
 __global__ void beta_sigmoid(float* beta, int count) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) beta[i] = sigmoid(beta[i]);
+    if (i < count) beta[i] = strata::primitives::gdn_gdp::compute_beta(beta[i], /*safe_clamp=*/false);
 }
 __global__ void gate_softplus(const float* __restrict__ alpha, const float* __restrict__ dt,
                                const float* __restrict__ ssm_a, float* __restrict__ gate, int count) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
-    const float value = __fadd_rn(alpha[i], dt[i]);
-    const float softplus = value > 20.0f ? value : log1pf(expf(value));   // 1 + e^v loses e^v below ~1e-7
-    gate[i] = softplus * ssm_a[i];
+    constexpr strata::primitives::gdn_gdp::GdnGdpConfig kGateCfg = []() constexpr {
+        strata::primitives::gdn_gdp::GdnGdpConfig c{};
+        c.a_param_mode = strata::primitives::gdn_gdp::AParamMode::RawNegative;
+        c.has_decay_clamp = false;
+        return c;
+    }();
+    gate[i] = strata::primitives::gdn_gdp::compute_gate_log(alpha[i], dt[i], ssm_a[i], kGateCfg);
 }
 
 __global__ void out_norm(const float* __restrict__ input, const float* __restrict__ z,
@@ -105,11 +109,14 @@ __global__ void out_norm(const float* __restrict__ input, const float* __restric
     if (col < S) partial += value * value;
     __shared__ float sums[32];
     partial = norm_sum(partial, sums);
-    const float scale = rsqrtf(partial / S + epsilon);
+    const float scale = strata::primitives::gdn_gdp::inv_sqrt_pos(partial / S + epsilon);
     if (col < S) {
         // RMSNorm+gamma is one pinned fused operator, followed by sigmoid*mul.
-        const float weighted = __fmul_rn(__fmul_rn(scale, value), gamma[col]);
-        output[offset + col] = weighted * sigmoid(z[offset + col]);
+        const float weighted = strata::primitives::gdn_gdp::f32_mul_rn(
+            strata::primitives::gdn_gdp::f32_mul_rn(scale, value), gamma[col]);
+        output[offset + col] = weighted
+                               * strata::primitives::gdn_gdp::apply_out_gate_act(
+                                   z[offset + col], strata::primitives::gdn_gdp::OutGateAct::Sigmoid);
     }
 }
 
@@ -160,7 +167,7 @@ void native_gdn_conv_silu(float* history, const float* input, const float* weigh
 void native_gdn_l2_norm(float* input, int64_t rows, int64_t cols, float epsilon, void* stream) {
     norm_geometry(rows, cols, epsilon, stream);
     valid({input, size_t(rows) * S * sizeof(float)});
-    l2_norm<<<unsigned(rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(input, epsilon / S, 1.0f / sqrtf(float(S)));
+    l2_norm<<<unsigned(rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(input, epsilon, 1.0f / sqrtf(float(S)));
     check_launch();
 }
 void native_gdn_beta_gate(float* beta, int64_t heads, void* stream) {

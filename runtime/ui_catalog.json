@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "brand": "NoTensorStrata",
+  "repo": "fgroo/NoTensorStrata",
+  "presets": {
+    "balanced": {
+      "label": "Balanced",
+      "desc": "Uses model_profiles.recommend_family_env() defaults",
+      "env": {},
+      "by_model": {}
+    },
+    "fast_prefill": {
+      "label": "Fast Prefill",
+      "desc": "Peak prompt throughput (model-scoped sdot4)",
+      "env": {},
+      "by_model": {
+        "q40": {
+          "STRATA_RDNA2_SDOT4_DENSE": "256"
+        },
+        "q38": {
+          "STRATA_RDNA2_SDOT4_DENSE": "256"
+        },
+        "glimmer15": {
+          "STRATA_GLIMMER_W8_SDOT4": "256"
+        },
+        "nemochonk": {
+          "STRATA_NEMOCHONK_R2_SDOT4": "3"
+        }
+      }
+    },
+    "long_context": {
+      "label": "Long Context",
+      "desc": "Memory-efficient KV + precapture for large prompts",
+      "env": {},
+      "by_model": {
+        "q40": {
+          "STRATA_VERIFY_PRECAPTURE": "1"
+        },
+        "q38": {
+          "STRATA_VERIFY_PRECAPTURE": "1"
+        }
+      }
+    },
+    "strict_parity": {
+      "label": "Strict Parity",
+      "desc": "Reference path (disables sdot4 dense and prompt FP16 I/O)",
+      "env": {},
+      "by_model": {
+        "q40": {
+          "STRATA_RDNA2_SDOT4_DENSE": "0",
+          "STRATA_HIP_PROMPT_F16": "0"
+        },
+        "q38": {
+          "STRATA_RDNA2_SDOT4_DENSE": "0",
+          "STRATA_HIP_PROMPT_F16": "0"
+        },
+        "glimmer15": {
+          "STRATA_GLIMMER_W8_SDOT4": "0"
+        },
+        "nemochonk": {
+          "STRATA_NEMOCHONK_R2_SDOT4": "0",
+          "STRATA_GEMM_HIP_PROMPT_F16": "0"
+        },
+        "inkling2mini": {
+          "STRATA_GEMM_HIP_PROMPT_F16": "0"
+        }
+      }
+    }
+  },
+  "models": [
+    {
+      "id": "q40",
+      "name": "Qwen4-35B-A3B",
+      "short": "QWEN4 · 35B",
+      "vendor": "Qwen · Capybara Plush (Q4 Hoodie + Yuzu)",
+      "accent": "#eb6b34",
+      "engine": "strata-qwen4",
+      "engine_rel": "terminal/qwen4_lite/strata-qwen4",
+      "win_engine_rel": "terminal/qwen4_lite_windows_build/strata-qwen4.exe",
+      "notes": "GSQ3XXS · DFlash2 · nvfp4 KV",
+      "default_kv": "nvfp4",
+      "default_ctx": 262144,
+      "default_kv_resident": 32768,
+      "default_reserve_mib": 2048,
+      "default_drafter": "dflash2",
+      "kv_choices": [
+        "nvfp4",
+        "fp16",
+        "q8_0"
+      ],
+      "vram": "14.2 GiB",
+      "speed_hint": "L: 2,243–2,374 / 111–128 · W: 2,134–2,505 / 106–136",
+      "mascot_file": "q40.png",
+      "mascot_caption": "Qwen Capybara Plush · Ember Q4 Hoodie + Yuzu",
+      "uses_engram": true,
+      "engram_label": "BF16 engram (all Qwen4 quants, any lab)",
+      "layout_format": "pack-* + trunk40-*.gguf + BF16 engram",
+      "relayout_tool": "qwen4_split_gguf.py + dflash2_pack / mtp_qwen4_rt",
+      "example_files": "pack-iq3_xxs/ · trunk40-iq3_xxs.gguf · dflash2",
+      "pills": [
+        "pack/dense.bin",
+        "trunk40-*.gguf",
+        "dflash2 / mtp-rt/",
+        "BF16 engram"
+      ]
+    },
+    {
+      "id": "q38",
+      "name": "Qwen3.8-Flash-Next",
+      "short": "QWEN3.8 · FN",
+      "vendor": "Qwen · Capybara Plush (Varsity + Glasses)",
+      "accent": "#35d494",
+      "engine": "strata-qwen38fn",
+      "engine_rel": "terminal/qwen38-flash-next/strata-qwen38fn",
+      "win_engine_rel": "terminal/flash_next_windows_build/strata-qwen38fn.exe",
+      "notes": "UD-IQ1_S · Q8_0 engram · MTP · 256K",
+      "default_kv": "nvfp4",
+      "default_ctx": 262144,
+      "default_kv_resident": 32768,
+      "default_reserve_mib": 2048,
+      "default_drafter": "mtp",
+      "kv_choices": [
+        "nvfp4",
+        "fp16",
+        "q8_0"
+      ],
+      "vram": "15.2 GiB",
+      "speed_hint": "L: 927–1,134 / 52–53 · W: 1,017–1,100 / 63–72 (NVMe)",
+      "mascot_file": "q38.png",
+      "mascot_caption": "Qwen Capybara Plush · Mint Varsity + Glasses",
+      "uses_engram": true,
+      "engram_label": "Q8_0 engram (all Qwen3.8-FN quants)",
+      "layout_format": "pack-* + trunk*.gguf + Q8_0 engram",
+      "relayout_tool": "q38 split + dflash2_pack / mtp_rt",
+      "example_files": "pack-* · UD-IQ1_S · Q8_0 engram · MTP",
+      "pills": [
+        "pack/dense.bin",
+        "trunk*.gguf",
+        "mtp-rt/",
+        "Q8_0 engram"
+      ]
+    },
+    {
+      "id": "glimmer15",
+      "name": "Muse Glimmer 1.5 30B",
+      "short": "GLIMMER 1.5",
+      "vendor": "Meta Muse · Plush Mascot",
+      "accent": "#9e8ef7",
+      "engine": "strata-glimmer15",
+      "engine_rel": "terminal/glimmer/strata-glimmer15",
+      "win_engine_rel": "terminal/glimmer_windows_build/strata-glimmer15.exe",
+      "notes": "FQ4-hybrid / IQ2_XXS · DFlash · q4_0 KV",
+      "default_kv": "q4_0",
+      "default_ctx": 32768,
+      "default_kv_resident": 0,
+      "default_reserve_mib": 2048,
+      "default_drafter": "on",
+      "kv_choices": [
+        "q4_0",
+        "fp16"
+      ],
+      "vram": "10.9–14.9 GiB",
+      "speed_hint": "L: 288–451 / 21–28 · W: 320–470 / 22–24 (IQ2)",
+      "mascot_file": "glimmer15.png",
+      "mascot_caption": "Meta Muse Plush",
+      "uses_engram": false,
+      "engram_label": "Not used (ple_gguf: null)",
+      "layout_format": "FQ4_256 / FQ4-hybrid JSON+BIN or GGUF",
+      "relayout_tool": "glimmer_lean_quant.py · build_glimmer_hybrid.py",
+      "example_files": "target-hybrid.fq4.json · drafter.fq4.json · IQ2_XXS.gguf",
+      "pills": [
+        "target*.fq4.json",
+        "*.fq4bin",
+        "drafter*.fq4.json",
+        "or IQ2_XXS.gguf"
+      ]
+    },
+    {
+      "id": "nemochonk",
+      "name": "NemoChonk-Nano",
+      "short": "NEMOCHONK",
+      "vendor": "Mistral · M5 Pixel Cat",
+      "accent": "#ff8205",
+      "engine": "strata-nemochonk",
+      "engine_rel": "terminal/nemochonk/strata-nemochonk",
+      "win_engine_rel": "terminal/nemochonk_windows_build/strata-nemochonk.exe",
+      "notes": "Ultra-MX / IQ3_XXS · DMTP-5",
+      "default_kv": "q8_0",
+      "default_ctx": 131072,
+      "default_kv_resident": 0,
+      "default_reserve_mib": 2048,
+      "default_drafter": "on",
+      "kv_choices": [
+        "q8_0",
+        "q4_0",
+        "bf16"
+      ],
+      "vram": "14.4 GiB",
+      "speed_hint": "L: 771–966 / 63–65 · W: 910–947 / 37–40 (MX)",
+      "mascot_file": "nemochonk.png",
+      "mascot_caption": "Mistral Pixel Cat Mug",
+      "uses_engram": false,
+      "engram_label": "Not used (ple_gguf: null)",
+      "layout_format": "MXFP4 .strata (Ultra-trunk-MX) or GSQ-RCO GGUF",
+      "relayout_tool": "repack_nemochonk_trunk.py --config MX",
+      "example_files": "Ultra-trunk-MX.strata · DMTP5.strata · GSQ-RCO-IQ3_XXS.gguf",
+      "pills": [
+        "Ultra-trunk-MX.strata",
+        "DMTP5.strata",
+        "Vision.strata",
+        "or GSQ-RCO.gguf"
+      ]
+    },
+    {
+      "id": "inkling2mini",
+      "name": "Inkling-2-Mini",
+      "short": "INKLING-2",
+      "vendor": "Thinking Machines · Mira Murati",
+      "accent": "#88a8c4",
+      "engine": "strata-inkling2mini",
+      "engine_rel": "terminal/qwen38-flash-next/src/inkling2mini/strata-inkling2mini",
+      "win_engine_rel": "terminal/flash_next_windows_build/src/inkling2mini/strata-inkling2mini.exe",
+      "notes": "Unified · DFlash2 / DSpark (opt)",
+      "default_kv": "fp16",
+      "default_ctx": 32768,
+      "default_kv_resident": 0,
+      "default_reserve_mib": 2048,
+      "default_drafter": "on",
+      "kv_choices": [
+        "fp16",
+        "q8_0"
+      ],
+      "vram": "~14 GiB cap",
+      "speed_hint": "L: 397–471 / 43–65 · W: 433–474 / 45–53 (DF2)",
+      "mascot_file": "inkling2mini.png",
+      "mascot_caption": "CEO Portrait (no official mascot)",
+      "uses_engram": false,
+      "engram_label": "Not used (ple_gguf: null)",
+      "layout_format": "Direct single GGUF (no split/pack)",
+      "relayout_tool": "Direct GGUF (opt: dflash2 / dspark extract)",
+      "example_files": "inkling-2-Mini-UD-IQ1_S.gguf · GSQ-RCO-IQ3_S.gguf",
+      "pills": [
+        "UD-IQ1_S.gguf",
+        "GSQ-RCO-IQ3_S.gguf",
+        "dflash2 / dspark",
+        "no pack needed"
+      ]
+    }
+  ]
+}

@@ -123,8 +123,10 @@ def _manifest_tags() -> dict[str, str]:
                     spec = q40.QWEN4_FILES.get(fid)
                     if spec is None:
                         continue
-                    tags[os.path.basename(spec.remote_path)] = tag
-                    tags[os.path.basename(spec.local_rel)] = tag
+                    if spec.remote_path:
+                        tags[os.path.basename(spec.remote_path)] = tag
+                    if spec.local_rel:
+                        tags[os.path.basename(spec.local_rel)] = tag
         except Exception:  # noqa: BLE001 - a tree without the manifest: no tags, by name only
             pass
         _MANIFEST_TAGS = tags
@@ -210,11 +212,13 @@ def scan(root):
             e for e in stray_engrams
             if os.path.dirname(e["dir"]) in (fam_dir, mdir) or e["dir"] in (fam_dir, mdir)
         ]
-        if not complete and scount == 2 and present == [0] and has_experts and "gsq" in sbase.lower() and sibling_engrams:
-            # ISTA-DASLab GSQ-RCO keeps part 1 as *-00001-of-00002.gguf and stores part 2 once under ngram/.
+        is_qwen4 = any(m["arch"] == "qwen4exp" for m in members) and ("qwen4-35b" in sbase.lower() or "qwen4-35b" in mdir.lower())
+        if not complete and scount == 2 and present == [0] and has_experts and ("gsq" in sbase.lower() or is_qwen4) and sibling_engrams:
+            # All Qwen4-35B-A3B quants (regardless of lab) share a standalone engram table (BF16 preferred).
             complete = True
             missing = []
             eng = list(eng) + sibling_engrams
+        eng.sort(key=lambda e: (0 if e.get("engram_qtype") == "BF16" else 1 if e.get("engram_qtype") == "Q8_0" else 2, e["path"]))
         cand = {
             "dir": mdir,
             "split_base": sbase,

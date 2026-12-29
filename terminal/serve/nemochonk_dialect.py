@@ -2,7 +2,7 @@
 
 Ported from upstream/main (terminal/serve/nemochonk_dialect.py, its NemochonkOutputParser of serve/frontend.py and its ChatTemplate's nemochonk
 path), without the strata_control.nemochonk_family dependency: the effort tables live here (REASONING_ALIASES, DEFAULT_REASONING).  The engine is
-the fork's ncx runtime (engine/src/nemochonk/ncx/ncx_serve.inc): the ids in and out are the model's own; the chat template, the reasoning
+the fork's ncx runtime (models/nemochonk/runtime/nemochonk_serve.inc): the ids in and out are the model's own; the chat template, the reasoning
 effort and the tool-call spelling are all on this side (tools/nemochonk_tokenizer.py, data/nemochonk-chat_template.jinja).
 
 What the model writes (the ids are the model's own tekken.json: [THINK] 34, [/THINK] 35, [TOOL_CALLS] 9, [ARGS] 32; they are control tokens, so

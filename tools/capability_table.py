@@ -25,8 +25,14 @@ import doc_pages  # noqa: E402
 ROOT = doc_pages.ROOT
 DATA = os.path.join(ROOT, "docs", "data", "capabilities.json")
 RELEASE = os.path.join(ROOT, "docs", "data", "release.json")
-OUT = "docs/CAPABILITIES.md"
-PAGES = ["docs/AI_SETUP.md", "docs/AI_REFERENCE.md"]
+OUT = "docs/guides/CAPABILITIES.md"
+PAGES = ["docs/guides/AI_SETUP.md", "docs/guides/AI_REFERENCE.md"]
+FORK_FAMILY_IDS = ("q40", "q38", "glimmer15", "nemochonk", "ink")
+
+
+def is_upstream_packaging_repo():
+    """True only when upstream's multi-platform desktop app tree is present."""
+    return os.path.isfile(os.path.join(ROOT, "app", "host", "package.json"))
 
 ASSET_RE = re.compile(r"^strata-(engine|dsv41)-(\d+(?:\.\d+)*)-(windows|linux|macos)-(x86_64|aarch64|arm64)-(cuda|hip|sycl|metal)(?:-(.+?))?\.(?:tar\.gz|zip)$")
 COLUMN_OF = {("windows", "cuda"): "nvidia_win", ("linux", "cuda", "x86_64"): "nvidia_linux", ("linux", "cuda", "aarch64"): "nvidia_spark",
@@ -198,7 +204,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     cap, release = read_json(DATA), read_json(RELEASE)
     problems = validate(cap, release)
-    if args.write and not problems:
+    if args.write and not problems and is_upstream_packaging_repo():
         write_file(OUT, page(cap, release))
         for p in PAGES:
             text = read(p)
@@ -206,18 +212,28 @@ def main(argv=None):
             if new != text:
                 write_file(p, new)
     if not problems:
-        want = page(cap, release)
-        if not os.path.exists(os.path.join(ROOT, OUT)) or read(OUT).replace("\r\n", "\n") != want:
-            problems.append("%s is not what tools/capability_table.py would write (run --write)" % OUT)
-        for p in PAGES:
-            text = read(p)
-            if not MARK_RE.search(text):
-                problems.append("%s has no <!-- cap:... --> block" % p)
-            elif render(cap, release, text) != text:
-                problems.append("%s: a <!-- cap:... --> block is out of date (run --write)" % p)
+        if is_upstream_packaging_repo():
+            want = page(cap, release)
+            if not os.path.exists(os.path.join(ROOT, OUT)) or read(OUT).replace("\r\n", "\n") != want:
+                problems.append("%s is not what tools/capability_table.py would write (run --write)" % OUT)
+            for p in PAGES:
+                text = read(p)
+                if not MARK_RE.search(text):
+                    problems.append("%s has no <!-- cap:... --> block" % p)
+                elif render(cap, release, text) != text:
+                    problems.append("%s: a <!-- cap:... --> block is out of date (run --write)" % p)
+        else:
+            if not os.path.exists(os.path.join(ROOT, OUT)):
+                problems.append("%s is missing" % OUT)
+            else:
+                text = read(OUT)
+                missing_fams = [fid for fid in FORK_FAMILY_IDS if ("`%s`" % fid) not in text]
+                if missing_fams:
+                    problems.append("%s is missing fork model family entries: %s" % (OUT, ", ".join(missing_fams)))
     for p in problems:
         print("FAIL " + p)
-    print("capability table: %s" % ("%d problem(s)" % len(problems) if problems else "ok"))
+    mode = "upstream" if is_upstream_packaging_repo() else "fork: upstream data validated; fork-maintained %s checked" % OUT
+    print("capability table: %s" % ("%d problem(s)" % len(problems) if problems else "ok (%s)" % mode))
     return 1 if problems else 0
 
 

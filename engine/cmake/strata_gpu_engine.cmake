@@ -101,13 +101,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/verify_kernels.cu
                           src/kernels/cuda/dflash2.cu
                           src/kernels/cuda/iq_kernels.cu
+                          src/kernels/cuda/iq_s26_s27.cu
                           src/kernels/cuda/rdna_gr.cu
                           src/kernels/cuda/rdna_mmvq.cu
                           src/kernels/cuda/megakernel_gdn.cu
                           src/kernels/cuda/vhead_bitplane.cu
                           src/kernels/cuda/dense_i8_tc.cu
-                          src/kernels/ngram.cpp
-                          src/ngram/ple_reader.cpp
+                          src/kernels/engram.cpp
+                          src/engram/ple_reader.cpp
                           src/platform/direct_file.cpp)
   if(STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
@@ -119,9 +120,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
   if(STRATA_ISA_FLOOR STREQUAL "avx")
     if(MSVC)
-      set_source_files_properties(src/kernels/ngram.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
+      set_source_files_properties(src/kernels/engram.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
     else()
-      set_source_files_properties(src/kernels/ngram.cpp PROPERTIES
+      set_source_files_properties(src/kernels/engram.cpp PROPERTIES
                                   COMPILE_OPTIONS "-mavx;-mno-avx2;-mno-fma;-mno-f16c")
     endif()
   endif()
@@ -491,7 +492,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # what composes them into a token.  No tokenizer - the prompt arrives as ids - because Gate C1 compares logits
   # against llama.cpp on the SAME ids and a tokenizer on one side of that comparison is a second variable.
   # plan v0.3 P5: batched prompt processing (tensor-core GEMMs through cuBLAS).
-  add_library(strata_prefill STATIC src/prefill/gemm.cu src/prefill/kernels.cu src/prefill/prefill.cpp)
+  add_library(strata_prefill STATIC src/prefill/gemm.cu src/prefill/kernels.cu src/prefill/prefill.cpp src/prefill/prefill_warm.cpp src/prefill/prefill_dma.cpp src/prefill/prefill_plan.cpp src/prefill/prefill_policy.cpp src/prefill/prefill_lm.cpp src/prefill/prefill_stage.cpp src/prefill/prefill_share.cpp src/prefill/prefill_attn.cpp)
   if(STRATA_ENABLE_HIP)
     # #313: the RDNA3 WMMA GEMMs include hip_runtime.h: AMD builds only (a CUDA build never sees this file)
     target_sources(strata_prefill PRIVATE src/prefill/wmma_gemm.cu)
@@ -520,6 +521,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(tune_rocblas PRIVATE hip::host roc::rocblas)
     if(COMMAND strata_stage_therock_windows_dlls)
       strata_stage_therock_windows_dlls(tune_rocblas)
+    endif()
+
+    add_executable(tune_rocblas_v2 ../terminal/tools/hip/tune_rocblas_v2.cpp)
+    target_include_directories(tune_rocblas_v2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(tune_rocblas_v2 PRIVATE hip::host roc::rocblas)
+    if(COMMAND strata_stage_therock_windows_dlls)
+      strata_stage_therock_windows_dlls(tune_rocblas_v2)
     endif()
   endif()
 
@@ -566,7 +574,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(dflash2_attn_bench PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(dflash2_attn_bench PRIVATE strata_kernels ${_strata_gpu_runtime_target})
 
-  add_executable(strata src/program/generate.cpp)
+  add_executable(strata src/program/generate.cpp src/program/generate_vram_cache.cpp src/program/generate_cli_config.cpp src/program/generate_sampling_draft.cpp src/program/generate_batch_slots.cpp src/program/generate_prompt_read.cpp src/program/generate_save_restore.cpp src/program/generate_serve_commands.cpp src/program/generate_serve_loop.cpp)
   strata_utf8_manifest(strata)
   target_include_directories(strata PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec ${_strata_gpu_runtime_target})
@@ -580,19 +588,36 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(strata PRIVATE delayimp)
     target_link_options(strata PRIVATE "LINKER:/DELAYLOAD:hipblas.dll" "LINKER:/DELAYLOAD:libhipblaslt.dll" "LINKER:/DELAYLOAD:rocblas.dll")
   endif()
+  if(STRATA_GEOMETRY STREQUAL "q4_lite")
+    set_target_properties(strata PROPERTIES OUTPUT_NAME "strata-qwen4")
+    if(UNIX)
+      add_custom_command(TARGET strata POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E create_symlink "$<TARGET_FILE_NAME:strata>" "$<TARGET_FILE_DIR:strata>/strata${CMAKE_EXECUTABLE_SUFFIX}"
+        COMMENT "Creating compat symlink strata -> $<TARGET_FILE_NAME:strata>"
+      )
+    endif()
+  elseif(STRATA_GEOMETRY STREQUAL "flash_next")
+    set_target_properties(strata PROPERTIES OUTPUT_NAME "strata-qwen38fn")
+    if(UNIX)
+      add_custom_command(TARGET strata POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E create_symlink "$<TARGET_FILE_NAME:strata>" "$<TARGET_FILE_DIR:strata>/strata${CMAKE_EXECUTABLE_SUFFIX}"
+        COMMENT "Creating compat symlink strata -> $<TARGET_FILE_NAME:strata>"
+      )
+    endif()
+  endif()
 
   # NEW-MODELS-PLAN.md T1: Qwen3.6-35B-A3B's reference path (one GPU, the model resident, plain kernels), checked
   # against llama.cpp by tools/qwen35/; the engine itself does not run the family yet
-  add_executable(strata-q36ref src/qwen35/q36ref.cu)
-  target_include_directories(strata-q36ref PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
-  target_link_libraries(strata-q36ref PRIVATE strata_kernels strata_warnings ${_strata_gpu_runtime_target})
-  # the engine path for the same family (serve protocol, prompt chunks, decode graph): src/qwen35/q36_engine.cu, a
+  add_executable(strata-q35ref src/qwen35moe/q35ref.cu)
+  target_include_directories(strata-q35ref PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
+  target_link_libraries(strata-q35ref PRIVATE strata_kernels strata_warnings ${_strata_gpu_runtime_target})
+  # the engine path for the same family (serve protocol, prompt chunks, decode graph): engine/src/qwen35moe/q35_engine.cu, a
   # library that `strata` switches to for a qwen35moe model (the family switch at the top of its main) and that
-  # strata-q36 wraps on its own.  Not on gfx906 (#3172, #3271): it calls cuBLAS entry points the wave64 compat layer does
+  # strata-q35 wraps on its own.  Not on gfx906 (#3172, #3271): it calls cuBLAS entry points the wave64 compat layer does
   # not map (cublasSgemm, cublasGemmStridedBatchedEx) and its kernels assume 32-lane warps; main() guards every use with
   # STRATA_HAVE_QWEN35, so a gfx906 build links and runs the Qwen3.8 family, and `strata --families` says so
   if(NOT STRATA_HIP_GFX906)
-  add_library(strata_qwen35 STATIC src/qwen35/q36_engine.cu)
+  add_library(strata_qwen35 STATIC src/qwen35moe/q35_engine.cu)
   target_include_directories(strata_qwen35 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(strata_qwen35 PRIVATE strata_prefill strata_kernels strata_warnings ${_strata_gpu_runtime_target})
   if(STRATA_NATIVE_EXPERTS)
@@ -600,9 +625,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(strata_qwen35 PRIVATE strata_kernels_cpu)
     target_compile_definitions(strata_qwen35 PRIVATE STRATA_Q36_CPU_POOL=1)
   endif()
-  add_executable(strata-q36 src/qwen35/q36_main.cpp)
-  strata_utf8_manifest(strata-q36)
-  target_link_libraries(strata-q36 PRIVATE strata_qwen35 ${_strata_gpu_runtime_target})
+  add_executable(strata-q35 src/qwen35moe/q35_main.cpp)
+  strata_utf8_manifest(strata-q35)
+  target_link_libraries(strata-q35 PRIVATE strata_qwen35 ${_strata_gpu_runtime_target})
   target_link_libraries(strata PRIVATE strata_qwen35)
   target_compile_definitions(strata PRIVATE STRATA_HAVE_QWEN35=1)
   endif()
@@ -1257,7 +1282,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   set_tests_properties(qsa_topk_parity_reg_always PROPERTIES ENVIRONMENT "STRATA_TOPK_REG_MIN_BLOCKS=0")
 
   # ---- P2.S4: the PLE n-gram hash, the IQ4_NL table read, and the PLE block ----
-  # `ngram.cpp` is host-only but lives in `strata_kernels` because `ple.cu` shares its geometry constants, and
+  # `engram.cpp` is host-only but lives in `strata_kernels` because `ple.cu` shares its geometry constants, and
   # splitting them across two libraries would only add a layer.
   #
   # The pack, the original GGUF and the ggml capture are all REQUIRED inputs: this test's oracles are real
@@ -1385,14 +1410,14 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   endif()
 
   # Plan v0.3 P2: the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.
-  add_executable(ple_reader_test src/ngram/ple_reader_test.cpp)
+  add_executable(ple_reader_test src/engram/ple_reader_test.cpp)
   target_include_directories(ple_reader_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(ple_reader_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
 
   # #3602: the same reader under load - several clients, a tiny row cache, one in-flight slot, injected delays, rows on
   # every page phase, late-writer checks, the reader after a failed read. CPU and a temp file only; 77 = no direct reads here.
-  add_executable(ple_reader_stress_test src/ngram/ple_reader_stress_test.cpp)
+  add_executable(ple_reader_stress_test src/engram/ple_reader_stress_test.cpp)
   target_include_directories(ple_reader_stress_test PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(ple_reader_stress_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME ple_reader_stress COMMAND ple_reader_stress_test)
@@ -1409,7 +1434,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   add_test(NAME auto_cache_test COMMAND auto_cache_test)
 
   # 0.2.7 (#3911): the qwen35 host sampler's penalties on a short (draft-vocab) logit row; header-only, CPU
-  add_executable(qwen35_sampling_test src/qwen35/sampling_test.cpp)
+  add_executable(qwen35_sampling_test src/qwen35moe/sampling_test.cpp)
   target_include_directories(qwen35_sampling_test PRIVATE include)
   add_test(NAME qwen35_sampling_test COMMAND qwen35_sampling_test)
 

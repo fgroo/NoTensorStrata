@@ -278,6 +278,29 @@ int main(int argc, char** argv) {
         const Result none = run(d.path, with(dense, "general.architecture", nullptr));
         check(none.read_err == "missing general.architecture", "a file without general.architecture says so");
     }
+    {
+        // qwen38fn: a Flash-Next fine-tune that RENAMED general.architecture. Same architecture, same geometry
+        // keys - but every metadata key is prefixed with the FILE's arch ("qwen38fn.block_count"), so the reader
+        // must take the prefix from the file, never from the compiled-in name. Before the fix this file was
+        // refused by name AND would have read zero keys.
+        std::vector<fixture::Kv> renamed;
+        for (fixture::Kv kv : full_keys()) {
+            if (kv.key.rfind("qwen4exp.", 0) == 0) kv.key = "qwen38fn." + kv.key.substr(9);
+            renamed.push_back(kv);
+        }
+        const fixture::Kv renamed_arch = fixture::str("general.architecture", "qwen38fn");
+        renamed = with(renamed, "general.architecture", &renamed_arch);
+        const Result ok = run(d.path, renamed);
+        check(ok.read_err.empty() && ok.unsupported.empty() && ok.guard.empty(),
+              "a qwen38fn file (every key re-prefixed) is accepted: " + ok.read_err + ok.unsupported + ok.guard);
+        // the mirror of the bug: the arch renamed but the keys NOT re-prefixed must still be refused (the
+        // prefix follows the file; a mismatched file is not silently read through another arch's keys)
+        const fixture::Kv half_arch = fixture::str("general.architecture", "qwen38fn");
+        std::vector<fixture::Kv> half = with(full_keys(), "general.architecture", &half_arch);
+        const Result bad = run(d.path, half);
+        check(bad.read_err.rfind("missing qwen38fn.", 0) == 0,
+              "a qwen38fn arch whose keys are still qwen4exp.* is refused: " + bad.read_err);
+    }
     std::printf(g_fail ? "gguf_geometry_test: %d FAILED\n" : "gguf_geometry_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

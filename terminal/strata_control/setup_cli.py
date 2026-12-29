@@ -489,10 +489,10 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             quant_tag = q4_setup.default_quant_from_disk(disk, args.quant or saved_quant)
             quant_prov = _q40_quant_provenance(args, saved_quant, quant_tag, disk)
 
-    # the engram default is what the folder holds (the 10.12. wound): the quant's own precision first; when
-    # only another precision is on disk, that one is used instead of reaching for the network
+    # Standing rule: BF16 engram is the default for all Qwen4 quants regardless of lab (default_ple_id first);
+    # when only another precision is on disk, that one is used instead of reaching for the network.
     want_qspec = q40_manifest.QWEN4_QUANTS[quant_tag]
-    want_ple_id = want_qspec.bundled_ple_id or want_qspec.default_ple_id
+    want_ple_id = want_qspec.default_ple_id or want_qspec.bundled_ple_id
     want_prec = q40_manifest.ENGRAM_PRECISION.get(want_ple_id, "")
     have_flavors = disk["engram_flavors"]
     if ple_choice == "auto" and have_flavors and not any(p.upper() == want_prec.upper() for p in have_flavors):
@@ -547,12 +547,11 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
         # the n-gram table: ASKED when the folder holds more than one flavor (the owner, 10.12.: "why is
         # no selection in the setup process, which engram i want to choose from the ones i found?") - the
         # default is the quant's own precision (or the only flavor found); the question names each file
-        ple_choice = "bundled" if ple_choice == "auto" else ple_choice
         found_by_prec: dict[str, tuple[str, int]] = {}
         for qtype, path, nbytes in disk["engrams"]:
             found_by_prec.setdefault(qtype.upper(), (str(path), int(nbytes)))
         if len(found_by_prec) > 1:
-            want_ple_id2 = picked_spec.bundled_ple_id or picked_spec.default_ple_id
+            want_ple_id2 = picked_spec.default_ple_id or picked_spec.bundled_ple_id
             want_prec2 = q40_manifest.ENGRAM_PRECISION.get(want_ple_id2, "")
             default_key = {"Q8_0": "q8", "BF16": "bf16", "IQ4_NL": "iq4"}.get(want_prec2.upper(),
                                                                              sorted(found_by_prec)[0].lower())
@@ -664,27 +663,32 @@ def _setup_q40(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
             lines = []
             for sp in mplan.file_specs:
                 gb = sp.bytes / 1e9
+                src = "local-only" if sp.local_only else f"{sp.repo}@{sp.commit[:8]}"
                 at_place = family_dir / sp.local_rel
                 if at_place.is_file():
                     have += 1
-                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present")
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {src} — present")
                     continue
                 if sp.role in q40_manifest.TABLE_ROLES and \
                         q40_manifest.find_table(models_root, family_dir, sp, log=lambda _m: None) is not None:
                     have += 1
-                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present "
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {src} — present "
                                  "(the table on disk, under its own name)")
                     continue
                 same_size = [p.name for p in family_dir.glob("*") if p.is_file() and p.stat().st_size == sp.bytes]
                 if same_size:
                     have += 1
-                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — present as "
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {src} — present as "
                                  f"{same_size[0]} (same size; verified on download)")
                     continue
                 missing += 1
-                to_dl += sp.bytes
-                lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {sp.repo}@{sp.commit[:8]} — missing "
-                             f"(to download: {gb:.2f} GB)")
+                if sp.local_only:
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {src} — missing "
+                                 f"(local-only: place at {at_place})")
+                else:
+                    to_dl += sp.bytes
+                    lines.append(f"    - {sp.local_rel} ({gb:.2f} GB) <- {src} — missing "
+                                 f"(to download: {gb:.2f} GB)")
             print("\n  Pinned Files:")
             for line in lines:
                 print(line)
@@ -884,24 +888,24 @@ def _setup_ink(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
     ctx = args.ctx if ctx_given else 65_536
     reserve_mib = args.reserve_mib if args.reserve_mib != q4_setup.DEFAULT_VRAM_RESERVE_MIB else model_profiles.recommend_vram_reserve_mib(gpu)
     env = model_profiles.recommend_family_env(
-        "ink", cpu=cpu, gpu=gpu, mem=mem, tools_hip_dir=hip_dir, rocblas_version=rb_ver,
+        "inkling2mini", cpu=cpu, gpu=gpu, mem=mem, tools_hip_dir=hip_dir, rocblas_version=rb_ver,
     )
-    save_target = Path(args.save) if args.save else model_state.prefs_path("ink")
+    save_target = Path(args.save) if args.save else model_state.prefs_path("inkling2mini")
     payload = {
         "schema_version": config_migrate.SCHEMA_VERSION,
-        "model": "ink",
+        "model": "inkling2mini",
         "models_root": str(models_root),
         "context": ctx,
         "reserve_mib": reserve_mib,
         "pins": sorted(inkling_family.FILES.keys()),
-        **model_profiles.model_sampling_and_thinking("ink"),
+        **model_profiles.model_sampling_and_thinking("inkling2mini"),
         "env": env,
         "hardware": model_profiles.hardware_summary(cpu, mem, gpu),
     }
     if not (args.plan and args.json):
         print("=== Inkling-2-Mini (ink) Setup ===")
         _print_pre_apply_plan(
-            "ink",
+            "inkling2mini",
             gpu_label=f"{gpu.name} ({gpu.backend}:{gpu.arch}, {gpu.vram_total_mib} MiB VRAM) | RAM {mem.ram_total_gib:.1f} GiB",
             models_root=models_root,
             defaults=[
@@ -919,8 +923,8 @@ def _setup_ink(args: argparse.Namespace, input_fn: Callable[[str], str] = input)
     if _can_prompt(args, input_fn) and input_fn is input and not _confirm_apply(args, input_fn):
         print("Aborted (no changes written).")
         return 1
-    model_state.save_model_prefs("ink", payload, out_path=save_target)
-    reproduce_cmd = _format_headless_command("ink", models_root=models_root, args=args, ctx=ctx)
+    model_state.save_model_prefs("inkling2mini", payload, out_path=save_target)
+    reproduce_cmd = _format_headless_command("inkling2mini", models_root=models_root, args=args, ctx=ctx)
     print(f"Saved setup state to {save_target}")
     hint = install_path_wrapper(Path(__file__).resolve().parent.parent.parent)
     offer_path_option(args, hint, input_fn)
@@ -1221,7 +1225,7 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
         for fam, fn in (
             ("q40", lambda ns: _setup_q40(ns, input_fn=input_fn)),
             ("q38", lambda ns: _setup_q38(ns, input_fn=input_fn)),
-            ("ink", lambda ns: _setup_ink(ns, input_fn=input_fn)),
+            ("inkling2mini", lambda ns: _setup_ink(ns, input_fn=input_fn)),
             ("glimmer15", lambda ns: _setup_engine_family("glimmer15", ns, input_fn=input_fn)),
             ("nemochonk", lambda ns: _setup_engine_family("nemochonk", ns, input_fn=input_fn)),
         ):
@@ -1245,7 +1249,7 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
         return _setup_q40(args, input_fn=input_fn)
     if model_name == "q38":
         return _setup_q38(args, input_fn=input_fn)
-    if model_name == "ink":
+    if model_name == "inkling2mini":
         return _setup_ink(args, input_fn=input_fn)
     return _setup_engine_family(model_name, args, input_fn=input_fn)
 

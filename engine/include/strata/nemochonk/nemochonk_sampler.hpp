@@ -751,7 +751,7 @@ struct ToolCallCleanupResult {
 
 class ThinkingAndToolGuard {
 public:
-    static constexpr int kNGramLen      = 12;
+    static constexpr int kEngramLen      = 12;
     static constexpr int kRepeatTrigger = 3;
 
     struct Config {
@@ -767,7 +767,7 @@ public:
         float   max_close_boost         = 6.0f;
         float   loop_close_boost        = 8.0f;
         float   codeblock_close_boost   = 24.0f;
-        float   ngram_repeat_dampening  = -6.0f;
+        float   engram_repeat_dampening  = -6.0f;
         int     lookback_window         = 512;
     };
 
@@ -788,7 +788,7 @@ public:
         in_think_fence_            = false;
         backtick_run_              = 0u;
         codeblock_cap_triggered_   = false;
-        consecutive_ngram_repeats_ = 0;
+        consecutive_engram_repeats_ = 0;
         dual_coda_repeats_         = 0;
         recent_tokens_.clear();
         think_text_tail_.clear();
@@ -889,17 +889,17 @@ public:
     ) const noexcept {
         out_primary_tok   = -1;
         out_secondary_tok = -1;
-        out_repeat_count  = std::max(consecutive_ngram_repeats_, dual_coda_repeats_);
+        out_repeat_count  = std::max(consecutive_engram_repeats_, dual_coda_repeats_);
         if (out_repeat_count < kRepeatTrigger) return;
 
         const int n = static_cast<int>(recent_tokens_.size());
-        if (n < 2 * kNGramLen) return;
+        if (n < 2 * kEngramLen) return;
 
-        const int tail_start = n - kNGramLen;
-        if (consecutive_ngram_repeats_ >= kRepeatTrigger) {
-            for (int p = tail_start - kNGramLen; p >= 0; --p) {
+        const int tail_start = n - kEngramLen;
+        if (consecutive_engram_repeats_ >= kRepeatTrigger) {
+            for (int p = tail_start - kEngramLen; p >= 0; --p) {
                 bool eq = true;
-                for (int k = 0; k < kNGramLen; ++k) {
+                for (int k = 0; k < kEngramLen; ++k) {
                     if (recent_tokens_[static_cast<size_t>(p + k)] !=
                         recent_tokens_[static_cast<size_t>(tail_start + k)]) {
                         eq = false;
@@ -907,7 +907,7 @@ public:
                     }
                 }
                 if (eq) {
-                    out_primary_tok = recent_tokens_[static_cast<size_t>(p + kNGramLen)];
+                    out_primary_tok = recent_tokens_[static_cast<size_t>(p + kEngramLen)];
                     break;
                 }
             }
@@ -916,7 +916,7 @@ public:
         // Secondary coda check: match on the 10-token stem `[tail_start .. tail_start + 10)`
         // or `[tail_start - 1 .. tail_start + 11)` to catch dual-coda alternating loops
         if (dual_coda_repeats_ >= kRepeatTrigger) {
-            const int stem_len = kNGramLen - 2; // 10-token stem + 2-token coda
+            const int stem_len = kEngramLen - 2; // 10-token stem + 2-token coda
             const int stem_start = n - stem_len;
             for (int p = stem_start - stem_len; p >= 0; --p) {
                 bool eq = true;
@@ -979,10 +979,10 @@ public:
         if (rep_count >= kRepeatTrigger) {
             const float mult = static_cast<float>(std::min(rep_count - kRepeatTrigger + 1, 4));
             if (cont1 >= 0 && cont1 < vocab_size) {
-                logits[cont1] += cfg_.ngram_repeat_dampening * mult;
+                logits[cont1] += cfg_.engram_repeat_dampening * mult;
             }
             if (cont2 >= 0 && cont2 < vocab_size && cont2 != cont1) {
-                logits[cont2] += cfg_.ngram_repeat_dampening * mult;
+                logits[cont2] += cfg_.engram_repeat_dampening * mult;
             }
             if (in_think_) {
                 if (cfg_.think_close_id >= 0 && cfg_.think_close_id < vocab_size) {
@@ -1262,23 +1262,23 @@ public:
     int  think_tokens() const noexcept { return think_tokens_; }
     int  thinking_codeblocks() const noexcept { return thinking_codeblocks_; }
     bool should_close_thinking() const noexcept { return in_think_ && codeblock_cap_triggered_; }
-    int  consecutive_ngram_repeats() const noexcept { return consecutive_ngram_repeats_; }
+    int  consecutive_engram_repeats() const noexcept { return consecutive_engram_repeats_; }
     int  dual_coda_repeats() const noexcept { return dual_coda_repeats_; }
 
 private:
     void update_repeat_stats() noexcept {
-        consecutive_ngram_repeats_ = 0;
+        consecutive_engram_repeats_ = 0;
         dual_coda_repeats_         = 0;
         const int n = static_cast<int>(recent_tokens_.size());
-        if (n < kNGramLen) return;
+        if (n < kEngramLen) return;
 
         // 1. Primary strict/periodic 12-gram check
-        const int tail_start = n - kNGramLen;
+        const int tail_start = n - kEngramLen;
         int contiguous = 1;
-        int pos = tail_start - kNGramLen;
+        int pos = tail_start - kEngramLen;
         while (pos >= 0) {
             bool eq = true;
-            for (int k = 0; k < kNGramLen; ++k) {
+            for (int k = 0; k < kEngramLen; ++k) {
                 if (recent_tokens_[static_cast<size_t>(pos + k)] !=
                     recent_tokens_[static_cast<size_t>(tail_start + k)]) {
                     eq = false;
@@ -1287,17 +1287,17 @@ private:
             }
             if (!eq) break;
             ++contiguous;
-            pos -= kNGramLen;
+            pos -= kEngramLen;
         }
-        consecutive_ngram_repeats_ = contiguous;
+        consecutive_engram_repeats_ = contiguous;
 
         if (contiguous < kRepeatTrigger) {
-            for (int period = kNGramLen + 1; period <= 64 && tail_start - period >= 0; ++period) {
+            for (int period = kEngramLen + 1; period <= 64 && tail_start - period >= 0; ++period) {
                 int p_count = 1;
                 int p_pos = tail_start - period;
                 while (p_pos >= 0) {
                     bool eq = true;
-                    for (int k = 0; k < kNGramLen; ++k) {
+                    for (int k = 0; k < kEngramLen; ++k) {
                         if (recent_tokens_[static_cast<size_t>(p_pos + k)] !=
                             recent_tokens_[static_cast<size_t>(tail_start + k)]) {
                             eq = false;
@@ -1309,17 +1309,17 @@ private:
                     p_pos -= period;
                 }
                 if (p_count >= kRepeatTrigger) {
-                    consecutive_ngram_repeats_ = p_count;
+                    consecutive_engram_repeats_ = p_count;
                     break;
                 }
             }
         }
 
         // 2. Dual-coda stem check: catches alternating 12-gram suffixes (`[stem_10 + coda_A][stem_10 + coda_B]...`)
-        constexpr int kStemLen = kNGramLen - 2; // 10-token anchor stem + 2-token coda
+        constexpr int kStemLen = kEngramLen - 2; // 10-token anchor stem + 2-token coda
         const int stem_start = n - kStemLen;
         int best_dual = 1;
-        for (int period = kNGramLen; period <= 64 && stem_start - period >= 0; ++period) {
+        for (int period = kEngramLen; period <= 64 && stem_start - period >= 0; ++period) {
             int p_count = 1;
             int p_pos = stem_start - period;
             while (p_pos >= 0) {
@@ -1349,7 +1349,7 @@ private:
     bool                     in_think_fence_            = false;
     uint32_t                 backtick_run_              = 0u;
     bool                     codeblock_cap_triggered_   = false;
-    int                      consecutive_ngram_repeats_ = 0;
+    int                      consecutive_engram_repeats_ = 0;
     int                      dual_coda_repeats_         = 0;
     std::vector<int32_t>     recent_tokens_;
     std::string              think_text_tail_;

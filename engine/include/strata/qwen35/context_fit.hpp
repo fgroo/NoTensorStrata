@@ -1,4 +1,4 @@
-// strata-q36 (Qwen3.6-35B-A3B): does one session's context fit the card, checked before its K / V are allocated (GitHub #5715).
+// strata-q35 (Qwen3.6-35B-A3B): does one session's context fit the card, checked before its K / V are allocated (GitHub #5715).
 //
 // Before: a context the card could not hold ended the engine with a bare "cudaMalloc(&p, n * 4) failed: out of memory" (alloc_session at 128K on a
 // 12 GB card), or, a little later, with the hybrid mode's "not enough VRAM left for the hybrid experts' buffers and slots ...".  Now the engine
@@ -65,7 +65,7 @@ inline OneSessionFit one_session_fit(const OneSessionInput& in) {
     return f;
 }
 
-// The owner's wording (11-10 / 11-11), after the engine's "strata-q36: " prefix.
+// The owner's wording (11-10 / 11-11), after the engine's "strata-q35: " prefix.
 inline std::string one_session_fit_line(long long ctx, const OneSessionFit& f) {
     char buf[512];
     std::snprintf(buf, sizeof buf,

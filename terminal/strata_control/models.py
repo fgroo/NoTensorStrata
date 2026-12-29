@@ -317,10 +317,10 @@ def _candidate_by_header(shards: list[Path], tensors: int, payload: int, experts
 
 
 def _qwen36_candidate(shards: list[Path], issues: list[str], notes: list[str]) -> dict | None:
-    """A qwen35moe file set (#5869): every tensor's type checked against what the Qwen3.6 engine's loader takes (strata_control/q36_types.py);
+    """A qwen35moe file set (#5869): every tensor's type checked against what the Qwen3.6 engine's loader takes (strata_control/q35_types.py);
     any tensor it would refuse makes the set unsupported (the existing words), otherwise family qwen36 at the size setup installs it as.
     An Ornith-1.5-35B file runs on the same engine path, so it is read as family ornith with its own sizes (strata_control/ornith_types.py)."""
-    from strata_control import gguf_preflight, q36_types, ornith_types
+    from strata_control import gguf_preflight, q35_types, ornith_types
     types: dict[str, int] = {}
     try:
         for item in shards:
@@ -328,12 +328,12 @@ def _qwen36_candidate(shards: list[Path], issues: list[str], notes: list[str]) -
     except ProfileError as exc:
         issues.append(f"{shards[0].name}: {exc}")
         return None
-    if q36_types.problems(types) or len(shards) != 1:      # the engine reads one GGUF file
+    if q35_types.problems(types) or len(shards) != 1:      # the engine reads one GGUF file
         issues.append("unsupported_or_missing_architecture")
         return None
     # the family by the file's own name first: Ornith's files are the same architecture under their own names and sizes
     is_ornith = str(shards[0].name).lower().startswith("ornith-1.5-35b")
-    table = ornith_types if is_ornith else q36_types
+    table = ornith_types if is_ornith else q35_types
     family = table.FAMILY
     model, published = table.size_for(shards[0].name, types)
     if not published:

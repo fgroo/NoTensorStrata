@@ -2,8 +2,8 @@
 // Discrete RDNA2 (gfx1030/1031/1032) multi-format planar INT8 unpackers + padded-stride
 // 256-thread 128x128 strided-B sdot4 GEMM runtime launcher (embedded HSACOs via hipModuleLoadData).
 #include "strata/kernels/rdna2_sdot4_dense.hpp"
+#include "../../../../primitives/gemm/rdna2_w8_sdot4/w8_sdot4_launch.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
-#include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/rdna2_sdot4_128t_hsaco.hpp"
 #include "strata/kernels/rdna2_sdot4_hsaco.hpp"
 
@@ -11,10 +11,7 @@
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <mutex>
 
 namespace strata::kernels {
 namespace {
@@ -203,103 +200,37 @@ __global__ void k_quant_f16_to_w8(const uint16_t* __restrict__ x_f16,
     warp_quant_store_i8<KBLOCK>(v, dst_i8 + row * ldk + kb * KBLOCK, dst_d + kb_glob, lane);
 }
 
-struct DeviceMods {
-    bool init = false;
-    bool ok = false;
-    hipModule_t mod128[4] = {};   // 0->32, 1->64, 2->128, 3->256
-    hipFunction_t fn128[4] = {};
-    hipModule_t mod64t[4] = {};
-    hipFunction_t fn64t[4] = {};
-};
+namespace w8_prim = strata::primitives::rdna2_w8_sdot4;
 
-inline int kb_slot(int kb) noexcept {
-    switch (kb) {
-        case 32:  return 0;
-        case 64:  return 1;
-        case 128: return 2;
-        case 256: return 3;
-        default:  return -1;
-    }
+static const w8_prim::KernelImages& w8_kernel_images() noexcept {
+    static const w8_prim::KernelImages imgs{
+        {
+            k_w8_sdot4_q8_32_128x128_pad_hsaco,
+            k_w8_sdot4_q8_64_pad_hsaco,
+            k_w8_sdot4_q8_128_pad_hsaco,
+            k_w8_sdot4_q8_256_pad_hsaco,
+        },
+        {
+            k_w8_sdot4_q8_32_128t_pad_hsaco,
+            k_w8_sdot4_q8_64_128t_pad_hsaco,
+            k_w8_sdot4_q8_128_128t_pad_hsaco,
+            k_w8_sdot4_q8_256_128t_pad_hsaco,
+        },
+    };
+    return imgs;
 }
 
-static std::mutex g_mod_mu;
-static DeviceMods g_mods[16];
-
-static DeviceMods* get_device_mods() {
-    int dev = 0;
-    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 16) return nullptr;
-    auto& dm = g_mods[dev];
-    if (dm.init) return dm.ok ? &dm : nullptr;
-    std::lock_guard<std::mutex> lock(g_mod_mu);
-    if (dm.init) return dm.ok ? &dm : nullptr;
-    dm.init = true;
-    hipDeviceProp_t prop{};
-    if (hipGetDeviceProperties(&prop, dev) != hipSuccess ||
-        !gfx_arch_is_discrete_rdna2(prop.gcnArchName)) {
-        return nullptr;
-    }
-    const uint8_t* imgs128[4] = {
-        k_w8_sdot4_q8_32_128x128_pad_hsaco,
-        k_w8_sdot4_q8_64_pad_hsaco,
-        k_w8_sdot4_q8_128_pad_hsaco,
-        k_w8_sdot4_q8_256_pad_hsaco,
-    };
-    const char* syms128[4] = {
-        "w8_sdot4_q8_32_128x128_pad_f32",
-        "w8_sdot4_q8_64_128x128_pad_f32",
-        "w8_sdot4_q8_128_128x128_pad_f32",
-        "w8_sdot4_q8_256_128x128_pad_f32",
-    };
-    const uint8_t* imgs64t[4] = {
-        k_w8_sdot4_q8_32_128t_pad_hsaco,
-        k_w8_sdot4_q8_64_128t_pad_hsaco,
-        k_w8_sdot4_q8_128_128t_pad_hsaco,
-        k_w8_sdot4_q8_256_128t_pad_hsaco,
-    };
-    const char* syms64t[4] = {
-        "w8_sdot4_q8_32_128x64_128t_pad_f32",
-        "w8_sdot4_q8_64_128x64_128t_pad_f32",
-        "w8_sdot4_q8_128_128x64_128t_pad_f32",
-        "w8_sdot4_q8_256_128x64_128t_pad_f32",
-    };
-    bool ok_all = true;
-    for (int i = 0; i < 4; ++i) {
-        if (hipModuleLoadData(&dm.mod128[i], imgs128[i]) != hipSuccess ||
-            hipModuleGetFunction(&dm.fn128[i], dm.mod128[i], syms128[i]) != hipSuccess) {
-            dm.fn128[i] = nullptr;
-            ok_all = false;
-        }
-    }
-    if (!ok_all) {
-        std::fprintf(stderr, "rdna2_sdot4_dense: failed to load embedded padded gfx1030 HSACOs on dev %d\n", dev);
-        for (int i = 0; i < 4; ++i) {
-            if (dm.mod128[i]) (void)hipModuleUnload(dm.mod128[i]);
-            dm.mod128[i] = nullptr;
-            dm.fn128[i] = nullptr;
-        }
-        return nullptr;
-    }
-    for (int i = 0; i < 4; ++i) {
-        if (hipModuleLoadData(&dm.mod64t[i], imgs64t[i]) != hipSuccess ||
-            hipModuleGetFunction(&dm.fn64t[i], dm.mod64t[i], syms64t[i]) != hipSuccess) {
-            if (dm.mod64t[i]) (void)hipModuleUnload(dm.mod64t[i]);
-            dm.mod64t[i] = nullptr;
-            dm.fn64t[i] = nullptr;
-            (void)hipGetLastError();
-        }
-    }
-    dm.ok = true;
-    return &dm;
+static const w8_prim::LaunchConfig& w8_launch_config() noexcept {
+    static const w8_prim::LaunchConfig cfg = []() noexcept {
+        w8_prim::LaunchConfig c{};
+        c.diag_tag = "rdna2_sdot4_dense";
+        return c;
+    }();
+    return cfg;
 }
 
 static int configured_tile_mode() noexcept {
-    static const int mode = []() -> int {
-        const char* v = std::getenv("STRATA_RDNA2_SDOT4_TILE");
-        if (!v || !*v) return -1;
-        if (std::strcmp(v, "0") == 0 || std::strcmp(v, "128x128") == 0) return 0;
-        if (std::strcmp(v, "1") == 0 || std::strcmp(v, "128x64") == 0) return 1;
-        return -1;
-    }();
+    static const int mode = w8_prim::parse_tile_mode(std::getenv("STRATA_RDNA2_SDOT4_TILE"));
     return mode;
 }
 
@@ -319,7 +250,7 @@ inline size_t align_up(size_t x, size_t a) noexcept {
 }
 
 inline bool valid_kblock(int kb) noexcept {
-    return kb == 32 || kb == 64 || kb == 128 || kb == 256;
+    return w8_prim::valid_kb(kb);
 }
 
 }  // namespace
@@ -344,9 +275,10 @@ bool rdna2_sdot4_dense_supported(int ggml_type) noexcept {
 bool rdna2_unpack_ggml_to_w8(int ggml_type, const void* W_blocks, int8_t* W_i8, float* W_d,
                              int64_t N, int64_t K, int kblock, void* stream,
                              int64_t ldk, uint16_t* tmp_f16, int64_t tmp_f16_elems) {
-    if (!valid_kblock(kblock) || N <= 0 || K <= 0 || (K & 255) != 0) return false;
+    if (!valid_kblock(kblock) || N <= 0 || K <= 0 || (K % kblock) != 0) return false;
     if (ldk <= 0) ldk = K;
     if (ldk < K) return false;
+    const bool direct_ok = ((K & 255) == 0) || ggml_type == 8;
     hipStream_t st = static_cast<hipStream_t>(stream);
     const int64_t n_kb = K / kblock;
     const int64_t total_kb = N * n_kb;
@@ -355,7 +287,7 @@ bool rdna2_unpack_ggml_to_w8(int ggml_type, const void* W_blocks, int8_t* W_i8, 
     const auto* wb = static_cast<const uint8_t*>(W_blocks);
     const int64_t rb = ggml_row_bytes(ggml_type, K);
 
-    if (kblock == 32) {
+    if (direct_ok && kblock == 32) {
         switch (ggml_type) {
             case 8:  k_unpack_ggml_to_w8<8,  32><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             case 12: k_unpack_ggml_to_w8<12, 32><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
@@ -364,7 +296,7 @@ bool rdna2_unpack_ggml_to_w8(int ggml_type, const void* W_blocks, int8_t* W_i8, 
             case 23: k_unpack_ggml_to_w8<23, 32><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             default: break;
         }
-    } else if (kblock == 64) {
+    } else if (direct_ok && kblock == 64) {
         switch (ggml_type) {
             case 8:  k_unpack_ggml_to_w8<8,  64><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             case 12: k_unpack_ggml_to_w8<12, 64><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
@@ -373,7 +305,7 @@ bool rdna2_unpack_ggml_to_w8(int ggml_type, const void* W_blocks, int8_t* W_i8, 
             case 23: k_unpack_ggml_to_w8<23, 64><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             default: break;
         }
-    } else if (kblock == 128) {
+    } else if (direct_ok && kblock == 128) {
         switch (ggml_type) {
             case 8:  k_unpack_ggml_to_w8<8,  128><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             case 12: k_unpack_ggml_to_w8<12, 128><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
@@ -382,7 +314,7 @@ bool rdna2_unpack_ggml_to_w8(int ggml_type, const void* W_blocks, int8_t* W_i8, 
             case 23: k_unpack_ggml_to_w8<23, 128><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             default: break;
         }
-    } else {
+    } else if (direct_ok) {
         switch (ggml_type) {
             case 8:  k_unpack_ggml_to_w8<8,  256><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
             case 12: k_unpack_ggml_to_w8<12, 256><<<grid, block, 0, st>>>(wb, rb, W_i8, W_d, N, K, ldk); return true;
@@ -424,48 +356,10 @@ bool rdna2_launch_w8_sdot4_gemm(const int8_t* W_i8, const float* W_d,
                                 const int8_t* X_i8, const float* X_d,
                                 float* Y_f32, int64_t K, int64_t N, int64_t T, int64_t ldy,
                                 int kblock, void* stream, int64_t ldk, int tile_mode) {
-    const int slot = kb_slot(kblock);
-    if (slot < 0 || K <= 0 || N <= 0 || T <= 0 || (K % kblock) != 0) return false;
-    if (ldk <= 0) ldk = K;
-    if (ldk < K || (ldk & 7) != 0) return false;
-    if ((((uintptr_t)W_i8) & 7) != 0 || (((uintptr_t)X_i8) & 7) != 0) return false;
-    if (ldy <= 0) ldy = N;
-    DeviceMods* dm = get_device_mods();
-    if (!dm) return false;
-    const int eff_mode = (tile_mode >= 0) ? tile_mode : configured_tile_mode();
-    const bool aligned16 = ((ldk & 15) == 0) && ((((uintptr_t)W_i8 | (uintptr_t)X_i8) & 15) == 0);
-    const bool can_64t = (dm->fn64t[slot] != nullptr) && aligned16;
-    const bool use_64t = can_64t && (eff_mode == 1 || (eff_mode < 0 && (T < 512 || N < 4096)));
-    hipFunction_t fn = use_64t ? dm->fn64t[slot] : dm->fn128[slot];
-    if (!fn) return false;
-    const unsigned bn = use_64t ? 64u : 128u;
-    const unsigned threads = use_64t ? 128u : 256u;
-    struct __attribute__((packed)) Args {
-        const void* w_i8;
-        const void* w_d;
-        const void* x_i8;
-        const void* x_d;
-        float* y;
-        int k;
-        int n;
-        int t;
-        int ldy;
-        int ldk;
-    } args{W_i8, W_d, X_i8, X_d, Y_f32, (int)K, (int)N, (int)T, (int)ldy, (int)ldk};
-    size_t arg_sz = sizeof(args);
-    void* cfg[] = {
-        HIP_LAUNCH_PARAM_BUFFER_POINTER, &args,
-        HIP_LAUNCH_PARAM_BUFFER_SIZE,    &arg_sz,
-        HIP_LAUNCH_PARAM_END
-    };
-    const hipError_t e = hipModuleLaunchKernel(
-        fn,
-        static_cast<unsigned>((N + 127) / 128),
-        static_cast<unsigned>((T + bn - 1) / bn),
-        1,
-        threads, 1, 1,
-        0, static_cast<hipStream_t>(stream), nullptr, cfg);
-    return e == hipSuccess;
+    return w8_prim::shared_module_cache().launch(
+        w8_kernel_images(), W_i8, W_d, X_i8, X_d, Y_f32,
+        K, N, T, ldy, ldk, kblock, static_cast<hipStream_t>(stream),
+        tile_mode, configured_tile_mode(), w8_launch_config());
 }
 
 bool rdna2_sdot4_dense_gemm(int ggml_type, const uint16_t* X_f16, const void* W_blocks,
@@ -474,10 +368,10 @@ bool rdna2_sdot4_dense_gemm(int ggml_type, const uint16_t* X_f16, const void* W_
                             void*& xq_buf, size_t& xq_buf_bytes,
                             int kblock, void* stream, int tile_mode) {
     if (!valid_kblock(kblock) || !rdna2_sdot4_dense_supported(ggml_type)) return false;
-    if (T <= 0 || N <= 0 || K <= 0 || (K & 255) != 0) return false;
+    if (T <= 0 || N <= 0 || K <= 0 || (K % kblock) != 0) return false;
     if ((((uintptr_t)w8_scratch) & 7) != 0) return false;
 
-    const bool direct = rdna2_sdot4_dense_direct(ggml_type);
+    const bool direct = rdna2_sdot4_dense_direct(ggml_type) && (((K & 255) == 0) || ggml_type == 8);
     const int64_t ldk = rdna2_w8_padded_ldk(K);
     const size_t wi8_bytes = align_up((size_t)N * (size_t)ldk, 256);
     const size_t wd_bytes  = align_up((size_t)N * (size_t)(K / kblock) * sizeof(float), 256);

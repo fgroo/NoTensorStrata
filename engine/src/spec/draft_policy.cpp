@@ -1,5 +1,6 @@
 // src/spec/draft_policy.cpp - see include/strata/spec/draft_policy.hpp.
 #include "strata/spec/draft_policy.hpp"
+#include "../../../primitives/draft/mtp/mtp.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -587,7 +588,7 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, int pa
             return p;
         }
     }
-    const double base = mtp_tokens(p.t) / cost_ms(p.t);
+    const double base = strata::primitives::mtp::spec_cost_ratio(mtp_tokens(p.t), cost_ms(p.t), 0.0);
     const double q = lookup_rate(match);
     double e = 1.0, qi = 1.0, best = 0.0;
     int best_t = 0;
@@ -595,7 +596,7 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, int pa
         qi *= q;
         e += qi;
         if (!allowed(k + 1)) continue;
-        const double r = e / cost_ms(k + 1);
+        const double r = strata::primitives::mtp::spec_cost_ratio(e, cost_ms(k + 1), 0.0);
         if (r > best) { best = r; best_t = k + 1; }
     }
     const int t_full = fit(std::min(lookup_k, max_t_ - 1) + 1);
@@ -950,8 +951,7 @@ void DraftPolicy::apply_costs(int64_t committed) {
 
 namespace {
 int p_bucket(double p) {
-    const int b = (int) (p * 8.0);
-    return b < 0 ? 0 : b > 7 ? 7 : b;
+    return strata::primitives::mtp::clamp_i32((int) (p * 8.0), 0, 7);
 }
 }  // namespace
 
@@ -959,7 +959,7 @@ int p_bucket(double p) {
 // acceptance of the MTP chain is not the same as its own softmax (code and thinking text are over-confident).
 double DraftPolicy::draft_rate(double p) const {
     const int b = p_bucket(p);
-    const double centre = std::clamp(p, 0.0, 1.0);
+    const double centre = strata::primitives::mtp::clamp_prob_f64(p);
     return (pa_ok_[b] + kPriorN * centre) / (pa_n_[b] + kPriorN);
 }
 
@@ -976,14 +976,14 @@ bool DraftPolicy::keep_draft(ChainState& st, int idx, float p, int cap) const {
     cap = std::clamp(cap, 1, max_t_);
     if (idx == 0) {
         st = ChainState{};
-        st.best_v = 1.0 / cost_ms(1);
+        st.best_v = strata::primitives::mtp::spec_cost_ratio(1.0, cost_ms(1), 0.0);
     }
     const double a = draft_rate(p);
     st.q *= a;
     st.e += st.q;
     const int rows = idx + 2;
     if (rows <= cap) {
-        const double v = st.e / cost_ms(rows);
+        const double v = strata::primitives::mtp::spec_cost_ratio(st.e, cost_ms(rows), 0.0);
         if (v > st.best_v * (1.0 + margin_ / 3.0)) {
             st.best_v = v;
             st.best_rows = rows;
@@ -994,8 +994,10 @@ bool DraftPolicy::keep_draft(ChainState& st, int idx, float p, int cap) const {
     st.kept = st.best_rows - 1;
     if (rows + 1 > cap) return false;                       // no row left for another draft
     // one or two more drafts, each as likely to hold as this one did, could they beat the best width so far?
-    const double v1 = (st.e + st.q * a) / cost_ms(rows + 1);
-    const double v2 = rows + 2 <= cap ? (st.e + st.q * a + st.q * a * a) / cost_ms(rows + 2) : 0.0;
+    const double v1 = strata::primitives::mtp::spec_cost_ratio(st.e + st.q * a, cost_ms(rows + 1), 0.0);
+    const double v2 = rows + 2 <= cap
+        ? strata::primitives::mtp::spec_cost_ratio(st.e + st.q * a + st.q * a * a, cost_ms(rows + 2), 0.0)
+        : 0.0;
     return std::max(v1, v2) > st.best_v * (1.0 + margin_ / 3.0) || (!fixed_ && cost_n_[bk_][rows + 1] < kProbes && st.q * a >= 0.15);
 }
 
@@ -1010,15 +1012,17 @@ int DraftPolicy::chain(int t_mtp, double p_mtp, int k_avail, int match) const {
     t_mtp = std::clamp(t_mtp, 1, max_t_);
     const int kmax = std::min(k_avail, max_t_ - t_mtp);
     if (kmax <= 0) return 0;
-    const double e0 = mtp_tokens(t_mtp), base = e0 / cost_ms(t_mtp), c = chain_rate(match);
-    p_mtp = std::clamp(p_mtp, 0.0, 1.0);
+    const double e0 = mtp_tokens(t_mtp);
+    const double base = strata::primitives::mtp::spec_cost_ratio(e0, cost_ms(t_mtp), 0.0);
+    const double c = chain_rate(match);
+    p_mtp = strata::primitives::mtp::clamp_prob_f64(p_mtp);
     double gain = 0.0, ci = 1.0, best = 0.0;
     int best_k = 0;
     for (int k = 1; k <= kmax; ++k) {
         ci *= c;
         gain += ci;
         if (!allowed(t_mtp + k)) continue;
-        const double r = (e0 + p_mtp * gain) / cost_ms(t_mtp + k);
+        const double r = strata::primitives::mtp::spec_cost_ratio(e0 + p_mtp * gain, cost_ms(t_mtp + k), 0.0);
         if (r > best) { best = r; best_k = k; }
     }
     const int t_full = fit(t_mtp + kmax), k_full = t_full - t_mtp;

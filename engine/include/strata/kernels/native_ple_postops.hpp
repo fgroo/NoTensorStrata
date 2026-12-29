@@ -1,5 +1,5 @@
 #pragma once
-#include "strata/kernels/ple.hpp"
+#include "strata/engram/ple.hpp"
 
 namespace strata::kernels {
 

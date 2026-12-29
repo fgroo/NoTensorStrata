@@ -1,20 +1,22 @@
 // src/spec/controller.cpp - see include/strata/spec/controller.hpp.
 #include "strata/spec/controller.hpp"
+#include "../../../primitives/draft/mtp/mtp.hpp"
 
 #include <algorithm>
 
 namespace strata::spec {
 
 double CostModel::step_ms(int k, bool mtp) const {
-    const int n = std::clamp(k + 1, 1, K_MAX + 1);
-    const double dense = dense_ms * dense_ratio[n - 1];
-    // CPU misses: distinct experts grow as U(n); each extra token routed to a missed expert adds a fraction of a
-    // read. Tokens per distinct expert = n / U(n)-ratio (U measured in units of one token's 10 experts).
-    const double u = distinct_ratio[n - 1];
-    const double uses_per_expert = (double) n / u;
-    const double cpu = (1.0 - hit_rate) * cpu_all_miss_ms * u * (1.0 + extra_use_cost * (uses_per_expert - 1.0));
-    const double draft = k * (mtp ? mtp_draft_ms : lookup_draft_ms);
-    return dense + cpu + sync_ms + draft;
+    const int n = strata::primitives::mtp::clamp_i32(k + 1, 1, K_MAX + 1);
+    strata::primitives::mtp::SpecCostConfig cfg{};
+    cfg.dense_ms = dense_ms;
+    cfg.cpu_all_miss_ms = cpu_all_miss_ms;
+    cfg.hit_rate = hit_rate;
+    cfg.sync_ms = sync_ms;
+    cfg.mtp_draft_ms = mtp_draft_ms;
+    cfg.lookup_draft_ms = lookup_draft_ms;
+    cfg.extra_use_cost = extra_use_cost;
+    return strata::primitives::mtp::analytical_step_ms(cfg, dense_ratio[n - 1], distinct_ratio[n - 1], k, mtp);
 }
 
 Controller::Controller(CostModel cost, double min_gain, double ema) : cost_(cost), min_gain_(min_gain), ema_(ema) {
@@ -25,20 +27,15 @@ Controller::Controller(CostModel cost, double min_gain, double ema) : cost_(cost
 }
 
 double Controller::expected(const double* p, int k, bool same) {
-    double e = 1.0, run = 1.0;                                // the verify pass always commits one token
-    for (int i = 0; i < k; ++i) {
-        run *= same ? p[0] : p[i];
-        e += run;
-    }
-    return e;
+    return strata::primitives::mtp::expected_tokens_chain(p, k, same);
 }
 
 Choice Controller::choose(int lookup_available, int lookup_match, bool mtp_ready) const {
     Choice best;
-    best.tokens_per_ms = 1.0 / cost_.step_ms(0, false);
+    best.tokens_per_ms = strata::primitives::mtp::spec_cost_ratio(1.0, cost_.step_ms(0, false), 0.0);
     const double baseline = best.tokens_per_ms;
     auto consider = [&](Source s, int k, double e) {
-        const double rate = e / cost_.step_ms(k, s == Source::Mtp);
+        const double rate = strata::primitives::mtp::spec_cost_ratio(e, cost_.step_ms(k, s == Source::Mtp), 0.0);
         if (rate > best.tokens_per_ms) best = Choice{s, k, e, rate};
     };
     const int lk = std::min(lookup_available, K_MAX);
@@ -56,7 +53,7 @@ Choice Controller::choose(int lookup_available, int lookup_match, bool mtp_ready
 
 void Controller::observe(const Choice& c, int accepted, int lookup_match) {
     if (c.source == Source::None || c.k <= 0) return;
-    accepted = std::clamp(accepted, 0, c.k);
+    accepted = strata::primitives::mtp::clamp_i32(accepted, 0, c.k);
     // Positions 0..accepted-1 were accepted given their prefix; position `accepted` (if drafted) was rejected.
     const int seen = std::min(c.k, accepted + 1);
     for (int i = 0; i < seen; ++i) {

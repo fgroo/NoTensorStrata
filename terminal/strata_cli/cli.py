@@ -442,6 +442,9 @@ def parser() -> argparse.ArgumentParser:
                            help="paired repeats per candidate (default 3, the specification's floor)")
     tune_plan.add_argument("--hold", action="append", default=[],
                            help="hold a dimension constant instead of searching it (repeatable)")
+    tune_plan.add_argument("--strategy", choices=("grid", "tpe"), default="grid",
+                           help="search strategy: grid (default prefix enumeration) or tpe (adaptive Halton+TPE)")
+    tune_plan.add_argument("--seed", type=int, default=42, help="RNG seed for adaptive search")
     tune_plan.add_argument("--output", choices=("human", "json"), default="human")
 
     tune_run = tune_sp.add_parser(
@@ -457,6 +460,9 @@ def parser() -> argparse.ArgumentParser:
                           help="displayed total-time bound in seconds")
     tune_run.add_argument("--repeats", type=int, default=3,
                           help="paired repeats per candidate (default 3, the specification's floor)")
+    tune_run.add_argument("--strategy", choices=("grid", "tpe"), default="grid",
+                          help="search strategy: grid (default prefix enumeration) or tpe (adaptive Halton+TPE)")
+    tune_run.add_argument("--seed", type=int, default=42, help="RNG seed for adaptive search")
     tune_run.add_argument("--prompt-tokens", type=int, default=512,
                           help="the workload's prompt length; fixed for the whole sweep")
     tune_run.add_argument("--max-new", type=int, default=128,
@@ -1844,7 +1850,8 @@ def _tune(a: argparse.Namespace) -> int:
                               {"note": "the workload is supplied by the measurement harness"},
                               hold=a.hold, max_trials=a.trials, total_time_s=a.total_time,
                               repeats=a.repeats, devices=[],
-                              model_path=getattr(a, "model_path", None))
+                              model_path=getattr(a, "model_path", None),
+                              strategy=a.strategy, seed=a.seed)
     if machine:
         return _success({"plan": plan.to_dict()}, machine=True)
     print(f"engine    {plan.engine}")
@@ -1891,7 +1898,7 @@ def _tune_run(a: argparse.Namespace, *, store_root: Path) -> int:
         {"prompt_tokens": a.prompt_tokens, "max_new": a.max_new, "seed": 1, "temperature": 0.0},
         hold=a.hold, max_trials=a.trials, total_time_s=a.total_time, repeats=a.repeats, devices=[],
         model_path=Path(a.model_path) if a.model_path else None, context=a.context,
-        full_digests=a.full_digests)
+        full_digests=a.full_digests, strategy=a.strategy, seed=a.seed)
 
     workload = {"prompt_tokens": a.prompt_tokens, "max_new": a.max_new, "seed": 1, "temperature": 0.0}
     if a.mode == "api":

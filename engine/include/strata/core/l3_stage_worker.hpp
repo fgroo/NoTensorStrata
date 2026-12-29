@@ -47,7 +47,7 @@ public:
 
     L3LookaheadStager() {
         const char* env_on = std::getenv("STRATA_L3_LOOKAHEAD");
-        enabled_ = (env_on == nullptr || std::atoi(env_on) != 0);
+        enabled_ = (env_on != nullptr && std::atoi(env_on) != 0);  // matches runtime/flags.json default=0 (opt-in; default-ON stalled qwen38fn waitA by ~37 ms/window)
         if (!enabled_) return;
 
         const char* env_w = std::getenv("STRATA_L3_WORKERS");

@@ -6,6 +6,7 @@
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "../../../../quant/codecs/e2m1_rdna2.cuh"
 #else
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -82,11 +83,19 @@ __device__ __forceinline__ uint32_t nvfp4_nibbles_to_h2_u32(uint32_t nib0, uint3
 
 // Standard NVFP4 contiguous-pair byte layout: low nibble = even elem, high nibble = odd elem.
 __device__ __forceinline__ fp16x2_t nvfp4_unpack2_fp16x2(uint32_t packed_byte) {
+#if defined(STRATA_L3_GFX10) && STRATA_L3_GFX10 && !defined(__gfx1010__)
+    return u32_to_fp16x2(strata::quant::e2m1x2_to_half2_bits(packed_byte));
+#else
     return u32_to_fp16x2(nvfp4_nibbles_to_h2_u32(packed_byte, packed_byte >> 4));
+#endif
 }
 
 __device__ __forceinline__ __half2 nvfp4_unpack2_half2(uint32_t packed_byte) {
+#if defined(STRATA_L3_GFX10) && STRATA_L3_GFX10 && !defined(__gfx1010__)
+    return u32_to_half2(strata::quant::e2m1x2_to_half2_bits(packed_byte));
+#else
     return u32_to_half2(nvfp4_nibbles_to_h2_u32(packed_byte, packed_byte >> 4));
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -146,10 +155,18 @@ __device__ __forceinline__ float nvfp4_dot8_fdot2(
     uint8_t scale_u8,
     float acc) {
     float sub = 0.0f;
+#if defined(STRATA_L3_GFX10) && STRATA_L3_GFX10 && !defined(__gfx1010__)
+    const uint4 hw = strata::quant::e2m1x8_to_half2x4_lean(k_u32);
+    sub = nvfp4_fdot2(q_h2[0], u32_to_fp16x2(hw.x), sub);
+    sub = nvfp4_fdot2(q_h2[1], u32_to_fp16x2(hw.y), sub);
+    sub = nvfp4_fdot2(q_h2[2], u32_to_fp16x2(hw.z), sub);
+    sub = nvfp4_fdot2(q_h2[3], u32_to_fp16x2(hw.w), sub);
+#else
     sub = nvfp4_fdot2(q_h2[0], nvfp4_unpack2_fp16x2(k_u32),       sub);
     sub = nvfp4_fdot2(q_h2[1], nvfp4_unpack2_fp16x2(k_u32 >> 8),  sub);
     sub = nvfp4_fdot2(q_h2[2], nvfp4_unpack2_fp16x2(k_u32 >> 16), sub);
     sub = nvfp4_fdot2(q_h2[3], nvfp4_unpack2_fp16x2(k_u32 >> 24), sub);
+#endif
     return fmaf(sub, nvfp4_ue4m3_to_f32(scale_u8), acc);
 }
 
@@ -163,6 +180,18 @@ __device__ __forceinline__ float nvfp4_dot16_fdot2(
     float acc) {
     float sub = 0.0f;
     if constexpr (!SPLIT_HALF) {
+#if defined(STRATA_L3_GFX10) && STRATA_L3_GFX10 && !defined(__gfx1010__)
+        const uint4 hw0 = strata::quant::e2m1x8_to_half2x4_lean(k_u64.x);
+        const uint4 hw1 = strata::quant::e2m1x8_to_half2x4_lean(k_u64.y);
+        sub = nvfp4_fdot2(q_h2[0], u32_to_fp16x2(hw0.x), sub);
+        sub = nvfp4_fdot2(q_h2[1], u32_to_fp16x2(hw0.y), sub);
+        sub = nvfp4_fdot2(q_h2[2], u32_to_fp16x2(hw0.z), sub);
+        sub = nvfp4_fdot2(q_h2[3], u32_to_fp16x2(hw0.w), sub);
+        sub = nvfp4_fdot2(q_h2[4], u32_to_fp16x2(hw1.x), sub);
+        sub = nvfp4_fdot2(q_h2[5], u32_to_fp16x2(hw1.y), sub);
+        sub = nvfp4_fdot2(q_h2[6], u32_to_fp16x2(hw1.z), sub);
+        sub = nvfp4_fdot2(q_h2[7], u32_to_fp16x2(hw1.w), sub);
+#else
         sub = nvfp4_fdot2(q_h2[0], nvfp4_unpack2_fp16x2(k_u64.x),       sub);
         sub = nvfp4_fdot2(q_h2[1], nvfp4_unpack2_fp16x2(k_u64.x >> 8),  sub);
         sub = nvfp4_fdot2(q_h2[2], nvfp4_unpack2_fp16x2(k_u64.x >> 16), sub);
@@ -171,6 +200,7 @@ __device__ __forceinline__ float nvfp4_dot16_fdot2(
         sub = nvfp4_fdot2(q_h2[5], nvfp4_unpack2_fp16x2(k_u64.y >> 8),  sub);
         sub = nvfp4_fdot2(q_h2[6], nvfp4_unpack2_fp16x2(k_u64.y >> 16), sub);
         sub = nvfp4_fdot2(q_h2[7], nvfp4_unpack2_fp16x2(k_u64.y >> 24), sub);
+#endif
     } else {
         // Low nibbles of bytes 0..7 -> q_h2[0..3]; high nibbles of bytes 0..7 -> q_h2[4..7].
         sub = nvfp4_fdot2(q_h2[0], u32_to_fp16x2(nvfp4_nibbles_to_h2_u32(k_u64.x,       k_u64.x >> 8)),  sub);
@@ -198,6 +228,8 @@ __device__ __forceinline__ void nvfp4_v_accum8(
     const float ps = attn_prob * nvfp4_ue4m3_to_f32(scale_u8);
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
+        // Streams one half2 at a time (avoids holding 4 unpacked VGPRs live and keeps one fmaf loop).
+        // On STRATA_L3_GFX10 (!__gfx1010__), nvfp4_unpack2_half2 dispatches to e2m1x2_to_half2_bits.
         const __half2 vh = nvfp4_unpack2_half2(v_u32 >> (i * 8));
         const float2 vf  = __half22float2(vh);
         out[2 * i + 0]   = fmaf(ps, vf.x, out[2 * i + 0]);

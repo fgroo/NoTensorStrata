@@ -148,7 +148,12 @@ def test_qwen4_presets_default_to_high_effort_at_the_end():
     """high is the template's own default; "end" is the fork's #458 placement of a request's non-default level (a trailing turn
     the engine checkpoints in front of), the posture of every q40 boot before 18.12. - restored 19.12. after the "start" flip had
     every agent turn at the harness's xhigh think 1,000-3,500 tokens (the 256K serve, still on "end": median ~170)."""
+    repo_root = str(ROOT.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from runtime.config_gen.serve_schema import load_serve_config
+
     for name in ("strata-qwen4.json", "strata-qwen4-512k.json", "strata-qwen4-1m.json"):
-        cfg = json.loads((ROOT / "serve" / name).read_text(encoding="utf-8"))
+        cfg = load_serve_config(ROOT / "serve" / name)
         assert cfg["reasoning_effort"] == "high", name
         assert cfg["effort_position"] == "end", name

@@ -1,4 +1,4 @@
-# build-windows.ps1 - build Strata engines on Windows hermetically against TheRock (docs/WINDOWS.md).
+# build-windows.ps1 - build Strata engines on Windows hermetically against TheRock (docs/guides/WINDOWS.md).
 # Dot-sources build-env.ps1 (vcvars via vswhere, Python venv, ROCM_HOME on PATH), then delegates configure,
 # build, side-by-side DLL staging, and Tier-0 verification to strata_control.build_therock.
 #
@@ -34,7 +34,7 @@ if ($winBuildCheckOnly) {
     if ($Arch) { $chkArgs += @("--arch", $Arch) }
     & $pyExe @chkArgs
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Pre-flight check reported issues (exit $LASTEXITCODE). See docs/WINDOWS.md." -ForegroundColor Yellow
+        Write-Host "Pre-flight check reported issues (exit $LASTEXITCODE). See docs/guides/WINDOWS.md." -ForegroundColor Yellow
         exit $LASTEXITCODE
     }
     Write-Host "=== Pre-flight Check OK ===" -ForegroundColor Green
@@ -101,7 +101,7 @@ foreach ($prof in $profilesToBuild) {
         Write-Host "  Retry tips:" -ForegroundColor Yellow
         Write-Host "    - Re-run with -Clean to clear stale CMakeCache.txt" -ForegroundColor Yellow
         Write-Host "    - Run with -CheckOnly to verify MSVC / CMake / Ninja / TheRock" -ForegroundColor Yellow
-        Write-Host "    - Check LongPathsEnabled and docs/WINDOWS.md for troubleshooting" -ForegroundColor Yellow
+        Write-Host "    - Check LongPathsEnabled and docs/guides/WINDOWS.md for troubleshooting" -ForegroundColor Yellow
         $failedProfiles += "$prof (exit $LASTEXITCODE)"
         if (-not $ContinueOnError) {
             throw "strata_control.build_therock ($prof) failed with exit code $LASTEXITCODE"
@@ -113,4 +113,4 @@ if ($failedProfiles.Count -gt 0) {
     Write-Host "build-windows: FAILED $($failedProfiles.Count)/$total profile(s): $($failedProfiles -join ', ')" -ForegroundColor Red
     exit 1
 }
-Write-Host "build-windows: done ($total/$total profile(s) OK). Pre-tuned tables live in terminal\tools\hip\ (see docs/WINDOWS.md)." -ForegroundColor Green
+Write-Host "build-windows: done ($total/$total profile(s) OK). Pre-tuned tables live in terminal\tools\hip\ (see docs/guides/WINDOWS.md)." -ForegroundColor Green

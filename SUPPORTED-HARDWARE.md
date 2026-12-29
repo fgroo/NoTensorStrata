@@ -7,7 +7,7 @@ and check `strata: HIP [FALLBACK]:` / `notstrata doctor`.
 
 | # | Hardware & OS | Build | Measured highlights |
 |---|---|---|---|
-| 1 | **AMD Radeon RX 6800 16 GB (`gfx1030`)**, Ryzen 7 5800X3D, 64 GB DDR4-3200, PCIe 3.0 x16 — **CachyOS Linux & Windows 11 (reference box)** | **Current (`release-20261224`)** — hermetic TheRock `10.4.0` (`rocBLAS 5.10.0.cd3e9b12c61-dirty`, 6-arch Linux / 7-arch Windows) | **Linux:** Qwen4 `GSQ3XXS` **2,335 tok/s** PP (14K–15K), **114–122** dec (`STRATA_VERIFY_DEVICE_HITS=1` + `--pcie-frac 0`, `+6.4..+9.3%` bit-exact dec); Q3.8fn `UD-IQ1_S` **1,085–1,091** PP / **57.9–66.0** dec; Glimmer `FQ4-hybrid` **463.7 / 315.3** PP, **59.2 / 22.2** dec; NemoChonk Ultra **~1,000** PP / **~41.3** dec, GGUF `IQ3_XXS` **854–883** PP / **35–37** sampled (**42.4** greedy); Inkling `IQ1_S` **589.6 / 514.6** PP, **65.5** DFlash2 dec. **Windows 11 (7-arch prebuilt):** Qwen4 `GSQ3XXS` **1,930.8** PP (16.5K) / **84.4** long dec / **145.9** code dec (`--kv int8`: **1,776.2** PP / **96.4** dec at 5.1K); NemoChonk GGUF `IQ3_XXS` **807.4** PP / **27.1–29.7** cold dec (`--spec 0`); Glimmer `FQ4-hybrid` **59.4** dec; Inkling **637.5 / 557.6** PP, **97.4** DFlash2 dec. |
+| 1 | **AMD Radeon RX 6800 16 GB (`gfx1030`)**, Ryzen 7 5800X3D, 64 GB DDR4-3200, PCIe 3.0 x16 — **CachyOS Linux & Windows 11 (reference box)** | **Current (`release-20261229`)** — hermetic TheRock `10.4.0` (`rocBLAS 5.10.0.cd3e9b12c61-dirty`, 6-arch Linux & Windows) | **Linux (512-tok official sampling, `lib=4fa9e3aad700c2a0`):** Qwen4 `GSQ3XXS` **2,242.8–2,373.6** PP / **110.8–127.8** dec (`r=1024`, `--pcie-frac 0`); Q3.8fn `UD-IQ1_S` **926.8–1,133.5** PP / **51.7–52.9** dec (`auto:8192`, `pf=0`); Glimmer `FQ4-hybrid` **287.9–451.3** PP / **21.0–24.8** dec (`IQ2_XXS` **313.8–450.2** / **23.9–27.9**); NemoChonk `Ultra-trunk-MX` **770.9–965.7** PP / **62.8–64.7** dec; Inkling `GSQ-RCO-IQ3_XXS` **396.6–471.3** PP / **42.6–65.0** dec. **Windows 11 (`shell5-v3`, `lib=b0762f57bc844fff`):** Qwen4 `GSQ3XXS` **2,133.5–2,145.8** (3.6K) / **2,490.2–2,504.7** (15.2K warm\*) PP, **134.3–135.7** (3.6K) / **105.7–113.4** (15.2K) dec (`auto:16384`); Q3.8fn `UD-IQ1_S` **1,017.4–1,099.8** PP / **63.0–71.8** dec (`pf=0.3`, `auto:8192`); Glimmer `IQ2_XXS` **319.8–470.2** PP / **21.8–24.1** dec; NemoChonk `Ultra-trunk-MX` **909.7–946.6** PP / **37.0–40.0** dec; Inkling `GSQ-RCO-IQ3_XXS` **433.1–474.3** PP / **45.3–53.3** dec (`--chunk 1024`). |
 | 2 | **AMD Radeon RX 6900 XT 16 GB (`gfx1030`, 80 CUs, 255 W, 1,075 MHz VRAM, -35 mV)**, Ryzen 7 5800X, 80 GB RAM — **Ubuntu 24.04, kernel 7.0, community report** | **Older build + local patches** (`6f6f66e` + ROCm 10.2) | Qwen4 `GSQ-RCO IQ3_XXS`, `--kv int8`, 128K ctx, DFlash2: **1,912** PP (2K), **3,045** PP (16K), **3,087** PP (32K), **110** text / **172** code dec. *(This release incorporates the reporter's `--pcie-frac 0` + `STRATA_VERIFY_DEVICE_HITS=1`, `--kv int8` `w32-fdot2` prompt attention, 60 s GPU vision unload+settle fix, and Q3.8fn `--conversation-spill-persist`. Remaining `int8` dense prompt GEMMs / PR `#7519` is queued for the next release.)* |
 | 3 | **AMD Radeon RX 6800M 12 GB (`gfx1031`)**, Ryzen 9 5980HX, 32 GB DDR4-3600 — **ASUS ROG Strix G513QY, Windows** ([issue #1](https://github.com/fgroo/NoTensorStrata/issues/1)) | **Older build** — pre-TheRock `10.4.0` / pre-`SH_STREAM=0` default | Qwen4 `q40` `gsq3xxs`, `262144` ctx, `--kv nvfp4 --kv-resident 20480`, `--spec 3`: **~1,122 tok/s** PF, **91.7 tok/s** decode. |
 | 4 | **AMD Radeon RX 6700 (XT) 12 GB (`gfx1031`)**, Ryzen 5 7600 (Zen 4, DDR5), 32 GB RAM — **community report** | **Older build** — `12-06` release (pre-TheRock `10.4.0`) | `notstrata q40` (`UD-IQ3_XXS`): **90–100 tok/s** on live thinking text. |
@@ -41,13 +41,10 @@ and check `strata: HIP [FALLBACK]:` / `notstrata doctor`.
 - **Linux 6-arch bundle (`gfx1010..1012;gfx1030..1032`):** Prebuilt fatbins and `.kpack` kernels cover all six
   discrete RDNA1+2 targets natively (including **RX 6600 / 6600 XT `gfx1032`**). No `HSA_OVERRIDE_GFX_VERSION=10.3.0`
   is needed.
-- **Windows 7-arch prebuilt (`gfx1010..1012;gfx1030..1032;gfx1035`):** Embeds native engine code objects for all
-  six discrete RDNA1+2 targets (including **RX 6600 / 6600 XT `gfx1032`**) **plus experimental `gfx1035`**
-  (Ryzen 9 6900HX / Radeon 680M / 660M). Note: TheRock's bundled `.kpack` / Tensile libraries ship
-  `gfx1010..1032` only — **`gfx1035` is experimental and untested on real silicon** (may require
-  `HSA_OVERRIDE_GFX_VERSION=10.3.0` on Windows).
+- **Windows 6-arch prebuilt (`gfx1010..1012;gfx1030..1032`):** Embeds native engine code objects and
+  TheRock `.kpack` / Tensile libraries for all six discrete RDNA1+2 targets (including **RX 6600 / 6600 XT `gfx1032`**).
 - **Silicon validation status:** Only **`gfx1030` (RX 6800)** is silicon-verified on TheRock `10.4.0`.
-  `gfx1010`, `gfx1011`, `gfx1012`, `gfx1031`, `gfx1032`, and `gfx1035` are compile- & fatbin-verified only.
+  `gfx1010`, `gfx1011`, `gfx1012`, `gfx1031`, and `gfx1032` are compile- & fatbin-verified only.
 - **RDNA2 notebook & desktop IDs:** RX 6800M / 6850M / 6700M / 6750M / 6700 (XT) -> `gfx1031`;
   RX 6600M / 6650M / 6600S / 6700S / 6800S / 6600 (XT) -> `gfx1032`; RX 7600M / 7600S / 7700S -> `gfx1102`.
 - **Other `gfx1030` cards** (6800 XT / 6900 XT / 6950 XT, Radeon Pro W6800 / V620): same ISA, more VRAM/BW;
@@ -63,7 +60,7 @@ and check `strata: HIP [FALLBACK]:` / `notstrata doctor`.
 ## Known-not-working / refused
 
 - VRAM classes below 12 GB discrete: the resident-expert budget collapses (Navi 24 `gfx1034` / RX 6300-6500 class is refused by name at setup and build time).
-- Radeon 610M (`gfx1036`, Raphael/Mendocino iGPU): refused by name. (Rembrandt `gfx1035` / Ryzen 6900HX is accepted as experimental — see Target coverage above; Strix Halo `gfx1151` remains the supported APU exception.)
+- Radeon 610M (`gfx1036`, Raphael/Mendocino iGPU): refused by name. (Strix Halo `gfx1151` remains the supported APU exception.)
 - `GGML_CUDA_ENABLE_UNIFIED_MEMORY`-style unified-memory hacks: implicated in deterministic misgeneration on AMD hybrid MoE models.
 
 ## Response protocol for new hardware reports

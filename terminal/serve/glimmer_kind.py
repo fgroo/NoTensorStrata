@@ -2,10 +2,10 @@
 protocol as the other engine programs, with a short list of arguments, pictures read in-process (`--mmproj`), and a Harmony-style chat
 dialect (`<|start|>assistant to=RECIPIENT<|message|>...<|eom|>` / `<|eot|>`, tool calls as `<atem:...>` XML) that this module translates.
 
-Source of truth: engine/src/glimmer/glimmer_main.cpp (the flags :620-662, `run_serve_line_proto` :305-533, `parse_gen` :262-303) and
+Source of truth: engine/src/glimmer15/glimmer_main.cpp (the flags :620-662, `run_serve_line_proto` :305-533, `parse_gen` :262-303) and
 glimmer_engine.cu (`encode_and_ingest_image` :2012, `sample_from_logits` :413, `SampleOptions` glimmer_engine.hpp:12), the model's own
 config under muse-glimmer15-int4/target (config.json: image_token 200092, eos 200001, eot 200008; generation_config.json: temperature 1.0,
-top_p 0.95, top_k 64) and the exported tokenizer (tokenizer-glimmer15/: vocab 202048, template 17034 bytes).
+top_p 0.95, top_k 64) and the exported tokenizer (models/glimmer15/tokenizer/: vocab 202048, template 17034 bytes).
 
 The protocol (what glimmer_main.cpp does, checked against its source):
     start    strata-glimmer --serve --model target.fq4.json --draft drafter.fq4.json --mmproj Vision.gguf --kv q4_0 --capacity N --elastic 1 --kv-init 4096
@@ -59,7 +59,7 @@ REFUSED = {"logprobs": "logprobs: not supported by the Muse Glimmer 1.5 engine",
            "presence_penalty": "presence_penalty: not supported by the Muse Glimmer 1.5 engine"}
 NO_IMAGES_REPLY = ("this Muse Glimmer 1.5 engine was started without its picture reader (--mmproj), so it does not read pictures; "
                    "send the text of the picture, or start it with --mmproj (an engine that reads images says images=1 at its start)")
-#: a client's reasoning level words -> the template's (tokenizer-glimmer15/chat_template.jinja: low / medium / high / xhigh, each a
+#: a client's reasoning level words -> the template's (models/glimmer15/tokenizer/chat_template.jinja: low / medium / high / xhigh, each a
 #: "Reasoning strength" of 8 / 32 / 256 / 512; the template raises on any other word).  serve.frontend's Qwen table would turn OpenAI's
 #: "high" into "xhigh"; this map (serve.frontend.use_effort_map, the same mechanism as the config's reasoning_effort_map) keeps the levels
 #: apart.  "none" / "minimal" / "off": the template has no thinking-off switch, so the least reasoning is asked for (low).
@@ -231,7 +231,7 @@ def end_ids(tokenizer) -> set[int]:
 
 
 def ensure_tokenizer(cfg: dict, tpath) -> bool:
-    """`serve._ensure_shape_tokenizer` for this kind: the directory serve reads is a copy of the tree's `tokenizer-glimmer15/` (what
+    """`serve._ensure_shape_tokenizer` for this kind: the directory serve reads is a copy of the tree's `models/glimmer15/tokenizer/` (what
     `strata-glimmer --export-tokenizer <model> <dir>` wrote, glimmer_main.cpp:622/:239-243), else what that command writes into it now
     (the engine reads the pack's Section 0: no graphics card, no model load - the same step the Hy4 / Inkling exporters take there).
     False when neither is there (serve's own error follows).  Zero network calls."""
@@ -242,7 +242,7 @@ def ensure_tokenizer(cfg: dict, tpath) -> bool:
     tpath = Path(tpath)
     if (tpath / "vocab.json").exists():
         return True
-    shipped = Path(__file__).resolve().parents[2] / "tokenizer-glimmer15"
+    shipped = Path(__file__).resolve().parents[2] / "models/glimmer15/tokenizer"
     if (shipped / "vocab.json").is_file():
         shutil.copytree(shipped, tpath, dirs_exist_ok=True)
         print(f"[strata] generated missing tokenizer from {shipped} -> {tpath}", flush=True)

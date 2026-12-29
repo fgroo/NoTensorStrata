@@ -447,11 +447,21 @@ def read_config(path) -> dict:
 def parse_config_text(text: str, path) -> dict:
     """read_config on text already read (the owner-launched server hashes the bytes it parses, launch attestation)."""
     try:
-        return json.loads(text)
+        doc = json.loads(text)
     except json.JSONDecodeError as e:
         raise SystemExit(f"[strata] {path} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}. Check the commas "
                          'between the entries of "args" (each option and each value is its own quoted entry, e.g. '
                          '"--ple-io", "mmap",) and that no entry is followed by a comma at the end of a list.') from None
+    if isinstance(doc, dict) and doc.get("schema_version") == 2:
+        repo_root = str(Path(__file__).resolve().parents[3])
+        if repo_root not in sys.path:
+            sys.path.append(repo_root)
+        from runtime.config_gen.serve_schema import compile_v2_to_runtime, validate_serve_v2
+        errs = validate_serve_v2(doc)
+        if errs:
+            raise SystemExit(f"[strata] {path}: invalid serve config v2: " + "; ".join(errs))
+        return compile_v2_to_runtime(doc)
+    return doc
 
 
 def lift_reasoning_effort_arg(cfg: dict) -> None:

@@ -2,7 +2,7 @@
 #   cmake -P engine/tests/cmake/ink_sm120a_test.cmake
 # A CMAKE_CUDA_ARCHITECTURES list such as "61-real;120-real;89-real" must give 120a-real for that file (ptxas fails on plain sm_120).
 get_filename_component(_here "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
-include("${_here}/../../src/inkling2/cuda/ink_sm120a.cmake")
+include("${_here}/../../src/inkling2mini/cuda/ink_sm120a.cmake")
 
 set(_failed 0)
 function(expect_archs expected)

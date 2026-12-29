@@ -1,6 +1,7 @@
 // src/kernels/cuda/fused_gdn.cu - see include/strata/kernels/fused_gdn.hpp.
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/core/geometry.hpp"
+#include "../../../../primitives/attn/gdn_gdp/gdn_gdp.hpp"
 
 #include <cuda_runtime.h>
 
@@ -33,7 +34,7 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
     const int col = threadIdx.x;          // 0..127
     const int rg = threadIdx.y;           // 0..3
     const int tid = rg * S + col;
-    const int qh = head % h_k;
+    const int qh = strata::primitives::gdn_gdp::qk_head_index(head, h_k);
     if (tid < S) { sk[tid] = k[qh * S + tid]; sq[tid] = q[qh * S + tid]; }
     float s[RPG];
     float* base = state + ((size_t) (rg * RPG) * h_v + head) * S + col;
@@ -48,11 +49,13 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
     red_kv[rg][col] = kv;
     __syncthreads();
     const float kv_col = red_kv[0][col] + red_kv[1][col] + red_kv[2][col] + red_kv[3][col];
-    const float delta = (v[head * S + col] - g * kv_col) * beta[head];
+    const float delta = strata::primitives::gdn_gdp::delta_update_scalar(
+        v[head * S + col], g, kv_col, beta[head], /*decayed_before=*/false);
     float o = 0.0f;
 #pragma unroll
     for (int r = 0; r < RPG; ++r) {
-        s[r] = fmaf(g, s[r], sk[rg * RPG + r] * delta);
+        s[r] = strata::primitives::gdn_gdp::state_rank1_update_elem(
+            s[r], g, sk[rg * RPG + r], delta, /*decayed_before=*/false);
         o = fmaf(s[r], sq[rg * RPG + r], o);
         base[r * row_stride] = s[r];
     }
@@ -60,7 +63,8 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
     __syncthreads();
     float oc = 0.0f, sq_part = 0.0f;
     if (rg == 0) {
-        oc = (red_o[0][col] + red_o[1][col] + red_o[2][col] + red_o[3][col]) * rsqrtf((float) S);
+        oc = (red_o[0][col] + red_o[1][col] + red_o[2][col] + red_o[3][col])
+             * strata::primitives::gdn_gdp::inv_sqrt_pos((float) S);
         sq_part = oc * oc;
     }
     // RMS over the head's 128 outputs: warps of row group 0 are threads 0..127.
@@ -69,7 +73,7 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_kernel(float* __restrict
     __syncthreads();
     if (rg == 0) {
         const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
-        const float scale = rsqrtf(ss / (float) S + eps);
+        const float scale = strata::primitives::gdn_gdp::inv_sqrt_pos(ss / (float) S + eps);
         const float zz = z[head * S + col];
         if constexpr (SILU) y[head * S + col] = oc * scale * gamma[col] * (zz / (1.0f + __expf(-zz)));
         else y[head * S + col] = oc * scale * gamma[col] * (1.0f / (1.0f + __expf(-zz)));
@@ -82,7 +86,9 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_kernel(float* __restrict__ hist
     __shared__ float part[S / 32];
     const int c = blockIdx.x * S + threadIdx.x;
     const float v0 = hist[c * 3], v1 = hist[c * 3 + 1], v2 = hist[c * 3 + 2], x = qkv[c];
-    float sum = v0 * w[c * 4] + v1 * w[c * 4 + 1] + v2 * w[c * 4 + 2] + x * w[c * 4 + 3];
+    const float hreg[3] = {v0, v1, v2};
+    float sum = strata::primitives::gdn_gdp::conv_step_elem(
+        hreg, x, w + c * 4, 4, /*zero_bias_rn=*/false, /*apply_silu=*/false);
     hist[c * 3] = v1;
     hist[c * 3 + 1] = v2;
     hist[c * 3 + 2] = x;
@@ -93,7 +99,8 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_kernel(float* __restrict__ hist
         if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sq;
         __syncthreads();
         const float ss = part[0] + part[1] + part[2] + part[3];
-        y *= rsqrtf(ss + eps);
+        y *= strata::primitives::gdn_gdp::l2_norm_inv_f32(
+            ss, S, eps, strata::primitives::gdn_gdp::NormMode::SumEps);
     }
     h[c] = y;
 }

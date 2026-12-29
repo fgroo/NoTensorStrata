@@ -30,6 +30,7 @@
 #if defined(__HIPCC__) || defined(STRATA_USE_HIP)
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
+#include "../../../../quant/codecs/e2m1_rdna2.cuh"
 #else
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -62,7 +63,13 @@ struct Word8 {          // 8 decoded elements: v[j] = half2(even 2j, odd 2j+1), 
 //           = { 0, pEven[j], 0, pOdd[j] } = half2(n_2j, n_2j+1), the sign at fp16 bit 15
 __device__ __forceinline__ Word8 kdec8_lean(uint32_t w) {
     Word8 r;
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN__)
+#if defined(STRATA_L3_GFX10) && STRATA_L3_GFX10 && !defined(__gfx1010__)
+    const uint4 hw = strata::quant::e2m1x8_to_half2x4_lean(w);
+    r.v[0] = hw.x;
+    r.v[1] = hw.y;
+    r.v[2] = hw.z;
+    r.v[3] = hw.w;
+#elif defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN__)
     const uint32_t mEven = w & 0x07070707u;
     const uint32_t mOdd  = (w >> 4) & 0x07070707u;
     uint32_t pEven = __builtin_amdgcn_perm(kTblHi, kTblLo, mEven);

@@ -86,7 +86,7 @@ int main() {
         CHECK(strata::prefill::own_only_build());
     }
     // TUNE-0216: the Qwen3.6 engine's two entries see the same fused switches on a CUDA card.  `strata --model`: prefill.cpp's start-up list
-    // (own_only_apply_defaults), then run()'s own (q36_entry_switches, set when unset); the standalone strata-q36: run()'s only.  Every switch the
+    // (own_only_apply_defaults), then run()'s own (q36_entry_switches, set when unset); the standalone strata-q35: run()'s only.  Every switch the
     // fused decision of a Turing (and any CUDA) card reads must end up with the same value on both, in a build without MMQ and with it.
     {
         auto entry_env = [](bool via_strata, bool mmq_built) {
@@ -110,7 +110,7 @@ int main() {
                     return "(unset)";
                 };
                 if (val(a) != val(b)) {
-                    std::fprintf(stderr, "FAIL q36 entries differ on %s (MMQ %d): strata --model %s, strata-q36 %s\n", k, (int) mmq_built, val(a).c_str(), val(b).c_str());
+                    std::fprintf(stderr, "FAIL q36 entries differ on %s (MMQ %d): strata --model %s, strata-q35 %s\n", k, (int) mmq_built, val(a).c_str(), val(b).c_str());
                     ++failed;
                 }
             }

@@ -1,16 +1,16 @@
 """NemoChonk pictures on the ncx engine: the prompt holds one [IMG] per merged-grid cell, laid out the way mistral_common lays them out.
 
-The pack's template writes ONE `[IMG]` (id 10) per picture.  The ncx engine (engine/src/nemochonk/ncx/ncx_serve.inc, the `image=<path>` GEN
+The pack's template writes ONE `[IMG]` (id 10) per picture.  The ncx engine (models/nemochonk/runtime/nemochonk_serve.inc, the `image=<path>` GEN
 keys: :500 pushes `ncx_pct_decode(v)`, :585 `ncx_load_image_rgb(path, 0, 0, ...)` + `vis->encode(...)`) encodes each picture to a merged grid
 gh x gw and refuses the request unless the prompt holds exactly sum(gh*gw) id-10 placeholders in the part after the resumed prefix (:596-601,
 `ERR image_token_count %zu placeholders vs %zu image tokens`).  So serve writes each picture's tokens itself, as mistral_common does and as the
 engine's own ncx_vision_image_tokens() does: gh rows of gw x [IMG] each followed by [IMG_BREAK] (12), the very last [IMG_BREAK] being [IMG_END]
 (13); gh*(gw+1) tokens.  The engine replaces only the [IMG] embeddings; the other two keep their own.
 
-The grid is the engine's size rule (ncx_vision_img.cpp:57-82, ncx_load_image_rgb with no target size: max_side 1540, ncx_vision.hpp:68): the
+The grid is the engine's size rule (nemochonk_vision_img.cpp:57-82, ncx_load_image_rgb with no target size: max_side 1540, nemochonk_vision.hpp:68): the
 longer side is brought down to at most 1540 px (both sides divided by the same ratio, rounded half away from zero like std::round), then each
-side is rounded UP to a multiple of 28 (`((int)side - 1) / 28 * 28 + 28`; patch 14 x spatial merge 2): gh = H/28, gw = W/28 (ncx_vision.cu:513,
-ncx_vision_cpu.cpp:768).  64 px -> 3 x 3, 448 px -> 16 x 16.  The sizes are read from the very file the engine reads (the PNG / JPEG / BMP / GIF
+side is rounded UP to a multiple of 28 (`((int)side - 1) / 28 * 28 + 28`; patch 14 x spatial merge 2): gh = H/28, gw = W/28 (nemochonk_vision.cu:513,
+nemochonk_vision_cpu.cpp:768).  64 px -> 3 x 3, 448 px -> 16 x 16.  The sizes are read from the very file the engine reads (the PNG / JPEG / BMP / GIF
 header that stb_image reads; Pillow for anything else), so the counts always agree.
 
 Ported from upstream/main (terminal/serve/nemochonk_images.py), unchanged.
@@ -22,7 +22,7 @@ import struct
 IMG_ID, IMG_BREAK_ID, IMG_END_ID = 10, 12, 13
 CELL = 28                      # patch 14 x spatial merge 2: one merged token per 28 x 28 px
 MAX_SIDE = 1540                # ncx_load_image_rgb's max_side (mistral_common's max_image_size)
-MAX_PIXELS = 64 * 1000 * 1000  # the engine refuses a file above 64 MP before decoding it (ncx_vision_img.cpp:18)
+MAX_PIXELS = 64 * 1000 * 1000  # the engine refuses a file above 64 MP before decoding it (nemochonk_vision_img.cpp:18)
 
 
 def expands_in_serve(info) -> bool:
@@ -93,7 +93,7 @@ def _round(x: float) -> int:
 
 
 def _cells(side: int) -> int:
-    """`((int)side - 1) / 28 * 28 + 28` of the engine (ncx_vision_img.cpp:80-81), in cells (C's division truncates toward zero: a 0 px side is one cell)."""
+    """`((int)side - 1) / 28 * 28 + 28` of the engine (nemochonk_vision_img.cpp:80-81), in cells (C's division truncates toward zero: a 0 px side is one cell)."""
     return (side - 1) // CELL + 1 if side >= 1 else 1
 
 

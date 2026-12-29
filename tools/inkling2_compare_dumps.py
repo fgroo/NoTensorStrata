@@ -4,7 +4,7 @@
     python3 tools/inkling2_compare_dumps.py --ours OURS.bin --mainline MAINLINE.bin --skip 38
 
 MAINLINE.bin is strata-inkling's --dump-ref output (int32 n_tok, int32 V, int32 ids[n_tok], float32
-logits[n_tok][V]; row k follows token ids[k]); OURS.bin is inkling2_walk --chain-test's
+logits[n_tok][V]; row k follows token ids[k]); OURS.bin is inkling2mini_walk --chain-test's
 STRATA_INKLING_DUMP_LOGITS file (float32 rows [V] in feeding order: the first after the prompt's last token).
 Row r of OURS compares with row skip + r of MAINLINE (skip = the prompt length). Full-vocabulary
 KL(mainline || ours) in nats and top-1 agreement; the reference itself is not involved - this measures two

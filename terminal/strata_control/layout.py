@@ -42,8 +42,9 @@ def default_runs() -> Path:
     try:
         from strata_control import model_state
         return model_state.state_dir() / "runs"
-    except ImportError:                       # layout.py used as a plain script: the classic place
-        return Path("~/.notensor/runs")
+    except ImportError:                       # layout.py used as a plain script: honor NOTENSOR_STATE_DIR
+        env = os.environ.get("NOTENSOR_STATE_DIR")
+        return Path(env).expanduser() / "runs" if env else Path("~/.notensor/runs")
 
 _scan = None
 
@@ -77,8 +78,10 @@ def _q40_pinned_names() -> set[str]:
     try:
         from strata_control.manifests import q40
         for spec in q40.QWEN4_FILES.values():
-            names.add(Path(spec.remote_path).name)
-            names.add(Path(spec.local_rel).name)
+            if spec.remote_path:
+                names.add(Path(spec.remote_path).name)
+            if spec.local_rel:
+                names.add(Path(spec.local_rel).name)
     except Exception:  # noqa: BLE001 - a tree without the manifest classifies by header alone
         pass
     return names

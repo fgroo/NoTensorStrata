@@ -22,6 +22,7 @@
 #include "strata/core/geometry.hpp"
 #include "strata/kernels/mrope.hpp"
 #include "strata/kernels/qsa_batch_check.hpp"
+#include "../../../../primitives/attn/sparse_indexer/sparse_indexer.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <atomic>
@@ -33,6 +34,7 @@
 
 namespace strata::kernels {
 namespace {
+namespace sp_idx = strata::primitives::sparse_indexer;
 std::atomic<bool> enabled{false};
 constexpr int D = 128, R = 4, ROT = 64, THREADS = 256;
 static_assert(D == strata::core::kCompiledGeometry.idx_key_dim && R == strata::core::kCompiledGeometry.idx_block && ROT == strata::core::kCompiledGeometry.n_rot,
@@ -74,11 +76,11 @@ __device__ __forceinline__ void append_body(const float* __restrict__ raw, const
                 if (d < D) {
                     // The spare's four gather indices all name cell zero. Completed blocks
                     // use chronological slices; each graph ADD materializes an F32 sum.
-                    float sum = pos == 0 ? incoming : tail[d];
-#pragma unroll
-                    for (int j = 1; j < R; ++j)
-                        sum = __fadd_rn(sum, pos == 0 || j == R - 1 ? incoming : tail[j * D + d]);
-                    mean = __fmaf_rn(0.25f, sum, 0.0f); // SCALE includes a zero bias.
+                    const float r0 = pos == 0 ? incoming : tail[d];
+                    const float r1 = pos == 0 ? incoming : tail[D + d];
+                    const float r2 = pos == 0 ? incoming : tail[2 * D + d];
+                    const float* const pool_rows[R] = {&r0, &r1, &r2, &incoming};
+                    mean = sp_idx::pool_mean_elem(pool_rows, R, 0); // SCALE includes a zero bias.
                 }
                 float square_sum = 0.0f;
                 if (d < D) square_sum += mean * mean;
@@ -88,12 +90,12 @@ __device__ __forceinline__ void append_body(const float* __restrict__ raw, const
                 __syncthreads();
                 square_sum = lane < THREADS / 32 ? partials[lane] : 0.0f;
                 square_sum = warp_sum(square_sum);
-                const float scale = rsqrtf(square_sum / D + epsilon);
-                if (d < D) values[d] = scale * mean * gamma[d];
+                const float scale = sp_idx::rmsnorm_scale(square_sum, D, epsilon);
+                if (d < D) values[d] = sp_idx::rmsnorm_elem(mean, scale, gamma[d]);
                 __syncthreads();
                 if (d < D) {
-                    const int b = pos / R;
-                    const int rope_pos = pos == 0 ? 0 : pos_base + R * b;
+                    const int b = sp_idx::pool_index(pos, R);
+                    const int rope_pos = pos == 0 ? 0 : pos_base + sp_idx::block_token_start(b, R);
                     float y = values[d];
                     if (d < ROT) {
                         const int pair = d % (ROT / 2);
@@ -194,14 +196,12 @@ __global__ void append_first(const float* __restrict__ raw, const float* __restr
     float mean = 0.0f;
     if (d < D) {
         const float incoming = __half2float(__float2half_rn(raw[d]));
-        float sum = incoming;
-#pragma unroll
-        for (int j = 1; j < R; ++j) sum = __fadd_rn(sum, incoming);
-        mean = __fmaf_rn(0.25f, sum, 0.0f);
+        const float* const pool_rows[R] = {&incoming, &incoming, &incoming, &incoming};
+        mean = sp_idx::pool_mean_elem(pool_rows, R, 0);
     }
     const float square_sum = norm_scale(mean, partials, d);
-    const float scale = rsqrtf(square_sum / D + epsilon);
-    if (d < D) values[d] = scale * mean * gamma[d];
+    const float scale = sp_idx::rmsnorm_scale(square_sum, D, epsilon);
+    if (d < D) values[d] = sp_idx::rmsnorm_elem(mean, scale, gamma[d]);
     __syncthreads();
     if (d >= D) return;
     const float y = pooled_value<TAB>(values, d, 0, theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale,
@@ -226,14 +226,13 @@ __global__ void append_blocks(const float* __restrict__ raw, int64_t n, int64_t 
             const int64_t cell = b * R + j;
             return cell >= p0 ? __half2float(__float2half_rn(raw[(cell - p0) * D + d])) : tail[j * D + d];
         };
-        float sum = key(0);
-#pragma unroll
-        for (int j = 1; j < R; ++j) sum = __fadd_rn(sum, key(j));
-        mean = __fmaf_rn(0.25f, sum, 0.0f);
+        const float k0 = key(0), k1 = key(1), k2 = key(2), k3 = key(3);
+        const float* const pool_rows[R] = {&k0, &k1, &k2, &k3};
+        mean = sp_idx::pool_mean_elem(pool_rows, R, 0);
     }
     const float square_sum = norm_scale(mean, partials, d);
-    const float scale = rsqrtf(square_sum / D + epsilon);
-    if (d < D) values[d] = scale * mean * gamma[d];
+    const float scale = sp_idx::rmsnorm_scale(square_sum, D, epsilon);
+    if (d < D) values[d] = sp_idx::rmsnorm_elem(mean, scale, gamma[d]);
     __syncthreads();
     if (d >= D) return;
     const int rope_pos = pos_base + R * (int) b;

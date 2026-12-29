@@ -1,8 +1,10 @@
-// include/strata/inkling2/minijson.hpp - the drafter mini-packs' manifest reader: objects, arrays,
-// strings, numbers, true/false/null. Enough for the extractor's schema, no external dependency.
-// (Extracted verbatim from dspark.cpp's anonymous namespace; dspark keeps its own copy.)
+// include/strata/inkling2/minijson.hpp - the shared minimal JSON reader for Inkling-2 manifests
+// (objects, arrays, strings with RFC 8259 escapes/UTF-8, int64/double numbers, true/false/null).
+// No external dependency.
 #pragma once
 
+#include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +18,8 @@ struct JVal {
     enum Kind { Null, Bool, Num, Str, Arr, Obj } kind = Null;
     bool b = false;
     double num = 0;
+    int64_t inum = 0;
+    bool is_int = false;
     std::string str;
     std::vector<JVal> arr;
     std::vector<std::pair<std::string, JVal>> obj;
@@ -45,6 +49,7 @@ struct JParser {
     const char* p = nullptr;
     const char* end = nullptr;
     std::string err;
+    bool strict_escapes = false;
 
     void ws() { while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p; }
     bool val(JVal& out) {
@@ -60,26 +65,125 @@ struct JParser {
     }
     bool fail(const char* why) { if (err.empty()) err = why; return false; }
     bool number(JVal& out) {
-        char* e = nullptr;
-        const double v = std::strtod(p, &e);
-        if (e == p) return fail("number expected");
-        p = e;
+        const char* start = p;
+        if (p < end && *p == '-') ++p;
+        const char* d0 = p;
+        while (p < end && *p >= '0' && *p <= '9') ++p;
+        if (p == d0) { p = start; return fail("number expected"); }
+        bool flt = false;
+        if (p < end && *p == '.') {
+            flt = true;
+            ++p;
+            while (p < end && *p >= '0' && *p <= '9') ++p;
+        }
+        if (p < end && (*p == 'e' || *p == 'E')) {
+            flt = true;
+            ++p;
+            if (p < end && (*p == '+' || *p == '-')) ++p;
+            while (p < end && *p >= '0' && *p <= '9') ++p;
+        }
+        std::string tok(start, p);
         out.kind = JVal::Num;
+        if (!flt) {
+            errno = 0;
+            char* e = nullptr;
+            const long long iv = std::strtoll(tok.c_str(), &e, 10);
+            if (e != tok.c_str() && errno != ERANGE) {
+                p = start + (e - tok.c_str());
+                out.is_int = true;
+                out.inum = static_cast<int64_t>(iv);
+                out.num = static_cast<double>(out.inum);
+                return true;
+            }
+        }
+        char* e = nullptr;
+        const double v = std::strtod(tok.c_str(), &e);
+        if (e == tok.c_str()) { p = start; return fail("number expected"); }
+        p = start + (e - tok.c_str());
+        out.is_int = false;
         out.num = v;
+        out.inum = (v >= -9223372036854775808.0 && v < 9223372036854775808.0) ? static_cast<int64_t>(v) : 0;
         return true;
+    }
+    static bool parse_hex4(const char*& cur, const char* lim, unsigned& out) {
+        if (lim - cur < 4) return false;
+        unsigned cp = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = *cur++;
+            cp <<= 4;
+            if (c >= '0' && c <= '9') cp |= static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') cp |= static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') cp |= static_cast<unsigned>(c - 'A' + 10);
+            else return false;
+        }
+        out = cp;
+        return true;
+    }
+    static void append_utf8(std::string& out, unsigned cp) {
+        if (cp < 0x80u) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
     }
     bool str(JVal& out) {
         if (p >= end || *p != '"') return fail("string expected");
         ++p;
         out.kind = JVal::Str;
         while (p < end && *p != '"') {
-            if (*p == '\\' && p + 1 < end) { ++p; switch (*p) {
-                case 'n': out.str += '\n'; break; case 't': out.str += '\t'; break;
-                case 'u': { // keep it simple: keep the code point's low byte for ascii, drop otherwise
-                    if (end - p >= 5) { out.str += (char) std::strtol(std::string(p + 1, p + 5).c_str(), nullptr, 16); p += 4; }
-                    break; }
-                default: out.str += *p; } ++p; continue; }
-            out.str += *p++;
+            if (*p == '\\') {
+                ++p;
+                if (p >= end) return fail(strict_escapes ? "truncated escape" : "unterminated string");
+                const char esc = *p++;
+                switch (esc) {
+                    case '"':  out.str.push_back('"'); break;
+                    case '\\': out.str.push_back('\\'); break;
+                    case '/':  out.str.push_back('/'); break;
+                    case 'b':  out.str.push_back('\b'); break;
+                    case 'f':  out.str.push_back('\f'); break;
+                    case 'n':  out.str.push_back('\n'); break;
+                    case 'r':  out.str.push_back('\r'); break;
+                    case 't':  out.str.push_back('\t'); break;
+                    case 'u': {
+                        if (end - p < 4) {
+                            if (strict_escapes) return fail("short \\u escape");
+                            break;
+                        }
+                        unsigned cp = 0;
+                        if (!parse_hex4(p, end, cp)) {
+                            if (strict_escapes) return fail("bad hex in \\u");
+                            break;
+                        }
+                        if (cp >= 0xD800u && cp <= 0xDBFFu && end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+                            p += 2;
+                            unsigned lo = 0;
+                            if (!parse_hex4(p, end, lo)) {
+                                if (strict_escapes) return fail("bad surrogate hex");
+                                break;
+                            }
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                        }
+                        append_utf8(out.str, cp);
+                        break;
+                    }
+                    default:
+                        if (strict_escapes) return fail("unknown escape");
+                        out.str.push_back(esc);
+                        break;
+                }
+                continue;
+            }
+            out.str.push_back(*p++);
         }
         if (p >= end) return fail("unterminated string");
         ++p;

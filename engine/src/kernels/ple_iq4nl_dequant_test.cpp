@@ -8,8 +8,8 @@
 //     writes for such a row);
 //   - an odd row count (not a multiple of the 256-thread block).
 // Exit 77 without a CUDA device.
-#include "strata/kernels/ngram.hpp"
-#include "strata/kernels/ple.hpp"
+#include "strata/engram/engram.hpp"
+#include "strata/engram/ple.hpp"
 
 #include <cuda_runtime.h>
 

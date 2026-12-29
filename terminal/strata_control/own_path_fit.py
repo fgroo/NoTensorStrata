@@ -1,4 +1,4 @@
-"""Which conversation context fits a graphics card for Qwen3.6-35B-A3B (the strata-q36 engine path, GitHub #5715): the one rule setup's context
+"""Which conversation context fits a graphics card for Qwen3.6-35B-A3B (the strata-q35 engine path, GitHub #5715): the one rule setup's context
 menu, the start line in serve/server.py and the app's estimate (via the catalog, tools/strata_mcp.py) use.  The app's copy of the formula
 (app/host/src/lib/native-fit.ts `ownPathCacheGb` / `ownPathContextFits`) is pinned to this one by app/host/tests/own-path-fit.test.mjs.
 
@@ -7,7 +7,7 @@ menu, the start line in serve/server.py and the app's estimate (via the catalog,
 
 The parts:
   BYTES_PER_TOKEN 47,104 B: derived from the engine's allocations, not measured.  Each session keeps fp32 K and V of the 10 attention layers and the
-      MTP block (11 x 2 KV heads x 256 x 2 x 4 B = 45,056 B, q36_engine.cu alloc_session; setup.py's kv_bytes_per_token, a parallel slot's figure)
+      MTP block (11 x 2 KV heads x 256 x 2 x 4 B = 45,056 B, q35_engine.cu alloc_session; setup.py's kv_bytes_per_token, a parallel slot's figure)
       and the engine keeps one fp16 copy of K and V at the full context for the prompt attention (2 x 256 x 2 x 2 B = 2,048 B, Engine::init k16 / v16).
   STATE_GIB: the 30 GDN layers' recurrent state of one session (setup.py state_gb 0.07 GB).
   BASE_GIB 8.55: everything on the card before the context: the dense weights (4.40 GiB, the same for every size in the field logs), the engine's
@@ -18,7 +18,7 @@ The parts:
       48-64K may start).  Nothing the product reads today (the OS, memory.total) tells the two apart.  NOT MEASURED HERE: a start on the
       owner's RTX 5070 (with the card's used memory logged before it) replaces this one number.
   HYBRID_MIN_GIB: what the hybrid mode allocates after the session even with no expert slot (the staging pair for the prompt layers and the CPU
-      part's outputs, q36_engine.cu place_experts): UD-Q4_K_XL 1256 MiB (#5715 log), UD-Q6_K_XL 1760 MiB (#3687 log, RTX 3060 12 GB); Q8_0 taken as
+      part's outputs, q35_engine.cu place_experts): UD-Q4_K_XL 1256 MiB (#5715 log), UD-Q6_K_XL 1760 MiB (#3687 log, RTX 3060 12 GB); Q8_0 taken as
       UD-Q6_K_XL (#2747 log: the same 1.59 GiB staging pair).
   Ornith-1.5-35B-A3B (setup.py OWN_PATH_FAMILIES['ornith']): the same engine path, so BYTES_PER_TOKEN and STATE_GIB are its numbers as they
       are for q36; its base is q36's with the dense weights swapped, per size (DENSE_GPU_GIB_ORNITH, measured on a 3090 on 2026-11-27), its staging figures are q36's (HYBRID_MIN_ORNITH).

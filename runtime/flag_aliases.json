@@ -1,0 +1,2491 @@
+{
+  "version": 1,
+  "aliases": {
+    "FNX_ADMIT_INTERLEAVE": {
+      "canonical": "STRATA_QWEN38FN_ADMIT_INTERLEAVE",
+      "remove_after": "next-release"
+    },
+    "FNX_ARENA": {
+      "canonical": "STRATA_QWEN38FN_ARENA",
+      "remove_after": "next-release"
+    },
+    "FNX_ARENA_BASE_PAGES": {
+      "canonical": "STRATA_QWEN38FN_ARENA_BASE_PAGES",
+      "remove_after": "next-release"
+    },
+    "FNX_ARENA_CHURN": {
+      "canonical": "STRATA_QWEN38FN_ARENA_CHURN",
+      "remove_after": "next-release"
+    },
+    "FNX_ARENA_RESERVE_MIB": {
+      "canonical": "STRATA_QWEN38FN_ARENA_RESERVE_MIB",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_DRAFT": {
+      "canonical": "STRATA_QWEN38FN_BATCH_DRAFT",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_DRAFTS": {
+      "canonical": "STRATA_QWEN38FN_BATCH_DRAFTS",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_FIXED": {
+      "canonical": "STRATA_QWEN38FN_BATCH_FIXED",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_HORIZON": {
+      "canonical": "STRATA_QWEN38FN_BATCH_HORIZON",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_STATS": {
+      "canonical": "STRATA_QWEN38FN_BATCH_STATS",
+      "remove_after": "next-release"
+    },
+    "FNX_BATCH_TRACE": {
+      "canonical": "STRATA_QWEN38FN_BATCH_TRACE",
+      "remove_after": "next-release"
+    },
+    "FNX_BDECODE_SEED": {
+      "canonical": "STRATA_QWEN38FN_BDECODE_SEED",
+      "remove_after": "next-release"
+    },
+    "FNX_BENCH_CTX": {
+      "canonical": "STRATA_QWEN38FN_BENCH_CTX",
+      "remove_after": "next-release"
+    },
+    "FNX_CAPTURE_AFTER": {
+      "canonical": "STRATA_QWEN38FN_CAPTURE_AFTER",
+      "remove_after": "next-release"
+    },
+    "FNX_DF2_CALL_MS": {
+      "canonical": "STRATA_QWEN38FN_DF2_CALL_MS",
+      "remove_after": "next-release"
+    },
+    "FNX_DF2_CONF": {
+      "canonical": "STRATA_QWEN38FN_DF2_CONF",
+      "remove_after": "next-release"
+    },
+    "FNX_DF2_DEFER": {
+      "canonical": "STRATA_QWEN38FN_DF2_DEFER",
+      "remove_after": "next-release"
+    },
+    "FNX_DF2_REFRESH": {
+      "canonical": "STRATA_QWEN38FN_DF2_REFRESH",
+      "remove_after": "next-release"
+    },
+    "FNX_DF2_TRACE": {
+      "canonical": "STRATA_QWEN38FN_DF2_TRACE",
+      "remove_after": "next-release"
+    },
+    "FNX_DRAFT": {
+      "canonical": "STRATA_QWEN38FN_DRAFT",
+      "remove_after": "next-release"
+    },
+    "FNX_DRAFT_ADAPT": {
+      "canonical": "STRATA_QWEN38FN_DRAFT_ADAPT",
+      "remove_after": "next-release"
+    },
+    "FNX_DRAFT_PEN": {
+      "canonical": "STRATA_QWEN38FN_DRAFT_PEN",
+      "remove_after": "next-release"
+    },
+    "FNX_DRAFT_SAMPLE": {
+      "canonical": "STRATA_QWEN38FN_DRAFT_SAMPLE",
+      "remove_after": "next-release"
+    },
+    "FNX_DUMP_FIRST_LOGITS": {
+      "canonical": "STRATA_QWEN38FN_DUMP_FIRST_LOGITS",
+      "remove_after": "next-release"
+    },
+    "FNX_EXACT_REF": {
+      "canonical": "STRATA_QWEN38FN_EXACT_REF",
+      "remove_after": "next-release"
+    },
+    "FNX_EXPERT_PROFILE": {
+      "canonical": "STRATA_QWEN38FN_EXPERT_PROFILE",
+      "remove_after": "next-release"
+    },
+    "FNX_EXPERT_RAM_GIB": {
+      "canonical": "STRATA_QWEN38FN_EXPERT_RAM_GIB",
+      "remove_after": "next-release"
+    },
+    "FNX_GDN_TIME": {
+      "canonical": "STRATA_QWEN38FN_GDN_TIME",
+      "remove_after": "next-release"
+    },
+    "FNX_HC1": {
+      "canonical": "STRATA_QWEN38FN_HC1",
+      "remove_after": "next-release"
+    },
+    "FNX_HC_BAR_WRAP": {
+      "canonical": "STRATA_QWEN38FN_HC_BAR_WRAP",
+      "remove_after": "next-release"
+    },
+    "FNX_HC_GRID": {
+      "canonical": "STRATA_QWEN38FN_HC_GRID",
+      "remove_after": "next-release"
+    },
+    "FNX_HIP_MEMOP": {
+      "canonical": "STRATA_QWEN38FN_HIP_MEMOP",
+      "remove_after": "next-release"
+    },
+    "FNX_IMAGES": {
+      "canonical": "STRATA_QWEN38FN_IMAGES",
+      "remove_after": "next-release"
+    },
+    "FNX_KV8": {
+      "canonical": "STRATA_QWEN38FN_KV8",
+      "remove_after": "next-release"
+    },
+    "FNX_LAB_DIR": {
+      "canonical": "STRATA_QWEN38FN_LAB_DIR",
+      "remove_after": "next-release"
+    },
+    "FNX_LANES": {
+      "canonical": "STRATA_QWEN38FN_LANES",
+      "remove_after": "next-release"
+    },
+    "FNX_MAX_CTX": {
+      "canonical": "STRATA_QWEN38FN_MAX_CTX",
+      "remove_after": "next-release"
+    },
+    "FNX_MTP_EXPERTS": {
+      "canonical": "STRATA_QWEN38FN_MTP_EXPERTS",
+      "remove_after": "next-release"
+    },
+    "FNX_NO_TWIN": {
+      "canonical": "STRATA_QWEN38FN_NO_TWIN",
+      "remove_after": "next-release"
+    },
+    "FNX_ONEHOP": {
+      "canonical": "STRATA_QWEN38FN_ONEHOP",
+      "remove_after": "next-release"
+    },
+    "FNX_PEER": {
+      "canonical": "STRATA_QWEN38FN_PEER",
+      "remove_after": "next-release"
+    },
+    "FNX_PEER_PARTS": {
+      "canonical": "STRATA_QWEN38FN_PEER_PARTS",
+      "remove_after": "next-release"
+    },
+    "FNX_PEER_PROBE_FAIL": {
+      "canonical": "STRATA_QWEN38FN_PEER_PROBE_FAIL",
+      "remove_after": "next-release"
+    },
+    "FNX_PFX_ATTN_DMA": {
+      "canonical": "STRATA_QWEN38FN_PFX_ATTN_DMA",
+      "remove_after": "next-release"
+    },
+    "FNX_PFX_ATTN_I8": {
+      "canonical": "STRATA_QWEN38FN_PFX_ATTN_I8",
+      "remove_after": "next-release"
+    },
+    "FNX_PFX_GDN_TC": {
+      "canonical": "STRATA_QWEN38FN_PFX_GDN_TC",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_A2A_ROWS": {
+      "canonical": "STRATA_QWEN38FN_PF_A2A_ROWS",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_ATTN_DEC": {
+      "canonical": "STRATA_QWEN38FN_PF_ATTN_DEC",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_ATT_PIECES": {
+      "canonical": "STRATA_QWEN38FN_PF_ATT_PIECES",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_DMA": {
+      "canonical": "STRATA_QWEN38FN_PF_DMA",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_DMA_BARRIER": {
+      "canonical": "STRATA_QWEN38FN_PF_DMA_BARRIER",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_DMA_CHECK": {
+      "canonical": "STRATA_QWEN38FN_PF_DMA_CHECK",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_DRAFT8": {
+      "canonical": "STRATA_QWEN38FN_PF_DRAFT8",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_F16ACC": {
+      "canonical": "STRATA_QWEN38FN_PF_F16ACC",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_GATHER": {
+      "canonical": "STRATA_QWEN38FN_PF_GATHER",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_GDN_CHECK": {
+      "canonical": "STRATA_QWEN38FN_PF_GDN_CHECK",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_GDN_CHUNK": {
+      "canonical": "STRATA_QWEN38FN_PF_GDN_CHUNK",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_GEMM_LOG": {
+      "canonical": "STRATA_QWEN38FN_PF_GEMM_LOG",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT_F16": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT_F16",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT_FULL": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT_FULL",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT_LT": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT_LT",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT_MIN": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT_MIN",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HCSPLIT_PIECES": {
+      "canonical": "STRATA_QWEN38FN_PF_HCSPLIT_PIECES",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_HC_CHECK": {
+      "canonical": "STRATA_QWEN38FN_PF_HC_CHECK",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_MOE_Q8": {
+      "canonical": "STRATA_QWEN38FN_PF_MOE_Q8",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_OVERLAP": {
+      "canonical": "STRATA_QWEN38FN_PF_OVERLAP",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_PASS": {
+      "canonical": "STRATA_QWEN38FN_PF_PASS",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_PEER": {
+      "canonical": "STRATA_QWEN38FN_PF_PEER",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_QSA_ROWS": {
+      "canonical": "STRATA_QWEN38FN_PF_QSA_ROWS",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_RCCL": {
+      "canonical": "STRATA_QWEN38FN_PF_RCCL",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_RCCL_F32": {
+      "canonical": "STRATA_QWEN38FN_PF_RCCL_F32",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_RING_SM": {
+      "canonical": "STRATA_QWEN38FN_PF_RING_SM",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_ROWS": {
+      "canonical": "STRATA_QWEN38FN_PF_ROWS",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_SEND": {
+      "canonical": "STRATA_QWEN38FN_PF_SEND",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_SEQ_START": {
+      "canonical": "STRATA_QWEN38FN_PF_SEQ_START",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_STAGE_MIB": {
+      "canonical": "STRATA_QWEN38FN_PF_STAGE_MIB",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_STAGE_ROWS": {
+      "canonical": "STRATA_QWEN38FN_PF_STAGE_ROWS",
+      "remove_after": "next-release"
+    },
+    "FNX_PF_TIMING": {
+      "canonical": "STRATA_QWEN38FN_PF_TIMING",
+      "remove_after": "next-release"
+    },
+    "FNX_PRECAP": {
+      "canonical": "STRATA_QWEN38FN_PRECAP",
+      "remove_after": "next-release"
+    },
+    "FNX_PRECAP_GRAPHS": {
+      "canonical": "STRATA_QWEN38FN_PRECAP_GRAPHS",
+      "remove_after": "next-release"
+    },
+    "FNX_PRECAP_TRACE": {
+      "canonical": "STRATA_QWEN38FN_PRECAP_TRACE",
+      "remove_after": "next-release"
+    },
+    "FNX_PREFETCH_PROBE": {
+      "canonical": "STRATA_QWEN38FN_PREFETCH_PROBE",
+      "remove_after": "next-release"
+    },
+    "FNX_PREFILL": {
+      "canonical": "STRATA_QWEN38FN_PREFILL",
+      "remove_after": "next-release"
+    },
+    "FNX_QSA_DENSE": {
+      "canonical": "STRATA_QWEN38FN_QSA_DENSE",
+      "remove_after": "next-release"
+    },
+    "FNX_RCCL_LIB": {
+      "canonical": "STRATA_QWEN38FN_RCCL_LIB",
+      "remove_after": "next-release"
+    },
+    "FNX_RING_F32": {
+      "canonical": "STRATA_QWEN38FN_RING_F32",
+      "remove_after": "next-release"
+    },
+    "FNX_RING_GRID": {
+      "canonical": "STRATA_QWEN38FN_RING_GRID",
+      "remove_after": "next-release"
+    },
+    "FNX_RING_TAG_START": {
+      "canonical": "STRATA_QWEN38FN_RING_TAG_START",
+      "remove_after": "next-release"
+    },
+    "FNX_ROPE_SCALE": {
+      "canonical": "STRATA_QWEN38FN_ROPE_SCALE",
+      "remove_after": "next-release"
+    },
+    "FNX_ROUTE_COUNT": {
+      "canonical": "STRATA_QWEN38FN_ROUTE_COUNT",
+      "remove_after": "next-release"
+    },
+    "FNX_ROUTE_FILE": {
+      "canonical": "STRATA_QWEN38FN_ROUTE_FILE",
+      "remove_after": "next-release"
+    },
+    "FNX_ROUTE_TRACE": {
+      "canonical": "STRATA_QWEN38FN_ROUTE_TRACE",
+      "remove_after": "next-release"
+    },
+    "FNX_ROUTE_TRACE_FILE": {
+      "canonical": "STRATA_QWEN38FN_ROUTE_TRACE_FILE",
+      "remove_after": "next-release"
+    },
+    "FNX_SELFTEST": {
+      "canonical": "STRATA_QWEN38FN_SELFTEST",
+      "remove_after": "next-release"
+    },
+    "FNX_SELFTEST_FAIL": {
+      "canonical": "STRATA_QWEN38FN_SELFTEST_FAIL",
+      "remove_after": "next-release"
+    },
+    "FNX_SH_FUSE": {
+      "canonical": "STRATA_QWEN38FN_SH_FUSE",
+      "remove_after": "next-release"
+    },
+    "FNX_SKIP_BAR1_CHECK": {
+      "canonical": "STRATA_QWEN38FN_SKIP_BAR1_CHECK",
+      "remove_after": "next-release"
+    },
+    "FNX_SPECULATE": {
+      "canonical": "STRATA_QWEN38FN_SPECULATE",
+      "remove_after": "next-release"
+    },
+    "FNX_YARN_ORIG_CTX": {
+      "canonical": "STRATA_QWEN38FN_YARN_ORIG_CTX",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_BF16_PREFILL": {
+      "canonical": "STRATA_GLIMMER15_BF16_PREFILL",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_FQ4_T16_LDS": {
+      "canonical": "STRATA_GLIMMER15_FQ4_T16_LDS",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_INT8_PREFILL": {
+      "canonical": "STRATA_GLIMMER15_INT8_PREFILL",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_IQ2XXS_OFF": {
+      "canonical": "STRATA_GLIMMER15_IQ2XXS_OFF",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_IQS": {
+      "canonical": "STRATA_GLIMMER15_IQS",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_KV_SPLIT": {
+      "canonical": "STRATA_GLIMMER15_KV_SPLIT",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_PF_Q8TILE": {
+      "canonical": "STRATA_GLIMMER15_PF_Q8TILE",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_PROBE_TAIL": {
+      "canonical": "STRATA_GLIMMER15_PROBE_TAIL",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_PROFILE": {
+      "canonical": "STRATA_GLIMMER15_PROFILE",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_T16_OFF": {
+      "canonical": "STRATA_GLIMMER15_T16_OFF",
+      "remove_after": "next-release"
+    },
+    "GLIMMER_WINDOW_GRAPH": {
+      "canonical": "STRATA_GLIMMER15_WINDOW_GRAPH",
+      "remove_after": "next-release"
+    },
+    "IK2_EP_SPLIT": {
+      "canonical": "STRATA_INKLING2MINI_EP_SPLIT",
+      "remove_after": "release+1"
+    },
+    "IK2_GPUS": {
+      "canonical": "STRATA_INKLING2MINI_GPUS",
+      "remove_after": "release+1"
+    },
+    "INK2_CPU_NODES": {
+      "canonical": "STRATA_INKLING2MINI_CPU_NODES",
+      "remove_after": "release+1"
+    },
+    "INK_BC_SOLO_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_BC_SOLO_CHUNK",
+      "remove_after": "release+1"
+    },
+    "INK_DUMP_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_DUMP_CHUNK",
+      "remove_after": "release+1"
+    },
+    "INK_GGUF_SK_BITS": {
+      "canonical": "STRATA_INKLING2MINI_GGUF_SK_BITS",
+      "remove_after": "release+1"
+    },
+    "INK_HIP_FORCE_SK_TRANSCODE": {
+      "canonical": "STRATA_INKLING2MINI_HIP_FORCE_SK_TRANSCODE",
+      "remove_after": "release+1"
+    },
+    "INK_HIP_PEER_PINNED": {
+      "canonical": "STRATA_INKLING2MINI_HIP_PEER_PINNED",
+      "remove_after": "release+1"
+    },
+    "INK_KLD_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_KLD_CHUNK",
+      "remove_after": "release+1"
+    },
+    "INK_LOGITS_HASH": {
+      "canonical": "STRATA_INKLING2MINI_LOGITS_HASH",
+      "remove_after": "release+1"
+    },
+    "INK_METAL_FORCE_MODEL_FILE": {
+      "canonical": "STRATA_INKLING2MINI_METAL_FORCE_MODEL_FILE",
+      "remove_after": "release+1"
+    },
+    "INK_METAL_FORCE_SK_TRANSCODE": {
+      "canonical": "STRATA_INKLING2MINI_METAL_FORCE_SK_TRANSCODE",
+      "remove_after": "release+1"
+    },
+    "INK_METAL_MAX_BUF_MB": {
+      "canonical": "STRATA_INKLING2MINI_METAL_MAX_BUF_MB",
+      "remove_after": "release+1"
+    },
+    "INK_RING_CHECK_BATCH": {
+      "canonical": "STRATA_INKLING2MINI_RING_CHECK_BATCH",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_BACKEND": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_BACKEND",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_CPU_THREADS": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_CPU_THREADS",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_FORCE_SK_TRANSCODE": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_FORCE_SK_TRANSCODE",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_HYBRID_STATS": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_HYBRID_STATS",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_NO_HYBRID": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_NO_HYBRID",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_NO_XMX": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_NO_XMX_ALT",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_PEER_PINNED": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_PEER_PINNED",
+      "remove_after": "release+1"
+    },
+    "INK_SYCL_XMX_MOE_MIN_N": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_XMX_MOE_MIN_N",
+      "remove_after": "release+1"
+    },
+    "INK_SY_D2D_KERNEL": {
+      "canonical": "STRATA_INKLING2MINI_SY_D2D_KERNEL",
+      "remove_after": "release+1"
+    },
+    "INK_SY_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_SY_DEBUG",
+      "remove_after": "release+1"
+    },
+    "INK_SY_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_SY_GRAPH",
+      "remove_after": "release+1"
+    },
+    "INK_SY_PROF": {
+      "canonical": "STRATA_INKLING2MINI_SY_PROF",
+      "remove_after": "release+1"
+    },
+    "INK_SY_TIMING": {
+      "canonical": "STRATA_INKLING2MINI_SY_TIMING",
+      "remove_after": "release+1"
+    },
+    "INK_TEST_NO_CHECKPOINT": {
+      "canonical": "STRATA_INKLING2MINI_TEST_NO_CHECKPOINT",
+      "remove_after": "release+1"
+    },
+    "INK_TEST_SLOW_TEARDOWN_MS": {
+      "canonical": "STRATA_INKLING2MINI_TEST_SLOW_TEARDOWN_MS",
+      "remove_after": "release+1"
+    },
+    "INK_TEST_TAIL_ROLE": {
+      "canonical": "STRATA_INKLING2MINI_TEST_TAIL_ROLE",
+      "remove_after": "release+1"
+    },
+    "NCSY_ABL": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_ABL",
+      "remove_after": "release+1"
+    },
+    "NCSY_CPU_MOE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_CPU_MOE",
+      "remove_after": "release+1"
+    },
+    "NCSY_CPU_THREADS": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_CPU_THREADS",
+      "remove_after": "release+1"
+    },
+    "NCSY_FAKE_STAGE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_FAKE_STAGE",
+      "remove_after": "release+1"
+    },
+    "NCSY_FORCE_ASYNC": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_FORCE_ASYNC",
+      "remove_after": "release+1"
+    },
+    "NCSY_I8ABL": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_I8ABL",
+      "remove_after": "release+1"
+    },
+    "NCSY_LCR1": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_LCR1",
+      "remove_after": "release+1"
+    },
+    "NCSY_LCR2": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_LCR2",
+      "remove_after": "release+1"
+    },
+    "NCSY_MTP_DCUT": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_MTP_DCUT",
+      "remove_after": "release+1"
+    },
+    "NCSY_MTP_DEPTH": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_MTP_DEPTH",
+      "remove_after": "release+1"
+    },
+    "NCSY_MTP_NO_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_MTP_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCSY_MTP_TOPK": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_MTP_TOPK",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_ASYNC": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_ASYNC",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_DYN_CACHE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_DYN_CACHE",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_I8PF": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_I8PF",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_IMM_CL": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_IMM_CL",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_LOOK": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_LOOK",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_PAGEABLE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_PAGEABLE",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_PP_POOL": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_PP_POOL",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_S4R": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_S4R",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_S8R": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_S8R",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_TRUNK_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_TRUNK_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCSY_NO_XMX": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_NO_XMX",
+      "remove_after": "release+1"
+    },
+    "NCSY_OLD_DSA": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_OLD_DSA",
+      "remove_after": "release+1"
+    },
+    "NCSY_OLD_MULTI": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_OLD_MULTI",
+      "remove_after": "release+1"
+    },
+    "NCSY_PP_CHUNK": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_PP_CHUNK",
+      "remove_after": "release+1"
+    },
+    "NCSY_SIMPLE_MOE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_SIMPLE_MOE",
+      "remove_after": "release+1"
+    },
+    "NCSY_STAGE_PINNED": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_STAGE_PINNED",
+      "remove_after": "release+1"
+    },
+    "NCSY_TRACE": {
+      "canonical": "STRATA_NEMOCHONK_SYCL_TRACE",
+      "remove_after": "release+1"
+    },
+    "NCXV_ATTN_GEMM_MIN": {
+      "canonical": "STRATA_NEMOCHONK_VISION_ATTN_GEMM_MIN",
+      "remove_after": "release+1"
+    },
+    "NCXV_NO_AVX512": {
+      "canonical": "STRATA_NEMOCHONK_VISION_NO_AVX512",
+      "remove_after": "release+1"
+    },
+    "NCXV_THREADS": {
+      "canonical": "STRATA_NEMOCHONK_VISION_THREADS",
+      "remove_after": "release+1"
+    },
+    "NCX_ADMIT_MARGIN": {
+      "canonical": "STRATA_NEMOCHONK_ADMIT_MARGIN",
+      "remove_after": "release+1"
+    },
+    "NCX_ARCH_CLASS": {
+      "canonical": "STRATA_NEMOCHONK_ARCH_CLASS",
+      "remove_after": "release+1"
+    },
+    "NCX_ASYNC_PROMO": {
+      "canonical": "STRATA_NEMOCHONK_ASYNC_PROMO",
+      "remove_after": "release+1"
+    },
+    "NCX_BENCH_DEEP": {
+      "canonical": "STRATA_NEMOCHONK_BENCH_DEEP",
+      "remove_after": "release+1"
+    },
+    "NCX_BF16_F32": {
+      "canonical": "STRATA_NEMOCHONK_BF16_F32",
+      "remove_after": "release+1"
+    },
+    "NCX_BW": {
+      "canonical": "STRATA_NEMOCHONK_BW",
+      "remove_after": "release+1"
+    },
+    "NCX_BW_BIG": {
+      "canonical": "STRATA_NEMOCHONK_BW_BIG",
+      "remove_after": "release+1"
+    },
+    "NCX_BW_X2": {
+      "canonical": "STRATA_NEMOCHONK_BW_X2",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_ADMIT": {
+      "canonical": "STRATA_NEMOCHONK_CPU_ADMIT",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_CALIB": {
+      "canonical": "STRATA_NEMOCHONK_CPU_CALIB",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_CALIB_RATIO": {
+      "canonical": "STRATA_NEMOCHONK_CPU_CALIB_RATIO",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_E8P_GATHER": {
+      "canonical": "STRATA_NEMOCHONK_CPU_E8P_GATHER",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_EXPERTS": {
+      "canonical": "STRATA_NEMOCHONK_CPU_EXPERTS",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_GROUP": {
+      "canonical": "STRATA_NEMOCHONK_CPU_GROUP",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_INT8": {
+      "canonical": "STRATA_NEMOCHONK_CPU_INT8",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_ISA": {
+      "canonical": "STRATA_NEMOCHONK_CPU_ISA",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_ITEMS": {
+      "canonical": "STRATA_NEMOCHONK_CPU_ITEMS",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_LINK_GBS": {
+      "canonical": "STRATA_NEMOCHONK_CPU_LINK_GBS",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_MAPPED": {
+      "canonical": "STRATA_NEMOCHONK_CPU_MAPPED",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_MAX_PAGEABLE": {
+      "canonical": "STRATA_NEMOCHONK_CPU_MAX_PAGEABLE",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_MAX_PINNED": {
+      "canonical": "STRATA_NEMOCHONK_CPU_MAX_PINNED",
+      "remove_after": "release+1"
+    },
+    "NCX_CPU_SPIN_US": {
+      "canonical": "STRATA_NEMOCHONK_CPU_SPIN_US",
+      "remove_after": "release+1"
+    },
+    "NCX_DBG_SKIP": {
+      "canonical": "STRATA_NEMOCHONK_DBG_SKIP",
+      "remove_after": "release+1"
+    },
+    "NCX_DCUT": {
+      "canonical": "STRATA_NEMOCHONK_DRAFT_CUTOFF",
+      "remove_after": "release+1"
+    },
+    "NCX_DIRECT_PIN": {
+      "canonical": "STRATA_NEMOCHONK_DIRECT_PIN",
+      "remove_after": "release+1"
+    },
+    "NCX_DMA_BATCH": {
+      "canonical": "STRATA_NEMOCHONK_DMA_BATCH",
+      "remove_after": "release+1"
+    },
+    "NCX_DM_SMEM": {
+      "canonical": "STRATA_NEMOCHONK_DM_SMEM",
+      "remove_after": "release+1"
+    },
+    "NCX_DOWN_PAR": {
+      "canonical": "STRATA_NEMOCHONK_DOWN_PAR",
+      "remove_after": "release+1"
+    },
+    "NCX_DRAFT": {
+      "canonical": "STRATA_NEMOCHONK_DRAFT",
+      "remove_after": "release+1"
+    },
+    "NCX_EARLY": {
+      "canonical": "STRATA_NEMOCHONK_EARLY",
+      "remove_after": "release+1"
+    },
+    "NCX_EKV_CHUNK": {
+      "canonical": "STRATA_NEMOCHONK_EKV_CHUNK",
+      "remove_after": "release+1"
+    },
+    "NCX_EKV_LOG": {
+      "canonical": "STRATA_NEMOCHONK_EKV_LOG",
+      "remove_after": "release+1"
+    },
+    "NCX_EKV_MEMSET": {
+      "canonical": "STRATA_NEMOCHONK_EKV_MEMSET",
+      "remove_after": "release+1"
+    },
+    "NCX_ELASTIC_KV": {
+      "canonical": "STRATA_NEMOCHONK_ELASTIC_KV",
+      "remove_after": "release+1"
+    },
+    "NCX_ERR_TRACE": {
+      "canonical": "STRATA_NEMOCHONK_ERR_TRACE",
+      "remove_after": "release+1"
+    },
+    "NCX_EXPERT_INT8": {
+      "canonical": "STRATA_NEMOCHONK_EXPERT_INT8",
+      "remove_after": "release+1"
+    },
+    "NCX_EXP_I8": {
+      "canonical": "STRATA_NEMOCHONK_EXPERT_INT8_MODE",
+      "remove_after": "release+1"
+    },
+    "NCX_F16_TRUNK": {
+      "canonical": "STRATA_NEMOCHONK_F16_TRUNK",
+      "remove_after": "release+1"
+    },
+    "NCX_FUSE2": {
+      "canonical": "STRATA_NEMOCHONK_FUSE2",
+      "remove_after": "release+1"
+    },
+    "NCX_FWD_TIME": {
+      "canonical": "STRATA_NEMOCHONK_FWD_TIME",
+      "remove_after": "release+1"
+    },
+    "NCX_GB_MB": {
+      "canonical": "STRATA_NEMOCHONK_GB_MB",
+      "remove_after": "release+1"
+    },
+    "NCX_GDP_FAST": {
+      "canonical": "STRATA_NEMOCHONK_GDP_FAST",
+      "remove_after": "release+1"
+    },
+    "NCX_GDP_FUSE": {
+      "canonical": "STRATA_NEMOCHONK_GDP_FUSE",
+      "remove_after": "release+1"
+    },
+    "NCX_GDP_SCAN": {
+      "canonical": "STRATA_NEMOCHONK_GDP_SCAN",
+      "remove_after": "release+1"
+    },
+    "NCX_GEMV_RW": {
+      "canonical": "STRATA_NEMOCHONK_GEMV_RW",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_CPU_AVX2": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_CPU_AVX2",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_Q8": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_Q8",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_Q8_DBG": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_Q8_DBG",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_Q8_MAXP": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_Q8_MAXP",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_SDOT4": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_SDOT4",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_SDOT4_DBG": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_SDOT4_DBG",
+      "remove_after": "release+1"
+    },
+    "NCX_GGUF_SDOT4_MINT": {
+      "canonical": "STRATA_NEMOCHONK_GGUF_SDOT4_MINT",
+      "remove_after": "release+1"
+    },
+    "NCX_GRAPH_MAX_T": {
+      "canonical": "STRATA_NEMOCHONK_GRAPH_MAX_T",
+      "remove_after": "release+1"
+    },
+    "NCX_GROUPED": {
+      "canonical": "STRATA_NEMOCHONK_GROUPED",
+      "remove_after": "release+1"
+    },
+    "NCX_GROUPED_DP4A": {
+      "canonical": "STRATA_NEMOCHONK_GROUPED_DP4A",
+      "remove_after": "release+1"
+    },
+    "NCX_GROUPED_F16": {
+      "canonical": "STRATA_NEMOCHONK_GROUPED_F16",
+      "remove_after": "release+1"
+    },
+    "NCX_GROUPED_I8": {
+      "canonical": "STRATA_NEMOCHONK_GROUPED_I8",
+      "remove_after": "release+1"
+    },
+    "NCX_HEAD_SPLIT": {
+      "canonical": "STRATA_NEMOCHONK_HEAD_SPLIT",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_BUCKET": {
+      "canonical": "STRATA_NEMOCHONK_HIP_BUCKET",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_DEDUP": {
+      "canonical": "STRATA_NEMOCHONK_HIP_DEDUP",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_EARLY_STG": {
+      "canonical": "STRATA_NEMOCHONK_HIP_EARLY_STG",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_GPC": {
+      "canonical": "STRATA_NEMOCHONK_HIP_GPC",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_LDS_RW": {
+      "canonical": "STRATA_NEMOCHONK_HIP_LDS_ROWS_PER_WARP",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_LDS_TB": {
+      "canonical": "STRATA_NEMOCHONK_HIP_LDS_TOKEN_BATCH",
+      "remove_after": "release+1"
+    },
+    "NCX_HIP_LDS_X16": {
+      "canonical": "STRATA_NEMOCHONK_HIP_LDS_X16",
+      "remove_after": "release+1"
+    },
+    "NCX_HT": {
+      "canonical": "STRATA_NEMOCHONK_HT",
+      "remove_after": "release+1"
+    },
+    "NCX_I8_NT": {
+      "canonical": "STRATA_NEMOCHONK_I8_NT",
+      "remove_after": "release+1"
+    },
+    "NCX_IDX_FAST": {
+      "canonical": "STRATA_NEMOCHONK_IDX_FAST",
+      "remove_after": "release+1"
+    },
+    "NCX_KBENCH_BW": {
+      "canonical": "STRATA_NEMOCHONK_KBENCH_BW",
+      "remove_after": "release+1"
+    },
+    "NCX_KV_FILL": {
+      "canonical": "STRATA_NEMOCHONK_KV_FILL",
+      "remove_after": "release+1"
+    },
+    "NCX_KV_RESIDENT": {
+      "canonical": "STRATA_NEMOCHONK_KV_RESIDENT",
+      "remove_after": "release+1"
+    },
+    "NCX_KV_TYPE": {
+      "canonical": "STRATA_NEMOCHONK_KV_TYPE",
+      "remove_after": "release+1"
+    },
+    "NCX_LAYER_WEIGHT": {
+      "canonical": "STRATA_NEMOCHONK_LAYER_WEIGHT",
+      "remove_after": "release+1"
+    },
+    "NCX_MISS_STC": {
+      "canonical": "STRATA_NEMOCHONK_MISS_STC",
+      "remove_after": "release+1"
+    },
+    "NCX_MQA_WR": {
+      "canonical": "STRATA_NEMOCHONK_MQA_WR",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_DEPTH": {
+      "canonical": "STRATA_NEMOCHONK_MTP_DEPTH",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_DUAL": {
+      "canonical": "STRATA_NEMOCHONK_MTP_DUAL",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_MTP_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_HOT_EXPERTS": {
+      "canonical": "STRATA_NEMOCHONK_MTP_HOT_EXPERTS",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_NO_DUAL": {
+      "canonical": "STRATA_NEMOCHONK_MTP_NO_DUAL",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_NO_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_MTP_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_ROUTER_MODE": {
+      "canonical": "STRATA_NEMOCHONK_MTP_ROUTER_MODE",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_TOPK": {
+      "canonical": "STRATA_NEMOCHONK_MTP_TOPK",
+      "remove_after": "release+1"
+    },
+    "NCX_MTP_WINDOW": {
+      "canonical": "STRATA_NEMOCHONK_MTP_WINDOW",
+      "remove_after": "release+1"
+    },
+    "NCX_NO_FUSED": {
+      "canonical": "STRATA_NEMOCHONK_NO_FUSED",
+      "remove_after": "release+1"
+    },
+    "NCX_NO_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCX_NO_GROUPED": {
+      "canonical": "STRATA_NEMOCHONK_NO_GROUPED",
+      "remove_after": "release+1"
+    },
+    "NCX_NO_UMA_AVAIL": {
+      "canonical": "STRATA_NEMOCHONK_NO_UMA_AVAIL",
+      "remove_after": "release+1"
+    },
+    "NCX_NO_WY": {
+      "canonical": "STRATA_NEMOCHONK_NO_WY",
+      "remove_after": "release+1"
+    },
+    "NCX_OVERLAP": {
+      "canonical": "STRATA_NEMOCHONK_OVERLAP",
+      "remove_after": "release+1"
+    },
+    "NCX_OVERLAP_GRAPH": {
+      "canonical": "STRATA_NEMOCHONK_OVERLAP_GRAPH",
+      "remove_after": "release+1"
+    },
+    "NCX_PAGEABLE_RAM_GIB": {
+      "canonical": "STRATA_NEMOCHONK_PAGEABLE_RAM_GIB",
+      "remove_after": "release+1"
+    },
+    "NCX_PDL": {
+      "canonical": "STRATA_NEMOCHONK_PDL",
+      "remove_after": "release+1"
+    },
+    "NCX_PEER_DIRECT": {
+      "canonical": "STRATA_NEMOCHONK_PEER_DIRECT",
+      "remove_after": "release+1"
+    },
+    "NCX_PEER_POOL": {
+      "canonical": "STRATA_NEMOCHONK_PEER_POOL",
+      "remove_after": "release+1"
+    },
+    "NCX_PEER_STAGED": {
+      "canonical": "STRATA_NEMOCHONK_PEER_STAGED",
+      "remove_after": "release+1"
+    },
+    "NCX_PEER_STRICT": {
+      "canonical": "STRATA_NEMOCHONK_PEER_STRICT",
+      "remove_after": "release+1"
+    },
+    "NCX_PEER_TIME": {
+      "canonical": "STRATA_NEMOCHONK_PEER_TIME",
+      "remove_after": "release+1"
+    },
+    "NCX_PF": {
+      "canonical": "STRATA_NEMOCHONK_PF",
+      "remove_after": "release+1"
+    },
+    "NCX_PF_BLOCKS": {
+      "canonical": "STRATA_NEMOCHONK_PF_BLOCKS",
+      "remove_after": "release+1"
+    },
+    "NCX_PF_MIN_MB": {
+      "canonical": "STRATA_NEMOCHONK_PF_MIN_MB",
+      "remove_after": "release+1"
+    },
+    "NCX_PF_MODE": {
+      "canonical": "STRATA_NEMOCHONK_PF_MODE",
+      "remove_after": "release+1"
+    },
+    "NCX_PF_PTX": {
+      "canonical": "STRATA_NEMOCHONK_PF_PTX",
+      "remove_after": "release+1"
+    },
+    "NCX_POOL_FUSE": {
+      "canonical": "STRATA_NEMOCHONK_POOL_FUSE",
+      "remove_after": "release+1"
+    },
+    "NCX_POOL_HEAT": {
+      "canonical": "STRATA_NEMOCHONK_POOL_HEAT",
+      "remove_after": "release+1"
+    },
+    "NCX_POOL_OVERLAP": {
+      "canonical": "STRATA_NEMOCHONK_POOL_OVERLAP",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_CHUNK": {
+      "canonical": "STRATA_NEMOCHONK_PP_CHUNK",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_DEFER": {
+      "canonical": "STRATA_NEMOCHONK_PP_DEFER",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_DP4A": {
+      "canonical": "STRATA_NEMOCHONK_PP_DP4A",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_FRAC": {
+      "canonical": "STRATA_NEMOCHONK_PP_FRAC",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_LM": {
+      "canonical": "STRATA_NEMOCHONK_PP_LM",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_LM_FRAC": {
+      "canonical": "STRATA_NEMOCHONK_PP_LM_FRAC",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_LM_MAX": {
+      "canonical": "STRATA_NEMOCHONK_PP_LM_MAX",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_NOCOPY": {
+      "canonical": "STRATA_NEMOCHONK_PP_NOCOPY",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_READAHEAD": {
+      "canonical": "STRATA_NEMOCHONK_PP_READAHEAD",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_SM86": {
+      "canonical": "STRATA_NEMOCHONK_PP_SM86",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_STAGE": {
+      "canonical": "STRATA_NEMOCHONK_PP_STAGE",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_TILE": {
+      "canonical": "STRATA_NEMOCHONK_PP_TILE",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_TRUNK": {
+      "canonical": "STRATA_NEMOCHONK_PP_TRUNK",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_WY_SUB": {
+      "canonical": "STRATA_NEMOCHONK_PP_WY_SUB",
+      "remove_after": "release+1"
+    },
+    "NCX_PP_X16": {
+      "canonical": "STRATA_NEMOCHONK_PP_X16",
+      "remove_after": "release+1"
+    },
+    "NCX_PROF": {
+      "canonical": "STRATA_NEMOCHONK_PROF",
+      "remove_after": "release+1"
+    },
+    "NCX_PROMO_BUDGET": {
+      "canonical": "STRATA_NEMOCHONK_PROMO_BUDGET",
+      "remove_after": "release+1"
+    },
+    "NCX_R2_BUCKET": {
+      "canonical": "STRATA_NEMOCHONK_R2_BUCKET",
+      "remove_after": "release+1"
+    },
+    "NCX_R2_GM": {
+      "canonical": "STRATA_NEMOCHONK_R2_GM",
+      "remove_after": "release+1"
+    },
+    "NCX_R2_SDOT4": {
+      "canonical": "STRATA_NEMOCHONK_R2_SDOT4",
+      "remove_after": "release+1"
+    },
+    "NCX_RAM_KEEP_GIB": {
+      "canonical": "STRATA_NEMOCHONK_RAM_KEEP_GIB",
+      "remove_after": "release+1"
+    },
+    "NCX_RAM_TOTAL_GIB": {
+      "canonical": "STRATA_NEMOCHONK_RAM_TOTAL_GIB",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_HHS": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_HHS",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_S8_OUTLIER": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_S8_OUTLIER",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_S8_TAU": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_S8_TAU",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_S8_W4A4": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_S8_W4A4",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_W8P": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_W8P",
+      "remove_after": "release+1"
+    },
+    "NCX_RDNA2_W8P_TILE": {
+      "canonical": "STRATA_NEMOCHONK_RDNA2_W8P_TILE",
+      "remove_after": "release+1"
+    },
+    "NCX_RESERVE_GIB": {
+      "canonical": "STRATA_NEMOCHONK_RESERVE_GIB",
+      "remove_after": "release+1"
+    },
+    "NCX_SCHED": {
+      "canonical": "STRATA_NEMOCHONK_SCHED",
+      "remove_after": "release+1"
+    },
+    "NCX_SCRATCH_DIV": {
+      "canonical": "STRATA_NEMOCHONK_SCRATCH_DIV",
+      "remove_after": "release+1"
+    },
+    "NCX_SCRATCH_MAX": {
+      "canonical": "STRATA_NEMOCHONK_SCRATCH_MAX",
+      "remove_after": "release+1"
+    },
+    "NCX_SH_EARLY": {
+      "canonical": "STRATA_NEMOCHONK_SH_EARLY",
+      "remove_after": "release+1"
+    },
+    "NCX_SORT_DENSITY": {
+      "canonical": "STRATA_NEMOCHONK_SORT_DENSITY",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_CPU": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_CPU_MISS",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_DEBUG": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_DEBUG",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_MARGIN": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_MARGIN",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_MAXT": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_MAXT",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_MTP": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_MTP",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_MTPGATE": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_MTP_GATE",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_MTPMARGIN": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_MTPMARGIN",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_PROBE": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_PROBE",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_RHO": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_RHO",
+      "remove_after": "release+1"
+    },
+    "NCX_SPEC_TAIL": {
+      "canonical": "STRATA_NEMOCHONK_SPEC_TAIL",
+      "remove_after": "release+1"
+    },
+    "NCX_SPIN": {
+      "canonical": "STRATA_NEMOCHONK_SPIN",
+      "remove_after": "release+1"
+    },
+    "NCX_STALE_ERR_TRACE": {
+      "canonical": "STRATA_NEMOCHONK_STALE_ERR_TRACE",
+      "remove_after": "release+1"
+    },
+    "NCX_TL": {
+      "canonical": "STRATA_NEMOCHONK_TL",
+      "remove_after": "release+1"
+    },
+    "NCX_TMAX": {
+      "canonical": "STRATA_NEMOCHONK_TMAX",
+      "remove_after": "release+1"
+    },
+    "NCX_TOPK_FAST": {
+      "canonical": "STRATA_NEMOCHONK_TOPK_FAST",
+      "remove_after": "release+1"
+    },
+    "NCX_TRUNK_DP": {
+      "canonical": "STRATA_NEMOCHONK_TRUNK_DP",
+      "remove_after": "release+1"
+    },
+    "NCX_UMA_CAP": {
+      "canonical": "STRATA_NEMOCHONK_UMA_CAP",
+      "remove_after": "release+1"
+    },
+    "NCX_UMA_RAM_TIER": {
+      "canonical": "STRATA_NEMOCHONK_UMA_RAM_TIER",
+      "remove_after": "release+1"
+    },
+    "NCX_W1R": {
+      "canonical": "STRATA_NEMOCHONK_W1R",
+      "remove_after": "release+1"
+    },
+    "NCX_W2P": {
+      "canonical": "STRATA_NEMOCHONK_W2P",
+      "remove_after": "release+1"
+    },
+    "NCX_WDDM_RESERVE_MIB": {
+      "canonical": "STRATA_NEMOCHONK_WDDM_RESERVE_MIB",
+      "remove_after": "release+1"
+    },
+    "NCX_WIDE_CLUSTER": {
+      "canonical": "STRATA_NEMOCHONK_WIDE_CLUSTER",
+      "remove_after": "release+1"
+    },
+    "NCX_WIDE_STEP": {
+      "canonical": "STRATA_NEMOCHONK_WIDE_STEP",
+      "remove_after": "release+1"
+    },
+    "NCX_WMMA_GEMM": {
+      "canonical": "STRATA_NEMOCHONK_WMMA_GEMM",
+      "remove_after": "release+1"
+    },
+    "NCX_WY": {
+      "canonical": "STRATA_NEMOCHONK_WY",
+      "remove_after": "release+1"
+    },
+    "NCX_WY_SUB": {
+      "canonical": "STRATA_NEMOCHONK_WY_SUB",
+      "remove_after": "release+1"
+    },
+    "NCX_X_SKIP": {
+      "canonical": "STRATA_NEMOCHONK_X_SKIP",
+      "remove_after": "release+1"
+    },
+    "SFNX_TEST_PROMPT": {
+      "canonical": "STRATA_QWEN38FN_TEST_PROMPT",
+      "remove_after": "next-release"
+    },
+    "SFNX_TEST_PROMPT_CONFIRM": {
+      "canonical": "STRATA_QWEN38FN_TEST_PROMPT_CONFIRM",
+      "remove_after": "next-release"
+    },
+    "STRATA_B6_MMVQ_ROWS": {
+      "canonical": "STRATA_QUANT_B6_MMVQ_ROWS",
+      "remove_after": "release+1"
+    },
+    "STRATA_CUDA_PEER_P2P": {
+      "canonical": "STRATA_INKLING2MINI_CUDA_PEER_P2P",
+      "remove_after": "release+1"
+    },
+    "STRATA_CUDA_PEER_PINNED": {
+      "canonical": "STRATA_INKLING2MINI_CUDA_PEER_PINNED",
+      "remove_after": "release+1"
+    },
+    "STRATA_DECODE_MMQ": {
+      "canonical": "STRATA_INKLING2MINI_DECODE_MMQ",
+      "remove_after": "release+1"
+    },
+    "STRATA_DFLASH_HARVEST": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_HARVEST",
+      "remove_after": "release+1"
+    },
+    "STRATA_DFLASH_ROUND_SUB": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_ROUND_SUB",
+      "remove_after": "release+1"
+    },
+    "STRATA_DRAFT_EV": {
+      "canonical": "STRATA_INKLING2MINI_DRAFT_EV",
+      "remove_after": "release+1"
+    },
+    "STRATA_DRAFT_EV_NOREAD": {
+      "canonical": "STRATA_INKLING2MINI_DRAFT_EV_NOREAD",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC": {
+      "canonical": "STRATA_QUANT_EXPDEC",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_DOWN": {
+      "canonical": "STRATA_QUANT_EXPDEC_DOWN",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_DR": {
+      "canonical": "STRATA_QUANT_EXPDEC_DR",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_DRB": {
+      "canonical": "STRATA_QUANT_EXPDEC_DRB",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_GSW_KQ": {
+      "canonical": "STRATA_QUANT_EXPDEC_GSW_KQ",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_MINB": {
+      "canonical": "STRATA_QUANT_EXPDEC_MINB",
+      "remove_after": "release+1"
+    },
+    "STRATA_EXPDEC_R": {
+      "canonical": "STRATA_QUANT_EXPDEC_R",
+      "remove_after": "release+1"
+    },
+    "STRATA_HALO_SF4_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_HALO_SF4_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIPBLASLT": {
+      "canonical": "STRATA_INKLING2MINI_HIPBLASLT",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIPBLASLT_MIN_M": {
+      "canonical": "STRATA_INKLING2MINI_HIPBLASLT_MIN_M",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIPBLASLT_MOE_MIN_B": {
+      "canonical": "STRATA_INKLING2MINI_HIPBLASLT_MOE_MIN_B",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIPBLASLT_TUNING": {
+      "canonical": "STRATA_GEMM_HIPBLASLT_TUNING",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_CPU_SPLIT": {
+      "canonical": "STRATA_INKLING2MINI_HIP_CPU_SPLIT",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_DSPARK_PROF": {
+      "canonical": "STRATA_INKLING2MINI_HIP_DSPARK_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_HYB_PROF": {
+      "canonical": "STRATA_INKLING2MINI_HIP_HYB_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_KV_FP8_SMALL": {
+      "canonical": "STRATA_INKLING2MINI_HIP_KV_FP8_SMALL",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_MOE_I8": {
+      "canonical": "STRATA_INKLING2MINI_HIP_MOE_I8",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_PROF": {
+      "canonical": "STRATA_INKLING2MINI_HIP_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_PROMPT_F16": {
+      "canonical": "STRATA_GEMM_HIP_PROMPT_F16",
+      "remove_after": "release+1"
+    },
+    "STRATA_HIP_TREE_PROF": {
+      "canonical": "STRATA_INKLING2MINI_HIP_TREE_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_ATTN_PREP_ROWS": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PREP_ROWS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_AUTO_SOLO": {
+      "canonical": "STRATA_INKLING2MINI_AUTO_SOLO",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_BENCH_SYNTH": {
+      "canonical": "STRATA_INKLING2MINI_BENCH_SYNTH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_CHUNK_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_CHUNK_DEBUG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_CHUNK_SIZE": {
+      "canonical": "STRATA_INKLING2MINI_CHUNK_SIZE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_CTRL": {
+      "canonical": "STRATA_INKLING2MINI_CTRL",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_CTRL_SUB": {
+      "canonical": "STRATA_INKLING2MINI_CTRL_SUB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_DBG": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_DBG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_DEBUG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_DIAG": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_DIAG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_DIR": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_DIR",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_NOTAP": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_NOTAP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_NO_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DFLASH_UNARY": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH_UNARY",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DRAFT": {
+      "canonical": "STRATA_INKLING2MINI_DRAFT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DRAFT_DIR": {
+      "canonical": "STRATA_INKLING2MINI_DRAFT_DIR",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_DUMP_LOGITS": {
+      "canonical": "STRATA_INKLING2MINI_DUMP_LOGITS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_FA2_SUB": {
+      "canonical": "STRATA_INKLING2MINI_FA2_SUB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_GOLD_EXACT": {
+      "canonical": "STRATA_INKLING2MINI_GOLD_EXACT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_GOLD_OUT": {
+      "canonical": "STRATA_INKLING2MINI_GOLD_OUT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_LAUNCH_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_LAUNCH_DEBUG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE2_LAYERS": {
+      "canonical": "STRATA_INKLING2MINI_MOE2_LAYERS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_MOE_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_CHUNK_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_MOE_CHUNK_DEBUG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DEBUG": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DEBUG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DOWNDST": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DOWNDST",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DOWNFRESH": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DOWNFRESH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DOWNFRESH_SLOTS": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DOWNFRESH_SLOTS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DOWNRERUN": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DOWNRERUN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DOWN_GROUPED": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DOWN_GROUPED",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DRAIN": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DRAIN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_DUMPBISECT": {
+      "canonical": "STRATA_INKLING2MINI_MOE_DUMPBISECT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_GLUE": {
+      "canonical": "STRATA_INKLING2MINI_MOE_GLUE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_GU_GROUPED": {
+      "canonical": "STRATA_INKLING2MINI_MOE_GU_GROUPED",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_HOST_TABLES": {
+      "canonical": "STRATA_INKLING2MINI_MOE_HOST_TABLES",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_HQSCAN": {
+      "canonical": "STRATA_INKLING2MINI_MOE_HQSCAN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_IDSCHK": {
+      "canonical": "STRATA_INKLING2MINI_MOE_IDSCHK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_INCHK": {
+      "canonical": "STRATA_INKLING2MINI_MOE_INCHK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_NANHUNT": {
+      "canonical": "STRATA_INKLING2MINI_MOE_NANHUNT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_Q8DOWN": {
+      "canonical": "STRATA_INKLING2MINI_MOE_Q8DOWN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_ROWCHK": {
+      "canonical": "STRATA_INKLING2MINI_MOE_ROWCHK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_STAGECHK": {
+      "canonical": "STRATA_INKLING2MINI_MOE_STAGECHK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_SUB": {
+      "canonical": "STRATA_INKLING2MINI_MOE_SUB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_MOE_XQCHK2": {
+      "canonical": "STRATA_INKLING2MINI_MOE_XQCHK2",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_NO_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_LOOP_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_PAGE_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_PAGE_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_PERTURB": {
+      "canonical": "STRATA_INKLING2MINI_PERTURB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_QFLOAT": {
+      "canonical": "STRATA_INKLING2MINI_QFLOAT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_QK": {
+      "canonical": "STRATA_INKLING2MINI_QK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_ROUTER": {
+      "canonical": "STRATA_INKLING2MINI_ROUTER",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_SERVE_TOP5": {
+      "canonical": "STRATA_INKLING2MINI_SERVE_TOP5",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_SURVIVAL_THRESH": {
+      "canonical": "STRATA_INKLING2MINI_SURVIVAL_THRESH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_TEMP": {
+      "canonical": "STRATA_INKLING2MINI_TEMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_TIMING": {
+      "canonical": "STRATA_INKLING2MINI_TIMING",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_TRACE": {
+      "canonical": "STRATA_INKLING2MINI_LOOP_TRACE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_VERIFY_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_VERIFY_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_VERIFY_MOE_FALLBACK": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_MOE_FALLBACK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_VISIT": {
+      "canonical": "STRATA_INKLING2MINI_VISIT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INKLING_VISIT_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_VISIT_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_BEAM": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_BEAM",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_C64_DRAFT_K": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_C64_DRAFT_K",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_C64_TAIL_MODE": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_C64_TAIL_MODE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_MACRO_BF16": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_MACRO_BF16",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_MAX_NODES": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_MAX_NODES",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_PCIE_SHARE": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_PCIE_SHARE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_PLD_MAX_M": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_PLD_MAX_M",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_SF4_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_SF4_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_SPEC_COST": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_SPEC_COST",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_5060TI_SPEC_PLAIN": {
+      "canonical": "STRATA_INKLING2MINI_5060TI_SPEC_PLAIN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_DUMP_VISIT": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_DUMP_VISIT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_EVERY": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_EVERY",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_MAXREC": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_MAXREC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_MINCTX": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_MINCTX",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ATTN_PROBE_NEEDLE": {
+      "canonical": "STRATA_INKLING2MINI_ATTN_PROBE_NEEDLE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_COLD_16K": {
+      "canonical": "STRATA_INKLING2MINI_COLD_16K",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_CPU_PROF": {
+      "canonical": "STRATA_INKLING2MINI_CPU_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_CODEBOOK": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_CODEBOOK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_F32": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_F32",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_FIXED": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_FIXED",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_FIXED_D": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_FIXED_D",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_GRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_HEAD_BLOCKS": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_HEAD_BLOCKS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_NOINGEST": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_NOINGEST",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_NOSKIP": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_NOSKIP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_NOTAP": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_NOTAP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_PATH": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_PATH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_PLAIN": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_PLAIN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_PROF": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_SCREEN": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_SCREEN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_SF4": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_SF4",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_DFLASH2_TRACE": {
+      "canonical": "STRATA_INKLING2MINI_DFLASH2_TRACE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_ELASTIC_1M": {
+      "canonical": "STRATA_INKLING2MINI_ELASTIC_1M",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_EXACT_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_EXACT_GRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_EXACT_ROWS": {
+      "canonical": "STRATA_INKLING2MINI_EXACT_ROWS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_GGUF_MT": {
+      "canonical": "STRATA_INKLING2MINI_GGUF_MT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_GGUF_SPEC": {
+      "canonical": "STRATA_INKLING2MINI_GGUF_SPEC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_HASH": {
+      "canonical": "STRATA_INKLING2MINI_HASH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_HASH_VISIT": {
+      "canonical": "STRATA_INKLING2MINI_HASH_VISIT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_HEAD_SCREEN": {
+      "canonical": "STRATA_INKLING2MINI_HEAD_SCREEN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_HEAD_SCREEN_CHECK": {
+      "canonical": "STRATA_INKLING2MINI_HEAD_SCREEN_CHECK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_INTELARC": {
+      "canonical": "STRATA_INKLING2MINI_INTELARC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_INTELARC_EXACT": {
+      "canonical": "STRATA_INKLING2MINI_INTELARC_EXACT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_INTELARC_NO_BF16_SCONV": {
+      "canonical": "STRATA_INKLING2MINI_INTELARC_NO_BF16_SCONV",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_INTELARC_NO_FP8_KV": {
+      "canonical": "STRATA_INKLING2MINI_INTELARC_NO_FP8_KV",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_INTELARC_NO_Q8_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_INTELARC_NO_Q8_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_IQ4NL_TC": {
+      "canonical": "STRATA_INKLING2MINI_IQ4NL_TC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_IQ_TC": {
+      "canonical": "STRATA_INKLING2MINI_IQ_TC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_IQ_TC_MASK": {
+      "canonical": "STRATA_INKLING2MINI_IQ_TC_MASK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_KV_FIRST": {
+      "canonical": "STRATA_INKLING2MINI_KV_FIRST",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_KV_K8V4": {
+      "canonical": "STRATA_INKLING2MINI_KV_K8V4",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_KV_SSD_FORCE": {
+      "canonical": "STRATA_INKLING2MINI_KV_SSD_FORCE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M1_DNPF": {
+      "canonical": "STRATA_INKLING2MINI_M1_DNPF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_EXACT": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_EXACT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_FP8_KV": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_FP8_KV",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_I8_MM_MIN_M": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_I8_MM_MIN_M",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_I8_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_I8_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_MPP_MOE_MIN_M": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_MPP_MOE_MIN_M",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_M5MAX_PROF": {
+      "canonical": "STRATA_INKLING2MINI_M5MAX_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_MOE_V1": {
+      "canonical": "STRATA_INKLING2MINI_MOE_V1",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_NO_CAND": {
+      "canonical": "STRATA_INKLING2MINI_NO_CAND",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_NO_GRAPH": {
+      "canonical": "STRATA_INKLING2MINI_NO_GRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL": {
+      "canonical": "STRATA_INKLING2MINI_PDL",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_LOG": {
+      "canonical": "STRATA_INKLING2MINI_PDL_LOG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_MAXBLK": {
+      "canonical": "STRATA_INKLING2MINI_PDL_MAXBLK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_MINBLK": {
+      "canonical": "STRATA_INKLING2MINI_PDL_MINBLK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_ONLY": {
+      "canonical": "STRATA_INKLING2MINI_PDL_ONLY",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_PORT": {
+      "canonical": "STRATA_INKLING2MINI_PDL_PORT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PDL_SKIP": {
+      "canonical": "STRATA_INKLING2MINI_PDL_SKIP",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PF_TILE": {
+      "canonical": "STRATA_INKLING2MINI_PF_TILE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PROF": {
+      "canonical": "STRATA_INKLING2MINI_PROF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_PROMOTE_ASYNC": {
+      "canonical": "STRATA_INKLING2MINI_PROMOTE_ASYNC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_Q80_TC": {
+      "canonical": "STRATA_INKLING2MINI_Q80_TC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700": {
+      "canonical": "STRATA_INKLING2MINI_R9700",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_ASYNC_CKPT": {
+      "canonical": "STRATA_INKLING2MINI_R9700_ASYNC_CKPT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_BSPEC_K": {
+      "canonical": "STRATA_INKLING2MINI_R9700_BSPEC_K",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_CAND": {
+      "canonical": "STRATA_INKLING2MINI_R9700_CAND",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_R9700_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_EXACT": {
+      "canonical": "STRATA_INKLING2MINI_R9700_EXACT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_EXACT_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_R9700_EXACT_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FIXED_SWA": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FIXED_SWA",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_BLASLT": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_BLASLT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_DECODE": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_DECODE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_MOE": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_MOE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_TAIL": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_TAIL",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_TAPS": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_TAPS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FP8_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FP8_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_FUSED_ATTN": {
+      "canonical": "STRATA_INKLING2MINI_R9700_FUSED_ATTN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_INT4_SCREEN": {
+      "canonical": "STRATA_INKLING2MINI_R9700_INT4_SCREEN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_NT_MALL": {
+      "canonical": "STRATA_INKLING2MINI_R9700_NT_MALL",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_SPEC": {
+      "canonical": "STRATA_INKLING2MINI_R9700_SPEC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_R9700_TREE_FP8_MOE": {
+      "canonical": "STRATA_INKLING2MINI_R9700_TREE_FP8_MOE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_RDNA2_TRUNK_Q8": {
+      "canonical": "STRATA_INKLING2MINI_RDNA2_TRUNK_Q8",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_BEAM": {
+      "canonical": "STRATA_INKLING2MINI_SM120_BEAM",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_BSPEC_KD": {
+      "canonical": "STRATA_INKLING2MINI_SM120_BSPEC_KD",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_C64_DRAFT_K": {
+      "canonical": "STRATA_INKLING2MINI_SM120_C64_DRAFT_K",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_C64_TAIL_MODE": {
+      "canonical": "STRATA_INKLING2MINI_SM120_C64_TAIL_MODE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_CHAIN2": {
+      "canonical": "STRATA_INKLING2MINI_SM120_CHAIN2",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_CHAIN2_THR": {
+      "canonical": "STRATA_INKLING2MINI_SM120_CHAIN2_THR",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_SM120_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_M1_TC": {
+      "canonical": "STRATA_INKLING2MINI_SM120_M1_TC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_MACRO_BF16": {
+      "canonical": "STRATA_INKLING2MINI_SM120_MACRO_BF16",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_MAX_NODES": {
+      "canonical": "STRATA_INKLING2MINI_SM120_MAX_NODES",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_MOE_FORCE": {
+      "canonical": "STRATA_INKLING2MINI_SM120_MOE_FORCE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_MX8_TO_SF4": {
+      "canonical": "STRATA_INKLING2MINI_SM120_MX8_TO_SF4",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PCIE_SHARE": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PCIE_SHARE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PF": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PFD": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PFD",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PFQ": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PFQ",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PF_MX8": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PF_MX8",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PLD": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PLD",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_PLD_MAX_M": {
+      "canonical": "STRATA_INKLING2MINI_SM120_PLD_MAX_M",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_SF4_TRUNK": {
+      "canonical": "STRATA_INKLING2MINI_SM120_SF4_TRUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_SPEC_COST": {
+      "canonical": "STRATA_INKLING2MINI_SM120_SPEC_COST",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SM120_SPEC_PLAIN": {
+      "canonical": "STRATA_INKLING2MINI_SM120_SPEC_PLAIN",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SPEC_LOG": {
+      "canonical": "STRATA_INKLING2MINI_SPEC_LOG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STEPTIME": {
+      "canonical": "STRATA_INKLING2MINI_STEPTIME",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_ASYNC_CKPT": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_ASYNC_CKPT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_C64": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_C64",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_C64_K": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_C64_K",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_C64_SPEC": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_C64_SPEC",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_CHUNK": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_CHUNK",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_EXACT": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_EXACT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_FLUSH": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_FLUSH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_FP8_KV_C64": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_FP8_KV_C64",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_NT": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_NT",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_PASS0_PRUNE": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_PASS0_PRUNE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_PASS0_SURVIVE": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_PASS0_SURVIVE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_PF_I8": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_PF_I8",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_PF_IU4": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_PF_IU4",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_PLD": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_PLD",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_SAMPLED_TREE": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_SAMPLED_TREE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_SCREEN_U4": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_SCREEN_U4",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_SF4_TAPS": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_SF4_TAPS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_SLAB": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_SLAB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_SWA_FUSED": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_SWA_FUSED",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_TREE16": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_TREE16",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_TRI_ENGINE": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_TRI_ENGINE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_TRUNK_Q8": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_TRUNK_Q8",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_TURBO": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_TURBO",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_STRIXHALO_ZEN5": {
+      "canonical": "STRATA_INKLING2MINI_STRIXHALO_ZEN5",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_SWA_RING": {
+      "canonical": "STRATA_INKLING2MINI_SWA_RING",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TAP_VISITS": {
+      "canonical": "STRATA_INKLING2MINI_TAP_VISITS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TC_ATTN_DEPTH": {
+      "canonical": "STRATA_INKLING2MINI_TC_ATTN_DEPTH",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TC_ATTN_NBUF": {
+      "canonical": "STRATA_INKLING2MINI_TC_ATTN_NBUF",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TC_ATTN_SPLITS": {
+      "canonical": "STRATA_INKLING2MINI_TC_ATTN_SPLITS",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TEST_STEAL_MIB": {
+      "canonical": "STRATA_INKLING2MINI_TEST_STEAL_MIB",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TIER_LOG": {
+      "canonical": "STRATA_INKLING2MINI_TIER_LOG",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_TRACE": {
+      "canonical": "STRATA_INKLING2MINI_TRACE",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_VERIFY_SHARED_KV": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_SHARED_KV",
+      "remove_after": "release+1"
+    },
+    "STRATA_INK_VERIFY_SHARED_ROWS": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_SHARED_ROWS",
+      "remove_after": "release+1"
+    },
+    "STRATA_L3_LOOKAHEAD": {
+      "canonical": "STRATA_KV_L3_LOOKAHEAD",
+      "remove_after": "release+1"
+    },
+    "STRATA_LOOKUP_CAP_T": {
+      "canonical": "STRATA_MOE_LOOKUP_CAP_T",
+      "remove_after": "release+1"
+    },
+    "STRATA_MMVQ_TOKEN_COLS8": {
+      "canonical": "STRATA_INKLING2MINI_MMVQ_TOKEN_COLS8",
+      "remove_after": "release+1"
+    },
+    "STRATA_PREFILL_EQUAL": {
+      "canonical": "STRATA_MOE_PREFILL_EQUAL",
+      "remove_after": "release+1"
+    },
+    "STRATA_PREP_DUMP": {
+      "canonical": "STRATA_INKLING2MINI_PREP_DUMP",
+      "remove_after": "release+1"
+    },
+    "STRATA_Q36_CKPT_EVERY": {
+      "canonical": "STRATA_QWEN38FN_CKPT_EVERY",
+      "remove_after": "next-release"
+    },
+    "STRATA_Q36_CKPT_N": {
+      "canonical": "STRATA_QWEN38FN_CKPT_N",
+      "remove_after": "next-release"
+    },
+    "STRATA_RDNA_KQ_GFX1030": {
+      "canonical": "STRATA_QUANT_RDNA_KQ_GFX1030",
+      "remove_after": "release+1"
+    },
+    "STRATA_RESET_SKIP": {
+      "canonical": "STRATA_INKLING2MINI_RESET_SKIP",
+      "remove_after": "release+1"
+    },
+    "STRATA_ROCBLAS_TUNING": {
+      "canonical": "STRATA_GEMM_ROCBLAS_TUNING",
+      "remove_after": "release+1"
+    },
+    "STRATA_ROUTE_TAIL_SKIP": {
+      "canonical": "STRATA_MOE_ROUTE_TAIL_SKIP",
+      "remove_after": "release+1"
+    },
+    "STRATA_SERVE_BURST": {
+      "canonical": "STRATA_INKLING2MINI_SERVE_BURST",
+      "remove_after": "release+1"
+    },
+    "STRATA_SERVE_NO_REPOINT": {
+      "canonical": "STRATA_INKLING2MINI_SERVE_NO_REPOINT",
+      "remove_after": "release+1"
+    },
+    "STRATA_SH_STREAM": {
+      "canonical": "STRATA_MOE_SH_STREAM",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_CHECK_IDS": {
+      "canonical": "STRATA_INKLING2MINI_SPEC_CHECK_IDS",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_CHECK_QUICK": {
+      "canonical": "STRATA_INKLING2MINI_SPEC_CHECK_QUICK",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_CHECK_SNAP": {
+      "canonical": "STRATA_INKLING2MINI_SPEC_CHECK_SNAP",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_CHECK_STEPS": {
+      "canonical": "STRATA_INKLING2MINI_SPEC_CHECK_STEPS",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_PCUM": {
+      "canonical": "STRATA_DFLASH2_SPEC_PCUM",
+      "remove_after": "release+1"
+    },
+    "STRATA_SPEC_PCUM_S1": {
+      "canonical": "STRATA_DFLASH2_SPEC_PCUM_S1",
+      "remove_after": "release+1"
+    },
+    "STRATA_SYCL_NO_XMX": {
+      "canonical": "STRATA_INKLING2MINI_SYCL_NO_XMX",
+      "remove_after": "release+1"
+    },
+    "STRATA_VERIFY_NOGRAPH": {
+      "canonical": "STRATA_INKLING2MINI_VERIFY_NOGRAPH",
+      "remove_after": "release+1"
+    },
+    "STRATA_VSM_EV": {
+      "canonical": "STRATA_INKLING2MINI_VSM_EV",
+      "remove_after": "release+1"
+    },
+    "STRATA_VSM_MOECHK": {
+      "canonical": "STRATA_INKLING2MINI_VSM_MOECHK",
+      "remove_after": "release+1"
+    },
+    "STRATA_VSM_V": {
+      "canonical": "STRATA_INKLING2MINI_VSM_V",
+      "remove_after": "release+1"
+    },
+    "STRATA_W32_FDOT2": {
+      "canonical": "STRATA_QSA_W32_FDOT2",
+      "remove_after": "release+1"
+    }
+  },
+  "os_allowlist": [
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "GPU_*",
+    "MALLOC_*",
+    "CUDA_*",
+    "HIP_*",
+    "HSA_*",
+    "ROCR_*",
+    "SYCL_*",
+    "UR_*",
+    "ZE_*",
+    "ONEAPI_*",
+    "OMP_*",
+    "LD_LIBRARY_PATH",
+    "HF_HUB_OFFLINE",
+    "TRANSFORMERS_OFFLINE",
+    "NOTENSOR_*"
+  ]
+}

@@ -15,8 +15,8 @@
 #include "strata/kernels/kv_stream.hpp"
 #include "strata/kernels/native_gr_postops.hpp"
 #include "strata/kernels/native_ple_postops.hpp"
-#include "strata/kernels/ngram.hpp"
-#include "strata/kernels/ple.hpp"
+#include "strata/engram/engram.hpp"
+#include "strata/engram/ple.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/core/sm120_series.hpp"
 

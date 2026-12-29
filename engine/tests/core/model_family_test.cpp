@@ -209,6 +209,24 @@ int main(int argc, char** argv) {
         check(e.find("Qwen3.6-35B-A3B") != std::string::npos && e.find("does not run it yet") != std::string::npos,
               "the engine guard refuses Qwen3.6: recognised, not supported yet");
         check(strata::check_engine_architecture(b).empty(), "the engine guard runs qwen4exp");
+
+        // qwen38fn: a Flash-Next fine-tune that RENAMED general.architecture - every metadata key is prefixed
+        // "qwen38fn.". Same family, both guards accept it, and geometry_from_gguf takes the key prefix from the
+        // FILE (it used to derive it from the compiled family name and read nothing).
+        const fs::path fnr = d.path / "fn-renamed.gguf";
+        fixture::write(fnr, metadata("qwen38fn", kFlashNext, 8), {});
+        const strata::GgufFile r(fnr.string());
+        check(strata::model_family(r) == strata::ModelFamily::Qwen4Exp, "model_family: the renamed qwen38fn is Flash-Next");
+        check(strata::check_architecture(r).empty(), "the architecture guard accepts qwen38fn: " + strata::check_architecture(r));
+        check(strata::check_engine_architecture(r).empty(), "the engine guard runs qwen38fn");
+        strata::core::ModelGeometry rg;
+        int64_t rk = 0;
+        std::string rerr;                                   // declared first: geometry_from_gguf writes it by reference
+        const bool rok = strata::core::geometry_from_gguf(r, rg, rk, rerr);
+        check(rok && rerr.empty() && rg.n_layers == (int64_t)kFlashNext.block_count &&
+                  rg.n_embd == (int64_t)kFlashNext.embd &&
+                  rg.has_indexer() && rg.has_hyper_connections(),
+              "geometry_from_gguf reads a qwen38fn file's re-prefixed keys (prefix from the FILE): " + rerr);
         std::vector<Kv> kv = metadata("qwen35moe", kQwen36, 8);
         for (auto it = kv.begin(); it != kv.end(); ++it)
             if (it->key == "qwen35moe.ssm.time_step_rank") { kv.erase(it); break; }

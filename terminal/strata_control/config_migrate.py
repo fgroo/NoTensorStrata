@@ -7,7 +7,8 @@ stale ``/opt/rocm/lib`` in ``lib_dirs``, ignored Inkling ``vram_elastic``, Windo
 
 Intentional user overrides (e.g. explicit ``kv_format: "fp16"``, ``kv_resident: 0``, or
 ``reserve_mib < 2048``) are never silently overwritten during normal migration; they surface
-as recommendations unless ``--apply-recommended`` is explicitly passed.
+as recommendations unless ``--apply-recommended`` is explicitly passed. An ``int8`` KV choice
+is advisory only: it is never rewritten at all, ``--apply-recommended`` included.
 
 CLI:
     notstrata migrate --check               # dry-run; exit 0 if clean, 1 if changes pending
@@ -76,7 +77,7 @@ def _is_stale_rocblas_path(raw: str, tools_hip_dir: Path) -> tuple[bool, str]:
     p = Path(text)
     # Cross-tree pointer: points inside some other checkout's terminal/tools/hip/
     norm_s = text.replace("\\", "/")
-    if "/terminal/tools/hip/" in norm_s:
+    if "/terminal/tools/hip/" in norm_s or norm_s.rstrip("/").endswith("/terminal/tools/hip"):
         try:
             p.resolve().relative_to(tools_hip_dir.resolve())
         except ValueError:
@@ -137,7 +138,7 @@ def _detect_file_kind(path: Path, data: dict[str, Any]) -> str:
         return "setup-q40"
     if name.startswith("q38-setup"):
         return "setup-q38"
-    if name.startswith("ink-setup"):
+    if name.startswith(("inkling2mini-setup", "ink-setup")):
         return "setup-ink"
     if name.startswith("glimmer15-setup"):
         return "setup-glimmer15"
@@ -150,7 +151,7 @@ def _detect_file_kind(path: Path, data: dict[str, Any]) -> str:
         return "setup-q40"
     if model == "q38":
         return "setup-q38"
-    if model == "ink":
+    if model in ("inkling2mini", "ink"):
         return "setup-ink"
     if model in model_state.ENGINE_FAMILIES:
         return f"setup-{model}"
@@ -232,6 +233,17 @@ def _migrate_env(
             )
         )
 
+    if os_tag == "windows" and family in ("rdna1", "rdna2") and str(env.get("STRATA_VERIFY_ASYNC_LAUNCH", "")) == "1":
+        env["STRATA_VERIFY_ASYNC_LAUNCH"] = "0"
+        changes.append(
+            Change(
+                f"{prefix}.STRATA_VERIFY_ASYNC_LAUNCH",
+                "1",
+                "0",
+                "Windows RDNA1/2 keeps STRATA_VERIFY_ASYNC_LAUNCH=0 (prevents 0x119 BSOD; Kickskii/Strata-gfx1031-fork, MIT)",
+            )
+        )
+
     # Adopted Qwen4 EXPDEC posture (benches/expdec-minb-ab-20261220, benches/expdec-gsw-20261220)
     if geometry == "q4_lite":
         if str(env.get("STRATA_EXPDEC_MINB", "")) == "4":
@@ -258,6 +270,27 @@ def _migrate_env(
     return env
 
 
+def canonicalize_env_to_strata(doc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Return a deep copy of ``doc`` with legacy STRATA_*/NCX_* env keys mapped to STRATA_*.
+
+    Preserves OS/allowlisted keys and all non-``env`` fields. Never mutates ``doc``.
+    """
+    out = json.loads(json.dumps(doc))
+    raw_env = out.get("env")
+    if not isinstance(raw_env, dict):
+        return out, []
+    try:
+        repo_root = str(Path(__file__).resolve().parents[2])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from runtime.config_gen.aliases import normalize_env_with_notices
+    except ImportError:
+        return out, []
+    canon_env, notices = normalize_env_with_notices(raw_env)
+    out["env"] = canon_env
+    return out, notices
+
+
 def plan_file_migration(
     path: Path,
     *,
@@ -265,6 +298,7 @@ def plan_file_migration(
     rocblas_version: str | None = None,
     os_tag: str | None = None,
     apply_recommended: bool = False,
+    canonical_flags: bool = False,
 ) -> tuple[FileReport, dict[str, Any] | None]:
     """Compute migration diff for a single JSON file without writing to disk."""
     eff_os = (os_tag or ("windows" if os.name == "nt" else "linux")).strip().lower()
@@ -305,6 +339,14 @@ def plan_file_migration(
                 report.changes.append(c)
             else:
                 report.recommendations.append(c)
+        elif cur_kv == "int8" and rec_kv == "nvfp4":
+            # Advisory ONLY: the person's stored int8 choice is never rewritten, not even with --apply-recommended.
+            report.recommendations.append(
+                Change("kv_format", "int8", "nvfp4",
+                       "advisory: int8 works, but nvfp4 measured fastest on every decode row (08.12. four-KV comparison) "
+                       "and cuts host KV RAM further - switch by hand if you want it; this migration never rewrites int8",
+                       kind="recommended")
+            )
 
         ctx = int(out.get("context") or 262_144)
         cur_kvr = out.get("kv_resident")
@@ -332,6 +374,18 @@ def plan_file_migration(
             report.recommendations.append(
                 Change("reserve_mib", res_mib, 2048, "note: desktop GPUs recommend >= 2048 MiB VRAM reserve (headless servers may keep lower)", kind="recommended")
             )
+        # The total-cap rule's thin-margin advisory (27.12.): elastic GPU vision's pad counts inside the reserve,
+        # so a reserve under pad + shed floor leaves the compositor's margin thin. Advisory only, never rewritten.
+        if out.get("vision") == "gpu":
+            res2 = out.get("reserve_mib")
+            if isinstance(res2, int) and HIP_ELASTIC_MIB + 1200 > res2:
+                report.recommendations.append(
+                    Change("reserve_mib", res2, f">= {HIP_ELASTIC_MIB + 1200}",
+                           f"advisory: elastic GPU vision's pad ({HIP_ELASTIC_MIB} MiB) plus the shed floor (1200 MiB) "
+                           f"is above the {res2} MiB reserve - only {res2 - HIP_ELASTIC_MIB} MiB of it stays free, a thin "
+                           "compositor safety margin (raise the reserve, or lower vision.elastic_mib / shed_free_mib)",
+                           kind="recommended")
+                )
 
         if isinstance(out.get("env"), dict):
             out["env"] = _migrate_env(
@@ -435,10 +489,19 @@ def plan_file_migration(
             elif fam_key == "nemochonk":
                 # Keep NCX_KV_TYPE untouched; refresh stale STRATA_ROCBLAS_TUNING and arm RDNA2 HHS.
                 nenv = out["env"]
-                if family == "rdna2" and "NCX_RDNA2_HHS" not in nenv:
-                    nenv["NCX_RDNA2_HHS"] = "1"
+                if (
+                    family == "rdna2"
+                    and "STRATA_NEMOCHONK_RDNA2_HHS" not in nenv
+                    and "NCX_RDNA2_HHS" not in nenv
+                ):
+                    nenv["STRATA_NEMOCHONK_RDNA2_HHS"] = "1"
                     report.changes.append(
-                        Change("env.NCX_RDNA2_HHS", None, "1", "enable RDNA2 rocBLAS HHS table lookup on NemoChonk")
+                        Change(
+                            "env.STRATA_NEMOCHONK_RDNA2_HHS",
+                            None,
+                            "1",
+                            "enable RDNA2 rocBLAS HHS table lookup on NemoChonk",
+                        )
                     )
                 out["env"] = _migrate_env(
                     nenv,
@@ -449,6 +512,33 @@ def plan_file_migration(
                     rocblas_version=rocblas_version,
                     os_tag=eff_os,
                     changes=report.changes,
+                )
+
+        if isinstance(vis, dict) and vis.get("elastic") and vis.get("gpu"):
+            # The vision pad counts inside --vram-reserve-mib (the total-cap rule): a cap under pad + shed floor
+            # leaves the compositor's safety margin thin. Advisory only - the person's stored choice stays.
+            pad = vis.get("elastic_mib")
+            if not isinstance(pad, int) or isinstance(pad, bool) or pad <= 0:
+                pad = HIP_ELASTIC_MIB
+            shed = 1200
+            raw_shed = vis.get("shed_free_mib")
+            if raw_shed not in (None, ""):
+                try:
+                    shed = max(0, int(raw_shed))
+                except (TypeError, ValueError):
+                    pass
+            raw_reserve = _arg_value(list(out.get("args") or []), "--vram-reserve-mib")
+            try:
+                reserve = int(raw_reserve) if raw_reserve is not None else None
+            except (TypeError, ValueError):
+                reserve = None
+            if reserve is not None and pad + shed > reserve:
+                report.recommendations.append(
+                    Change("--vram-reserve-mib", reserve, f">= {pad + shed}",
+                           f"advisory: the vision pad ({pad} MiB) plus the shed floor ({shed} MiB) is above the "
+                           f"{reserve} MiB cap - only {reserve - pad} MiB of it stays free, a thin compositor "
+                           "safety margin (raise the reserve, or lower vision.elastic_mib / vision.shed_free_mib)",
+                           kind="recommended")
                 )
 
         args = list(out.get("args") or [])
@@ -462,6 +552,14 @@ def plan_file_migration(
                     report.changes.append(c)
                 else:
                     report.recommendations.append(c)
+            elif kv_val == "int8":
+                # Advisory ONLY: the config's stored --kv int8 is never rewritten, not even with --apply-recommended.
+                report.recommendations.append(
+                    Change("args.--kv", "int8", "nvfp4",
+                           "advisory: int8 works, but nvfp4 measured fastest on every decode row (08.12. four-KV comparison) "
+                           "and cuts host KV RAM further - switch by hand if you want it; this migration never rewrites int8",
+                           kind="recommended")
+                )
 
             kvr_val = _arg_value(args, "--kv-resident")
             max_ctx = int(_arg_value(args, "--max-context") or 262_144)
@@ -485,6 +583,19 @@ def plan_file_migration(
                     Change("vision", None, {"elastic": True, "elastic_mib": HIP_ELASTIC_MIB}, "recommended: vision on by default with elastic HIP tower", kind="recommended")
                 )
 
+    if canonical_flags and isinstance(out.get("env"), dict):
+        prev_env = dict(out["env"])
+        canon_doc, notices = canonicalize_env_to_strata(out)
+        new_env = canon_doc.get("env") if isinstance(canon_doc.get("env"), dict) else prev_env
+        if new_env != prev_env:
+            out["env"] = new_env
+            for note in notices:
+                if " -> " in note:
+                    old_k, new_k = note.split(" -> ", 1)
+                    report.changes.append(Change(f"env.{old_k}", prev_env.get(old_k), new_env.get(new_k), f"canonicalize legacy flag to {new_k}"))
+                else:
+                    report.changes.append(Change("env", None, None, note))
+
     return report, (out if report.changes else None)
 
 
@@ -504,7 +615,7 @@ def discover_config_files(state_dir: Path) -> list[Path]:
     found: list[Path] = []
     if not state_dir.is_dir():
         return found
-    for pattern in ("q40-setup*.json", "q4-setup.json", "q38-setup.json", "ink-setup.json",
+    for pattern in ("q40-setup*.json", "q4-setup.json", "q38-setup.json", "inkling2mini-setup.json", "ink-setup.json",
                     "glimmer15-setup.json", "nemochonk-setup.json"):
         for p in sorted(state_dir.glob(pattern)):
             if p.is_file() and ".bak" not in p.name:
@@ -533,6 +644,7 @@ def migrate_paths(
     apply_recommended: bool = False,
     rocblas_version: str | None = None,
     os_tag: str | None = None,
+    canonical_flags: bool = False,
 ) -> list[FileReport]:
     if rocblas_version is None:
         stack = therock.discover_therock()
@@ -549,6 +661,7 @@ def migrate_paths(
             rocblas_version=rocblas_version,
             os_tag=os_tag,
             apply_recommended=apply_recommended,
+            canonical_flags=canonical_flags,
         )
         if apply and updated is not None and rep.error is None:
             rep.backup_path = str(_backup_file(p))
@@ -564,6 +677,7 @@ def scan_state_dir(
     tools_hip_dir: Path | None = None,
     apply: bool = False,
     apply_recommended: bool = False,
+    canonical_flags: bool = False,
 ) -> list[FileReport]:
     sdir = state_dir if state_dir is not None else model_state.state_dir()
     tdir = tools_hip_dir if tools_hip_dir is not None else Path(__file__).resolve().parents[1] / "tools" / "hip"
@@ -572,6 +686,7 @@ def scan_state_dir(
         tools_hip_dir=tdir,
         apply=apply,
         apply_recommended=apply_recommended,
+        canonical_flags=canonical_flags,
     )
 
 
@@ -714,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--current-rocblas-hash", default="", help="Expected rocBLAS hash for --archive-stale-autotune")
     ap.add_argument("--current-engine-sha", default="", help="Expected engine git SHA for --archive-stale-autotune")
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
+    ap.add_argument("--canonical-flags", dest="canonical_flags", action="store_true", help="Opt-in: canonicalize legacy STRATA_*/NCX_* env keys to STRATA_*")
     ap.add_argument("--quiet-ok", action="store_true", help="Print nothing when everything is up to date")
     args = ap.parse_args(argv)
 
@@ -725,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
             tools_hip_dir=tdir,
             apply=do_apply,
             apply_recommended=bool(args.apply_recommended),
+            canonical_flags=bool(args.canonical_flags),
         )
     else:
         reports = scan_state_dir(
@@ -732,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
             tools_hip_dir=tdir,
             apply=do_apply,
             apply_recommended=bool(args.apply_recommended),
+            canonical_flags=bool(args.canonical_flags),
         )
 
     archived: list[Change] = []

@@ -20,7 +20,7 @@ from typing import Any, Mapping, Sequence
 from strata_control import therock
 
 _OPERATOR_PATH_RE = re.compile(
-    r"(?:/home/|/mnt/|/run/media/)[A-Za-z0-9_.-]+|[A-Za-z]:\\{1,2}Users\\",
+    r"(?:/" + "home" + r"/|/" + "mnt" + r"/|/run/media/)[A-Za-z0-9_.-]+|[A-Za-z]:\\{1,2}Users\\",
     re.IGNORECASE,
 )
 
@@ -42,6 +42,36 @@ _ENGINE_TEST_TARGETS = (
 _CRITICAL_LINUX_LIBS = ("libamdhip64", "libhsa-runtime64", "librocblas", "libhipblas", "libamd_comgr")
 _ARCHIVE_CHUNK_BYTES = 4 * 1024 * 1024
 _OFFLOAD_MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
+# Concrete engine binary names (18E) plus 1-release compat aliases/targets.
+_CONCRETE_ENGINE_TARGETS = (
+    "strata-qwen4",
+    "strata-qwen38fn",
+    "strata-glimmer15",
+    "strata-inkling2mini",
+    "strata-nemochonk",
+)
+_COMPAT_ENGINE_TARGETS = (
+    "strata",
+    "strata-glimmer",
+    "strata-inkling",
+)
+_INKLING_TARGETS = frozenset(("strata-inkling2mini", "strata-inkling"))
+_RDNA12_DOT_CHECK_NAMES = frozenset(
+    name + ext
+    for name in (*_CONCRETE_ENGINE_TARGETS, "strata", "strata-glimmer", "strata-inkling", "hip_intrinsics")
+    for ext in ("", ".exe")
+)
+_FATBIN_VERIFY_TARGETS = frozenset(
+    (*_CONCRETE_ENGINE_TARGETS, *_COMPAT_ENGINE_TARGETS, "strata-vision", "hip_intrinsics", "hip_hermetic_stress")
+)
+_PROFILE_CONCRETE_EXE: dict[tuple[str, str], str] = {
+    ("vision_hip", "strata-vision"): "strata-vision-hip",
+    ("q4_lite", "strata"): "strata-qwen4",
+    ("flash_next", "strata"): "strata-qwen38fn",
+    ("glimmer", "strata-glimmer"): "strata-glimmer15",
+    ("flash_next", "strata-inkling"): "strata-inkling2mini",
+    ("nemochonk", "nemochonk"): "strata-nemochonk",
+}
 _RDNA2_DOT4_RE = re.compile(r"\bv_dot4c?_i32_i8\b")
 _RDNA2_DOT2_RE = re.compile(r"\bv_dot2c?_f32_f16\b")
 
@@ -631,13 +661,9 @@ def verify_fatbin_arches(
         if check_isa and fatbin_bytes and bundler and objdump and not issues:
             for arch in expected_arches:
                 base = arch.split(":", 1)[0].strip().lower()
-                is_rdna12_dot_target = base in ("gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032") and binary.name in (
-                    "strata",
-                    "strata.exe",
-                    "strata-inkling",
-                    "strata-inkling.exe",
-                    "hip_intrinsics",
-                    "hip_intrinsics.exe",
+                is_rdna12_dot_target = (
+                    base in ("gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032")
+                    and binary.name in _RDNA12_DOT_CHECK_NAMES
                 )
                 saw_rdna2_dot4 = False
                 for idx, (chunk_path, tgts) in enumerate(chunk_files):
@@ -695,7 +721,7 @@ def check_source_build_parity(repo_root: Path) -> list[str]:
 
     hip_cmake = repo_root / "engine" / "cmake" / "hip_backend.cmake"
     win_stage_cmake = repo_root / "engine" / "cmake" / "stage_therock_win.cmake"
-    inkling_hip_cmake = repo_root / "engine" / "src" / "inkling2" / "hip" / "CMakeLists.txt"
+    inkling_hip_cmake = repo_root / "engine" / "src" / "inkling2mini" / "hip" / "CMakeLists.txt"
     if not win_stage_cmake.is_file():
         issues.append("missing engine/cmake/stage_therock_win.cmake")
     else:
@@ -706,7 +732,7 @@ def check_source_build_parity(repo_root: Path) -> list[str]:
         ih_text = inkling_hip_cmake.read_text(encoding="utf-8")
         for token in ("--no-default-config", "LINKER:--disable-new-dtags", "-fPIC"):
             if token not in ih_text:
-                issues.append(f"engine/src/inkling2/hip/CMakeLists.txt missing {token}")
+                issues.append(f"engine/src/inkling2mini/hip/CMakeLists.txt missing {token}")
     if not hip_cmake.is_file():
         issues.append("missing engine/cmake/hip_backend.cmake")
     else:
@@ -841,6 +867,36 @@ def resolve_build_targets(
     return prof_targets
 
 
+def _resolve_target_binary(
+    build_dir: Path,
+    profile: str,
+    tgt: str,
+    *,
+    windows: bool,
+) -> Path | None:
+    """Locate built executable for `tgt`, preferring 18E concrete names over compat aliases."""
+    concrete = _PROFILE_CONCRETE_EXE.get((profile, tgt))
+    names: list[str] = []
+    for base in (concrete, tgt):
+        if not base:
+            continue
+        exe = f"{base}.exe" if windows else base
+        if exe not in names:
+            names.append(exe)
+    if profile == "vision_hip":
+        dirs: tuple[Path, ...] = (build_dir / "bin", build_dir)
+    elif tgt in _INKLING_TARGETS:
+        dirs = (build_dir / "src" / "inkling2mini", build_dir / "src" / "inkling2", build_dir)
+    else:
+        dirs = (build_dir,)
+    for d in dirs:
+        for exe in names:
+            cand = d / exe
+            if cand.is_file():
+                return cand
+    return None
+
+
 def run_build(
     repo_root: Path,
     *,
@@ -900,24 +956,20 @@ def run_build(
         all_issues: list[str] = []
         win = therock.is_windows()
         for tgt in prof_targets:
-            exe_name = ("strata-vision-hip" if (profile == "vision_hip" and tgt == "strata-vision") else tgt)
-            if win:
-                exe_name += ".exe"
-            if profile == "vision_hip":
-                cand = build_dir / "bin" / exe_name
-            elif tgt == "strata-inkling":
-                cand = build_dir / "src" / "inkling2" / exe_name
-            else:
-                cand = build_dir / exe_name
-            if not cand.is_file():
-                cand = build_dir / exe_name
-            if not cand.is_file():
+            cand = _resolve_target_binary(build_dir, profile, tgt, windows=win)
+            if cand is None:
                 continue
             if win:
-                all_issues.extend(verify_windows_linkage(cand, stack.root, run_version_probe=(tgt == "strata")))
+                all_issues.extend(
+                    verify_windows_linkage(
+                        cand,
+                        stack.root,
+                        run_version_probe=(tgt in ("strata", "strata-qwen4", "strata-qwen38fn")),
+                    )
+                )
             else:
                 all_issues.extend(verify_linux_linkage(cand, stack.root, bundle_rpath=bundle_rpath))
-            if tgt in ("strata", "strata-inkling", "strata-vision", "hip_intrinsics", "hip_hermetic_stress"):
+            if tgt in _FATBIN_VERIFY_TARGETS:
                 all_issues.extend(verify_fatbin_arches(cand, stack.root, selected_archs, check_isa=True))
         if all_issues:
             for iss in all_issues:

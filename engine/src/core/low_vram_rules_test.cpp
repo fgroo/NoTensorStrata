@@ -1,5 +1,6 @@
 // src/core/low_vram_rules_test.cpp - pure unit tests for Track 6A low-VRAM (<= 13 GiB) rules (no GPU needed).
 #include "strata/core/low_vram_rules.hpp"
+#include "strata/core/reader_room.hpp"
 
 #include <cstdio>
 
@@ -91,6 +92,13 @@ int main() {
     CHECK(wddm_late_alloc_mib(true, false) <= wddm_late_alloc_mib(false, false));   // never more than the plain rule's price (#6836)
     CHECK(wddm_late_alloc_mib(false, false) == 256);
     CHECK(wddm_late_alloc_mib(true, true) == 0);
+
+    // Total-cap vision-pad split (--vram-reserve-mib counts the armed vision_pad inside it)
+    CHECK(effective_reserve_after_vision_pad_mib(2048, 0) == 2048);       // no pad -> unchanged
+    CHECK(effective_reserve_after_vision_pad_mib(2048, 1344) == 704);     // 1344 pad + 704 free = 2048 total
+    CHECK(effective_reserve_after_vision_pad_mib(2560, 1344) == 1216);    // 1344 pad + 1216 free = 2560 total
+    CHECK(effective_reserve_after_vision_pad_mib(2048, 2048) == 512);     // safety floor prevents 0 MiB free
+    CHECK(effective_reserve_after_vision_pad_mib(300, 1344) == 300);      // never raises above caller's reserve
 
     if (fails == 0) std::printf("low_vram_rules_test: ok\n");
     return fails ? 1 : 0;

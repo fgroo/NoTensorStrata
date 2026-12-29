@@ -11,7 +11,7 @@
 #include "strata/kernels/s2_expert_grouped.hpp"
 #include "strata/kernels/cpu/pool.hpp"
 #include "strata/platform/aux_cpus.hpp"
-#include "strata/kernels/ngram.hpp"
+#include "strata/engram/engram.hpp"
 
 #include <cuda_runtime.h>
 
@@ -174,7 +174,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // **AND THE PLE'S CONV HISTORY AND TOKEN WINDOW.**  A sequence that started with a warm history would
     // convolve over rows belonging to a different sequence - the conv reads NG_HIST previous NORMALIZED rows,
     // so a stale one is a real contribution and not a zero.  The token window resets to `NG_HIST`-many nulls
-    // for the same reason: `ngram_rows` treats a missing predecessor as the EOS cut, which is what a sequence
+    // for the same reason: `engram_rows` treats a missing predecessor as the EOS cut, which is what a sequence
     // boundary IS.
     cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
     s.ple_prev[0] = -1;

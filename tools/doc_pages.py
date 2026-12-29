@@ -12,12 +12,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {".git", "node_modules", "third_party", "dist", "target", "build", "__pycache__", ".venv", "venv"}
 
 # Archived material: dated reports, finished campaigns, release notes, measurement logs.  They keep the versions and
-# the links they had when they were written.  (Folders end in "/"; "docs/release-notes-" is a file-name prefix.)
+# the links they had when they were written.  (Folders end in "/".)
 ARCHIVE_PREFIXES = (
     "docs/history/",
     "docs/bench-results/",
+    "docs/dev-log/",
+    "tools/research/",
     "phaseA-tests/",
-    "docs/release-notes-",
+    "docs/archive/",
 )
 
 

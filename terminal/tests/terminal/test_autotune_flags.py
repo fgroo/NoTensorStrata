@@ -350,12 +350,12 @@ def test_convicted_hard_blocks_and_windows_sh_stream_semantics():
         blocked = autotune_flags.evaluate_hard_blocks(fp, pol)
         for key in (
             "STRATA_RDNA2_SDOT8_FQ4",
-            "STRATA_RDNA2_SDOT4_DENSE",
             "STRATA_FUSE_WAIT",
             "STRATA_DOORBELL_STORE",
         ):
             assert key in blocked
         assert "STRATA_SH_STREAM" not in blocked
+        assert "STRATA_RDNA2_SDOT4_DENSE" not in blocked
 
     win_fp = tf.build_fingerprint(os_tag="windows", gpu_arch="gfx1030")
     win_blocked = autotune_flags.evaluate_hard_blocks(win_fp, pol)
@@ -425,7 +425,7 @@ def test_gpu_lock_guard_force_bypass_scratch_dir_and_interleaved(tmp_path: Path,
     lock_file.write_text("held by abrel\n", encoding="utf-8")
 
     monkeypatch.setenv("STRATA_GPU_LOCK", str(lock_file))
-    monkeypatch.delenv("STRATA_LSP_SCRATCH", raising=False)
+    monkeypatch.delenv("STRATA_AUTOTUNE_SCRATCH", raising=False)
     monkeypatch.setattr(autotune_flags, "_find_active_serve_processes", lambda: [])
 
     # Refuses --run when GPU-LOCK exists.
@@ -475,8 +475,10 @@ def test_gpu_lock_guard_force_bypass_scratch_dir_and_interleaved(tmp_path: Path,
     assert seen_log_dirs
     expected_scratch = (cache / "scratch").resolve()
     for d in seen_log_dirs:
-        assert str(d.resolve()).startswith(str(expected_scratch))
-        assert not str(d.resolve()).startswith("/tmp")
+        assert d.resolve().is_relative_to(expected_scratch)
+    # Also ensure _resolve_scratch_dir stays under cache_dir/scratch (not system tempdir).
+    fake_cache = tmp_path / "custom-home-cache"
+    assert autotune_flags._resolve_scratch_dir(fake_cache) == fake_cache / "scratch"
     saved_recs = autotune_flags.load_saved_records(cache)
     assert len(saved_recs) == 1
     trials = saved_recs[0]["trials"]

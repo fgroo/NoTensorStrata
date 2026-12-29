@@ -332,6 +332,11 @@ def fetch_file(
             )
         log(f"  [skip] {cand}: not this step's file on its content; looking on")
 
+    if spec.local_only:
+        raise FetchError(
+            f"missing local-only file: {dst} ({spec.bytes} B)",
+            f"place {spec.local_rel} at {dst} (sha256 {spec.sha256}); no pinned Hugging Face URL is registered",
+        )
     if offline:
         raise FetchError(
             f"missing required file in --offline mode: {dst} ({spec.bytes} B)",

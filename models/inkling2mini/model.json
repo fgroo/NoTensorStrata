@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "family": "inkling2mini",
+  "display_name": "Inkling-2-Mini",
+  "tokenizer_dir": "models/inkling2mini/tokenizer",
+  "inherited_primitives": [
+    "primitives/gemm/rocblas_v2",
+    "primitives/moe/router_pool"
+  ],
+  "engine_source_dir": "engine/src/inkling2mini",
+  "engine_binary": "strata-inkling2mini",
+  "legacy_engine_binaries": [
+    "strata-inkling",
+    "strata-inkling2"
+  ],
+  "rehomed_code_dir": "models/inkling2mini/src",
+  "serve_presets": [
+    "terminal/serve/strata-inkling-2-mini.json",
+    "terminal/serve/strata-inkling-2-mini-upstream.json"
+  ],
+  "tables": [
+    "models/inkling2mini/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-inkling.txt",
+    "models/inkling2mini/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows-inkling.txt"
+  ],
+  "golden_ref": "baselines#inkling2",
+  "dims": {
+    "n_phys_layers": 24,
+    "n_visits": 48,
+    "core_start": 6,
+    "core_end": 18,
+    "num_passes": 3,
+    "gate_rank": 64,
+    "n_embd": 2304,
+    "n_ff": 1152,
+    "n_head": 24,
+    "n_head_kv": 8,
+    "head_dim": 128,
+    "swa_window": 1024,
+    "sconv_k": 4,
+    "n_expert": 128,
+    "n_expert_used": 8,
+    "vocab_padded": 201024,
+    "vocab_unpadded": 200058,
+    "max_position_embeddings": 1048576,
+    "preset_max_context": 65536
+  },
+  "default_flags": {
+    "STRATA_GEMM_HIP_PROMPT_F16": true
+  },
+  "env": {
+    "STRATA_GEMM_HIP_PROMPT_F16": "1"
+  },
+  "notes": "Three additional preset knobs remain outside runtime/flags.json until Phase 4 flag registration; model.json emits zero legacy keys."
+}

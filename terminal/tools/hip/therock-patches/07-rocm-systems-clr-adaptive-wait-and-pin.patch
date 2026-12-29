@@ -1,0 +1,214 @@
+diff --git a/projects/clr/hipamd/src/hip_event.cpp b/projects/clr/hipamd/src/hip_event.cpp
+index fef4731..e462434 100644
+--- a/projects/clr/hipamd/src/hip_event.cpp
++++ b/projects/clr/hipamd/src/hip_event.cpp
+@@ -211,9 +211,12 @@ hipError_t Event::recordCommand(amd::Command*& command, amd::HostQueue* stream,
+ 
+   // Check hipEventDisableTiming flag to skip profiling/timing infrastructure
+   const bool enable_profiling = !(flags & hipEventDisableTiming);
++  // Request an interrupt-capable signal when hipEventBlockingSync is set on the event,
++  // even under hipDeviceScheduleAuto, so hipEventSynchronize can truly sleep on KFD.
++  const bool interrupt_signal = (flags_ & hipEventBlockingSync) != 0;
+ 
+   auto* marker = new hip::EventMarker(*stream, kFlushCache, kSignalRequired, releaseFlags,
+-                                      batch_flush, enable_profiling);
++                                      batch_flush, enable_profiling, interrupt_signal);
+ 
+   // Only timing-disabled events opt into coalescing: a non-null coalesceEvent()
+   // marks the record eligible and carries its identity for the device layer.
+diff --git a/projects/clr/hipamd/src/hip_event.hpp b/projects/clr/hipamd/src/hip_event.hpp
+index 41debd0..63a82bc 100644
+--- a/projects/clr/hipamd/src/hip_event.hpp
++++ b/projects/clr/hipamd/src/hip_event.hpp
+@@ -76,12 +76,13 @@ class EventMarker : public amd::Marker {
+  public:
+   EventMarker(amd::HostQueue& stream, bool disableFlush, bool signalRequired = false,
+               int32_t scope = amd::Device::kCacheStateInvalid, bool batch_flush = true,
+-              bool enable_profiling = true)
++              bool enable_profiling = true, bool interrupt_signal = false)
+       : amd::Marker(stream, disableFlush) {
+     profilingInfo_.enabled_ = enable_profiling;
+     profilingInfo_.timed_ = enable_profiling;
+     profilingInfo_.signal_required_ = signalRequired;
+     profilingInfo_.batch_flush_ = batch_flush;
++    profilingInfo_.interrupt_signal_ = interrupt_signal;
+     profilingInfo_.clear();
+     // Command::enqueue() assigns the correlation id only to batch-flush markers. The
+     // non-batch-flush ones are created and enqueued inside the recording API call, so the
+@@ -102,7 +103,7 @@ class Event {
+  protected:
+   bool CheckHwEvent() {
+     const amd::SyncPolicy policy =
+-       (flags_ == hipEventBlockingSync) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
++        ((flags_ & hipEventBlockingSync) != 0) ? amd::SyncPolicy::Blocking : amd::SyncPolicy::Auto;
+     return g_devices[deviceId()]->devices()[0]->IsHwEventReady(*event_, false, policy);
+   }
+ 
+diff --git a/projects/clr/rocclr/device/pal/palvirtual.cpp b/projects/clr/rocclr/device/pal/palvirtual.cpp
+index a2d41b8..2a6fa57 100644
+--- a/projects/clr/rocclr/device/pal/palvirtual.cpp
++++ b/projects/clr/rocclr/device/pal/palvirtual.cpp
+@@ -743,7 +743,7 @@ void VirtualGPU::MemoryDependency::clear(bool all) {
+ 
+ void VirtualGPU::addPinnedMem(amd::Memory* mem) {
+   if (nullptr == findPinnedMem(mem->getHostMem(), mem->getSize())) {
+-    if (pinnedMems_.size() > 7) {
++    if (pinnedMems_.size() >= 64) {
+       pinnedMems_.front()->release();
+       pinnedMems_.erase(pinnedMems_.begin());
+     }
+diff --git a/projects/clr/rocclr/device/rocm/rocsettings.cpp b/projects/clr/rocclr/device/rocm/rocsettings.cpp
+index 1fedd68..2aadce4 100644
+--- a/projects/clr/rocclr/device/rocm/rocsettings.cpp
++++ b/projects/clr/rocclr/device/rocm/rocsettings.cpp
+@@ -113,6 +113,11 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
+     }
+   }
+ 
++  // RDNA2 (gfx103x): pin host buffers only above 1 MiB by default (matching gfx942 ROCM-27725).
++  if (flagIsDefault(GPU_PINNED_MIN_XFER_SIZE) && gfxipMajor == 10 && gfxipMinor == 3) {
++    pinnedMinXferSize_ = 1 * Mi;
++  }
++
+   if (fullProfile) {
+     pinnedXferSize_ = 0;
+     stagedXferSize_ = 0;
+diff --git a/projects/clr/rocclr/device/rocm/rocvirtual.cpp b/projects/clr/rocclr/device/rocm/rocvirtual.cpp
+index d881dcc..dc052d4 100644
+--- a/projects/clr/rocclr/device/rocm/rocvirtual.cpp
++++ b/projects/clr/rocclr/device/rocm/rocvirtual.cpp
+@@ -1313,7 +1313,7 @@ hsa_signal_t VirtualGPU::HwQueueTracker::ActiveSignal(hsa_signal_value_t init_va
+         (ts->command().Callback() != nullptr || ts->command().GetBatchHead() != nullptr) &&
+         !ts->command().CpuWaitRequested();
+   }
+-  bool use_irq = enqueHandler || (IS_WINDOWS && gpu_.ForceIrq());
++  bool use_irq = enqueHandler || gpu_.ForceIrq();
+   // Check if the signal doesn't match the requested one.
+   // Note: runtime needs the interrupts for the callbacks and the marker events, but it can reuse
+   // the non-interrupt signals for the regular dispatches
+@@ -6579,7 +6579,11 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
+                ipc_s.handle != 0) {
+       // Skip a redundant barrier when this marker records the same client event as
+       // the previous barrier with no intervening work. IPC records always dispatch.
+-      if (ipc_s.handle == 0 && ShouldCoalesceMarker(vcmd)) {
++      const bool irq_coalesce_ok =
++          !vcmd.profilingInfo().interrupt_signal_ ||
++          (last_barrier_hw_event_ != nullptr &&
++           reinterpret_cast<const ProfilingSignal*>(last_barrier_hw_event_)->flags_.interrupt_);
++      if (ipc_s.handle == 0 && irq_coalesce_ok && ShouldCoalesceMarker(vcmd)) {
+         // Reuse the prior barrier's completion signal so hipEventQuery/Synchronize
+         // observe correct readiness even though no new barrier was dispatched.
+         AttachHwEvent(command_, last_barrier_hw_event_);
+@@ -6599,6 +6603,10 @@ void VirtualGPU::submitMarker(amd::Marker& vcmd) {
+         }
+       }
+ 
++      if (vcmd.profilingInfo().interrupt_signal_) {
++        SetStateFlag(kForceIrq);
++      }
++
+       int32_t releaseFlags = vcmd.getCommandEntryScope();
+       if (releaseFlags == Device::CacheState::kCacheStateIgnore) {
+         // A barrier-value packet carries one dependency; a Barrier-AND carries five, so
+diff --git a/projects/clr/rocclr/device/rocm/rocvirtual.hpp b/projects/clr/rocclr/device/rocm/rocvirtual.hpp
+index 9a415b1..99885b4 100644
+--- a/projects/clr/rocclr/device/rocm/rocvirtual.hpp
++++ b/projects/clr/rocclr/device/rocm/rocvirtual.hpp
+@@ -62,21 +62,24 @@ inline bool WaitForSignal(hsa_signal_t signal, bool active_wait = false, bool yi
+   if (!device_memory && Hsa::signal_load_relaxed(signal) < kInitSignalValueOne) {
+     return true;
+   }
+-  // When it is blocked wait, we wait in active state for 100 us before proceeding to wait in
+-  // blocked state indefinitely.
++  // When it is blocked wait, we wait in active state for ROC_ACTIVE_WAIT_TIMEOUT us
++  // (default 25 us) before proceeding to wait in blocked state indefinitely.
+   if (!active_wait) {
+-    ClPrint(amd::LOG_INFO, amd::LOG_SIG, "Host active wait for Signal = (0x%lx) for %d ns",
+-            signal.handle, kTimeout100us);
+-    if (Hsa::signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, kInitSignalValueOne,
+-                                  kTimeout100us, HSA_WAIT_STATE_ACTIVE) == 0) {
+-      return true;
+-    }
+-    if (HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError()) {
+-      ClPrint(amd::LOG_ERROR, amd::LOG_SIG,
+-              "Device not Stable, while waiting for Signal ="
+-              "(0x%lx) for %d ns",
+-              signal.handle, kTimeout100us);
+-      return true;
++    const uint64_t active_wait_ns = static_cast<uint64_t>(ROC_ACTIVE_WAIT_TIMEOUT) * K;
++    if (active_wait_ns > 0) {
++      ClPrint(amd::LOG_INFO, amd::LOG_SIG, "Host active wait for Signal = (0x%lx) for %llu ns",
++              signal.handle, static_cast<unsigned long long>(active_wait_ns));
++      if (Hsa::signal_wait_scacquire(signal, HSA_SIGNAL_CONDITION_LT, kInitSignalValueOne,
++                                    active_wait_ns, HSA_WAIT_STATE_ACTIVE) == 0) {
++        return true;
++      }
++      if (HIP_SKIP_ABORT_ON_GPU_ERROR && amd::Device::IsGPUInError()) {
++        ClPrint(amd::LOG_ERROR, amd::LOG_SIG,
++                "Device not Stable, while waiting for Signal ="
++                "(0x%lx) for %llu ns",
++                signal.handle, static_cast<unsigned long long>(active_wait_ns));
++        return true;
++      }
+     }
+   }
+ 
+diff --git a/projects/clr/rocclr/platform/command.hpp b/projects/clr/rocclr/platform/command.hpp
+index 4ac1fe3..916954e 100644
+--- a/projects/clr/rocclr/platform/command.hpp
++++ b/projects/clr/rocclr/platform/command.hpp
+@@ -135,7 +135,8 @@ class Event : public RuntimeObject {
+     bool timed_;
+     //! The completion needs a signal of its own: an event binds to it or a command waits on it
+     bool signal_required_;
+-    bool batch_flush_ = true;  //!< Command can flush the batch in direct dispatch mode
++    bool batch_flush_ = true;       //!< Command can flush the batch in direct dispatch mode
++    bool interrupt_signal_ = false; //!< Request an interrupt-capable signal (e.g. hipEventBlockingSync)
+ 
+     void clear() {
+       queued_ = 0ULL;
+diff --git a/projects/clr/rocclr/utils/flags.hpp b/projects/clr/rocclr/utils/flags.hpp
+index 8c01120..bd426d8 100644
+--- a/projects/clr/rocclr/utils/flags.hpp
++++ b/projects/clr/rocclr/utils/flags.hpp
+@@ -180,8 +180,8 @@ release(uint, HIP_HIDDEN_FREE_MEM, 0,                                         \
+         "0 = Disable")                                                        \
+ release(size_t, GPU_FORCE_BLIT_COPY_SIZE, 16,                                 \
+         "Use Blit until this size(in KB) for copies")                         \
+-release(uint, ROC_ACTIVE_WAIT_TIMEOUT, 0,                                     \
+-        "Forces active wait of GPU interrup for the timeout(us)")             \
++release(uint, ROC_ACTIVE_WAIT_TIMEOUT, 25,                                    \
++        "Active wait timeout(us) before blocking on GPU interrupt")           \
+ release(bool, ROC_ENABLE_LARGE_BAR, true,                                     \
+         "Enable Large Bar if supported by the device")                        \
+ release(bool, ROC_CPU_WAIT_FOR_SIGNAL, false,                                 \
+diff --git a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/interrupt_signal.cpp b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/interrupt_signal.cpp
+index 73aafaf..e0ad842 100644
+--- a/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/interrupt_signal.cpp
++++ b/projects/rocr-runtime/runtime/hsa-runtime/core/runtime/interrupt_signal.cpp
+@@ -43,6 +43,7 @@
+ #include "core/inc/interrupt_signal.h"
+ #include "core/inc/runtime.h"
+ #include "core/util/locks.h"
++#include <cstdlib>
+ 
+ namespace rocr {
+ namespace core {
+@@ -165,7 +166,16 @@ hsa_signal_value_t InterruptSignal::WaitRelaxed(hsa_signal_condition_t condition
+ 
+   const timer::fast_clock::time_point start_time = timer::fast_clock::now();
+   const timer::fast_clock::duration fast_timeout = timer::GetFastTimeout(timeout);
+-  const timer::fast_clock::duration kMaxElapsed = std::chrono::microseconds(200);
++  static const uint32_t kInterruptSpinUs = []() -> uint32_t {
++    const char* s = std::getenv("HSA_INTERRUPT_SPIN_US");
++    if (s == nullptr || *s == '\0') {
++      return 50u;
++    }
++    char* end = nullptr;
++    unsigned long v = std::strtoul(s, &end, 10);
++    return (end != s) ? static_cast<uint32_t>(v) : 50u;
++  }();
++  const timer::fast_clock::duration kMaxElapsed = std::chrono::microseconds(kInterruptSpinUs);
+   const uint32_t &signal_abort_timeout =
+     core::Runtime::runtime_singleton_->flag().signal_abort_timeout();
+ 

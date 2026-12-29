@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/kernels/native_router.hpp"
+#include "../../../../primitives/moe/router_pool/router_pool.hpp"
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cfloat>
@@ -30,6 +31,22 @@
 
 namespace strata::kernels {
 namespace {
+namespace rp = strata::primitives::router_pool;
+constexpr rp::RouterConfig kRenormCfg = []() constexpr {
+    rp::RouterConfig c{};
+    c.routed_scale = 1.0f;
+    c.clamp_min = rp::kDefaultMinWeightSum;
+    c.renorm_mode = rp::RenormMode::ClampMin;
+    return c;
+}();
+constexpr rp::ResidentSwapConfig kSwapCfg{};
+__device__ __forceinline__ bool better_valid_pair(float key_a, int idx_a, float key_b, int idx_b) {
+#if defined(__clang__)
+    __builtin_assume(idx_a >= 0 && idx_a != rp::kInvalidExpert);
+    __builtin_assume(idx_b >= 0 && idx_b != rp::kInvalidExpert);
+#endif
+    return rp::better_pair(key_a, idx_a, key_b, idx_b);
+}
 std::atomic<bool> enabled{false};
 
 #if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)
@@ -64,7 +81,7 @@ __device__ __forceinline__ float warp_max(float value) {
     for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, dpp_xor_f32(value, mask));
     return value;
 }
-__launch_bounds__(256, 1)
+__launch_bounds__(256, 2)
 __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ ids,
                       float* __restrict__ weights) {
     // Preserve the pinned 32x8 block geometry; only row zero is active here.
@@ -90,7 +107,7 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         values[i] *= reciprocal;
-        if (__isnanf(values[i])) values[i] = -FLT_MAX;
+        if (rp::f32_isnan_bits(values[i])) values[i] = rp::kNegFltMax;
     }
     float selected = 0.0f, selected_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {
@@ -104,7 +121,7 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
         for (int mask = 16; mask; mask >>= 1) {
             const float other = dpp_xor_f32(best, mask);
             const int other_id = dpp_xor_i32(expert, mask);
-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+            if (better_valid_pair(other, other_id, best, expert)) { best = other; expert = other_id; }
         }
         if ((expert & 31) == lane) {
             values[expert / 32] = -INFINITY;
@@ -115,11 +132,10 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
         }
         if (rank == lane) selected = best;
     }
-    selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
-    const float inverse_selected_sum = 1.0f / selected_sum;
+    const float inverse_selected_sum = rp::compute_renorm_scale_f32(warp_sum(selected_sum), kRenormCfg);
     if (lane < 10) weights[lane] = selected * inverse_selected_sum;
 }
-__launch_bounds__(256, 1)
+__launch_bounds__(256, 2)
 __global__ void route_multi(const float* __restrict__ logits, int32_t* __restrict__ ids,
                             float* __restrict__ weights, int n_tok) {
     const int tk = (int) blockIdx.x * 8 + (int) threadIdx.y;
@@ -144,7 +160,7 @@ __global__ void route_multi(const float* __restrict__ logits, int32_t* __restric
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         values[i] *= reciprocal;
-        if (__isnanf(values[i])) values[i] = -FLT_MAX;
+        if (rp::f32_isnan_bits(values[i])) values[i] = rp::kNegFltMax;
     }
     float selected = 0.0f, selected_sum = 0.0f;
     for (int rank = 0; rank < 10; ++rank) {
@@ -158,7 +174,7 @@ __global__ void route_multi(const float* __restrict__ logits, int32_t* __restric
         for (int mask = 16; mask; mask >>= 1) {
             const float other = dpp_xor_f32(best, mask);
             const int other_id = dpp_xor_i32(expert, mask);
-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+            if (better_valid_pair(other, other_id, best, expert)) { best = other; expert = other_id; }
         }
         if ((expert & 31) == lane) {
             values[expert / 32] = -INFINITY;
@@ -167,15 +183,14 @@ __global__ void route_multi(const float* __restrict__ logits, int32_t* __restric
         }
         if (rank == lane) selected = best;
     }
-    selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
-    const float inverse_selected_sum = 1.0f / selected_sum;
+    const float inverse_selected_sum = rp::compute_renorm_scale_f32(warp_sum(selected_sum), kRenormCfg);
     if (lane < 10) weights[lane] = selected * inverse_selected_sum;
 }
 // The same contract for other (experts, top-k) shapes - Qwen3.6-35B-A3B's 256 / 8 - one warp per token, n_tok tokens
 // (8 per block).  The 512 / 10 path keeps its own kernels above (the Flash-Next bits), this template is only used
 // for the other shapes.
 template <int NE, int K>
-__launch_bounds__(256, 1)
+__launch_bounds__(256, 2)
 __global__ void route_topk(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                            int n_tok) {
     static_assert(NE % 32 == 0 && K <= 32, "experts in whole warps, at most 32 picks");
@@ -201,7 +216,7 @@ __global__ void route_topk(const float* __restrict__ logits, int32_t* __restrict
 #pragma unroll
     for (int i = 0; i < V; ++i) {
         values[i] *= reciprocal;
-        if (__isnanf(values[i])) values[i] = -FLT_MAX;
+        if (rp::f32_isnan_bits(values[i])) values[i] = rp::kNegFltMax;
     }
     float selected = 0.0f, selected_sum = 0.0f;
     for (int rank = 0; rank < K; ++rank) {
@@ -215,7 +230,7 @@ __global__ void route_topk(const float* __restrict__ logits, int32_t* __restrict
         for (int mask = 16; mask; mask >>= 1) {
             const float other = dpp_xor_f32(best, mask);
             const int other_id = dpp_xor_i32(expert, mask);
-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+            if (better_valid_pair(other, other_id, best, expert)) { best = other; expert = other_id; }
         }
         if ((expert & 31) == lane) {
             values[expert / 32] = -INFINITY;
@@ -224,8 +239,7 @@ __global__ void route_topk(const float* __restrict__ logits, int32_t* __restrict
         }
         if (rank == lane) selected = best;
     }
-    selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
-    const float inverse_selected_sum = 1.0f / selected_sum;
+    const float inverse_selected_sum = rp::compute_renorm_scale_f32(warp_sum(selected_sum), kRenormCfg);
     if (lane < K) weights[lane] = selected * inverse_selected_sum;
 }
 bool valid(const void* p, size_t bytes) {
@@ -285,7 +299,7 @@ void native_router_topk(const float* logits, int32_t* ids, float* weights, int n
 // (a swap changes the set already picked), but the scan is coalesced (lane j reads f = j, j + 32, ...) and reduced
 // within the warp.  The bits are unchanged: a strictly greater logit wins, the smallest expert index breaks ties,
 // and the softmax is the same expression.
-__launch_bounds__(256, 1)
+__launch_bounds__(256, 2)
 __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                                  const int32_t* __restrict__ res, int n_tok, float margin, int lo, int hi,
                                  unsigned long long* __restrict__ stats) {
@@ -342,8 +356,8 @@ __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __re
     // Confidence-gate thresholds (2.3B spec):
     //   tau_w    = 0.080f (max normalized weight of a single replaceable tail rank)
     //   tau_mass = 0.140f (max cumulative normalized weight swapped per token; >= 86% original mass preserved)
-    constexpr float kTauRankWeight = 0.080f;
-    constexpr float kTauCumMass    = 0.140f;
+    constexpr float kTauRankWeight = kSwapCfg.tau_rank_weight;
+    constexpr float kTauCumMass    = kSwapCfg.tau_cum_mass;
     float swapped_mass = 0.0f;
     int swaps = 0, tail = 0;
     for (int r = lo; r <= hi && r < 10; ++r) {
@@ -352,7 +366,7 @@ __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __re
         if (lane == 0) ++tail;
 
         // Shield 1: If another token in this window already requires cold expert e, keep it (0 DDR4 saved by swapping)
-        const bool already_fetched = ((s_kept_cold[(uint32_t) e >> 5] >> (e & 31)) & 1u) != 0u;
+        const bool already_fetched = rp::bitset_test(s_kept_cold, e);
         // Shield 2: Confidence gate on per-rank weight and cumulative swapped mass for this token
         const float wr = w_orig[r];
         if (already_fetched || wr > kTauRankWeight || (swapped_mass + wr) > kTauCumMass) {
@@ -461,7 +475,7 @@ __global__ void route_multi_resident_k(const float* __restrict__ logits, int32_t
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
             values[i] *= reciprocal;
-            if (__isnanf(values[i])) values[i] = -FLT_MAX;
+            if (rp::f32_isnan_bits(values[i])) values[i] = rp::kNegFltMax;
         }
         float selected = 0.0f, selected_sum = 0.0f;
         for (int rank = 0; rank < 10; ++rank) {
@@ -475,7 +489,7 @@ __global__ void route_multi_resident_k(const float* __restrict__ logits, int32_t
             for (int mask = 16; mask; mask >>= 1) {
                 const float other = dpp_xor_f32(best, mask);
                 const int other_id = dpp_xor_i32(expert, mask);
-                if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+                if (better_valid_pair(other, other_id, best, expert)) { best = other; expert = other_id; }
             }
             my[rank] = expert;
             if ((expert & 31) == lane) {
@@ -485,8 +499,7 @@ __global__ void route_multi_resident_k(const float* __restrict__ logits, int32_t
             }
             if (rank == lane) selected = best;
         }
-        selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
-        const float inv_sel_sum = 1.0f / selected_sum;
+        const float inv_sel_sum = rp::compute_renorm_scale_f32(warp_sum(selected_sum), kRenormCfg);
         const float my_w = selected * inv_sel_sum;
 #pragma unroll
         for (int r = 0; r < 10; ++r) {
@@ -510,8 +523,8 @@ __global__ void route_multi_resident_k(const float* __restrict__ logits, int32_t
     int32_t* id_out    = ids + (size_t) tk * 10;
     float*   w_out     = weights + (size_t) tk * 10;
 
-    constexpr float kTauRankWeight = 0.080f;
-    constexpr float kTauCumMass    = 0.140f;
+    constexpr float kTauRankWeight = kSwapCfg.tau_rank_weight;
+    constexpr float kTauCumMass    = kSwapCfg.tau_cum_mass;
     float swapped_mass = 0.0f;
     int swaps = 0, tail = 0;
     for (int r = lo; r <= hi && r < 10; ++r) {
@@ -519,7 +532,7 @@ __global__ void route_multi_resident_k(const float* __restrict__ logits, int32_t
         if (res[e] >= 0) continue;
         if (lane == 0) ++tail;
 
-        const bool already_fetched = ((s_kept_cold[(uint32_t) e >> 5] >> (e & 31)) & 1u) != 0u;
+        const bool already_fetched = rp::bitset_test(s_kept_cold, e);
         const float wr = w_orig[r];
         if (already_fetched || wr > kTauRankWeight || (swapped_mass + wr) > kTauCumMass) {
             if (lane == 0) atomicOr(&s_kept_cold[(uint32_t) e >> 5], 1u << (e & 31));

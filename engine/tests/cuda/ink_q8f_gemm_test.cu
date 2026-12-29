@@ -1,6 +1,6 @@
 // The Q8_0 dense GEMM of the CUDA Inkling engine (k_ink_gemm_q8f + k_ink_quant_x_q8f, format 105): bit-exact against a host emulation of the
 // same arithmetic, and a token's result must not depend on M (prefill chunk, batch or alone).
-//   nvcc -std=c++17 -arch=sm_86 -I engine/src/inkling2 -I engine/src/inkling2/cuda -I engine/include engine/tests/cuda/ink_q8f_gemm_test.cu -o ink_q8f_gemm_test
+//   nvcc -std=c++17 -arch=sm_86 -I engine/src/inkling2mini -I engine/src/inkling2mini/cuda -I engine/include engine/tests/cuda/ink_q8f_gemm_test.cu -o ink_q8f_gemm_test
 // Skips (exit 77) below compute capability 8.0.
 #include <cmath>
 #include <cstdio>

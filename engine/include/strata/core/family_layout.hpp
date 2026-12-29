@@ -32,7 +32,9 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
     err = strata::check_architecture(meta);
     if (!err.empty()) return false;
     const strata::ModelFamily family = strata::model_family(meta);
-    const std::string p = std::string(strata::model_family_arch(family)) + ".";
+    // key prefix from the FILE's own arch (a fine-tune may rename it - qwen38fn keys are "qwen38fn.*")
+    const strata::MetaValue* const file_arch = meta.get("general.architecture");
+    const std::string p = (file_arch != nullptr ? file_arch->s : std::string(strata::model_family_arch(family))) + ".";
     g = ModelGeometry{};
     g.family = family;
     // a key the file carries replaces the default; `required` keys were checked present by the guard

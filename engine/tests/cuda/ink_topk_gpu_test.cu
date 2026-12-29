@@ -1,7 +1,7 @@
 // ink_topk_gpu_test: the GPU candidate rows (ink_topk.cuh) must be what the host sampler would have found itself, and the tokens
 // sampled from them (sample_candidates) must be the tokens of the sampler of origin/main (ink_sample_old.inc), same seed, same rows.
 // Also checks the finite flag against finite_logits().  Build by hand:
-//   nvcc -O2 -std=c++17 -I engine/include -I engine/src/inkling2 -I engine/src/inkling2/cuda \
+//   nvcc -O2 -std=c++17 -I engine/include -I engine/src/inkling2mini -I engine/src/inkling2mini/cuda \
 //        engine/tests/cuda/ink_topk_gpu_test.cu -o ink_topk_gpu_test     (run: ./ink_topk_gpu_test; compute-sanitizer works on it)
 #include <algorithm>
 #include <cmath>

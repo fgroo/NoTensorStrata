@@ -36,6 +36,17 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         bytes=17_214_963_808,
         sha256="baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
     ),
+    "ud35_iq3_xxs_s1": RemoteFileSpec(
+        id="ud35_iq3_xxs_s1",
+        role="shard1",
+        repo="",
+        commit="",
+        remote_path="",
+        local_rel="Qwen4-35B-A3B-UD3.5-IQ3_XXS-00001-of-00002.gguf",
+        bytes=17_301_864_544,
+        sha256="0a55bfdb706aef740d138c4d1c4c0ac19ca4d715eaf5c37523bb0a028edc20e4",
+        local_only=True,
+    ),
     "ud_iq2_s_s1": RemoteFileSpec(
         id="ud_iq2_s_s1",
         role="shard1",
@@ -159,8 +170,8 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         bytes=16_613_949_728,
         sha256="4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6",
     ),
-    "gsq_ngram_q8": RemoteFileSpec(
-        id="gsq_ngram_q8",
+    "gsq_engram_q8": RemoteFileSpec(
+        id="gsq_engram_q8",
         role="engram",
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
@@ -169,8 +180,8 @@ QWEN4_FILES: dict[str, RemoteFileSpec] = {
         bytes=21_760_487_616,
         sha256="537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
     ),
-    "gsq_ngram_bf16": RemoteFileSpec(
-        id="gsq_ngram_bf16",
+    "gsq_engram_bf16": RemoteFileSpec(
+        id="gsq_engram_bf16",
         role="engram",
         repo=GSQ_REPO,
         commit=GSQ_COMMIT,
@@ -229,7 +240,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         vendor="unsloth",
         file_ids=("ud_iq3_xxs_s1",),
         bundled_ple_id="ud_shard2_ple",
-        default_ple_id="ud_shard2_ple",
+        default_ple_id="gsq_engram_bf16",
         pack_subdir="strata/pack-iq3_xxs",
         trunk_rel="strata/trunk40-iq3_xxs.gguf",
         pack_args=("--compat-bf16",),
@@ -249,7 +260,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         vendor="ista-daslab",
         file_ids=("gsq_iq3_xxs_s1",),
         bundled_ple_id=None,
-        default_ple_id="gsq_ngram_bf16",
+        default_ple_id="gsq_engram_bf16",
         pack_subdir="strata/pack-gsq3xxs",
         trunk_rel="strata/trunk40-gsq3xxs.gguf",
         pack_args=("--compat-bf16",),
@@ -263,13 +274,33 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         measured_gate="not gated (dev load check 2026-12-06)",
         plain_state="loads and serves; its quality is not scored here yet",
     ),
+    "ud35_iq3_xxs": QuantSpec(
+        tag="ud35_iq3_xxs",
+        display_name="Unsloth UD3.5-IQ3_XXS",
+        vendor="unsloth",
+        file_ids=("ud35_iq3_xxs_s1",),
+        bundled_ple_id=None,
+        default_ple_id="gsq_engram_bf16",
+        pack_subdir="strata/pack-ud35_iq3_xxs",
+        trunk_rel="strata/trunk40-ud35_iq3_xxs.gguf",
+        pack_args=("--compat-bf16",),
+        approx_download_gb=58.26,
+        experts_gib=13.80,
+        status="tested",
+        status_reason="Local-only shard 1 packed (772 MiB dense) and smoke-served on 16 GiB RDNA2 (86.5 tok/s cold, 88.8% hit, 57/120 DFlash2); RDNA2 Q4_K down16 row-streaming (167->77 VGPR) pending engine rebuild + gate.",
+        kernel_coverage="EXPDEC (IQ3_XXS/IQ3_S/IQ4_XS) + RDNA2 Q4_K down16 row-streaming",
+        expdec_covered=True,
+        all_resident_16g=False,
+        measured_gate="smoke-served 2026-12-29 (Dec 28 engine, pre-fa899c5a5); full gate pending rebuild",
+        plain_state="packed and smoke-served; full benchmark gate pending engine rebuild",
+    ),
     "iq2_s": QuantSpec(
         tag="iq2_s",
         display_name="Unsloth UD-IQ2_S",
         vendor="unsloth",
         file_ids=("ud_iq2_s_s1",),
         bundled_ple_id="ud_shard2_ple",
-        default_ple_id="ud_shard2_ple",
+        default_ple_id="gsq_engram_bf16",
         pack_subdir="strata/pack-iq2_s",
         trunk_rel="strata/trunk40-iq2_s.gguf",
         pack_args=("--compat-bf16",),
@@ -289,7 +320,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         vendor="ista-daslab",
         file_ids=("gsq_iq2_s_s1",),
         bundled_ple_id=None,
-        default_ple_id="gsq_ngram_q8",
+        default_ple_id="gsq_engram_bf16",
         pack_subdir="strata/pack-gsq2s",
         trunk_rel="strata/trunk40-gsq2s.gguf",
         pack_args=("--compat-bf16",),
@@ -309,7 +340,7 @@ QWEN4_QUANTS: dict[str, QuantSpec] = {
         vendor="unsloth",
         file_ids=("ud_iq4_xs_s1",),
         bundled_ple_id="ud_shard2_ple",
-        default_ple_id="ud_shard2_ple",
+        default_ple_id="gsq_engram_bf16",
         pack_subdir="strata/pack-iq4_xs",
         trunk_rel="strata/trunk40-iq4_xs.gguf",
         pack_args=("--compat-bf16",),
@@ -341,6 +372,8 @@ QWEN4_MANIFEST = ModelManifest(
 )
 
 
+#: Standing rule: the BF16 engram is the default for ALL Qwen4-35B-A3B quants regardless of lab/publisher
+#: (the Q8_0 engram is for ALL Qwen3.8-Flash-Next quants).  Explicit --engram q8|iq4|bundled remains opt-in.
 #: The n-gram table (the "engram"): one table per precision, whoever filed it.  Unsloth's engram/ and ISTA-DASLab's ngram/ carry the
 #: same tensors (Q8_0: 21,760,487,616 bytes from both; BF16: 40,960,917,696), and Unsloth's second shard is the IQ4_NL table itself
 #: (the same 11,520,258,240 bytes as engram/...IQ4_NL).  So a separate table is chosen by precision, and an existing one anywhere
@@ -351,9 +384,9 @@ ENGRAM_PRECISION: dict[str, str] = {
     "ud_shard2_ple": "IQ4_NL",
     "engram_iq4_nl": "IQ4_NL",
     "engram_q8": "Q8_0",
-    "gsq_ngram_q8": "Q8_0",
+    "gsq_engram_q8": "Q8_0",
     "engram_bf16": "BF16",
-    "gsq_ngram_bf16": "BF16",
+    "gsq_engram_bf16": "BF16",
 }
 TABLE_ROLES = ("engram", "shard2_ple")
 
@@ -547,7 +580,7 @@ def resolve_q40_selection(
 
     ple_norm = ple.lower().strip()
     ple_map = {
-        "auto": qspec.default_ple_id,
+        "auto": qspec.default_ple_id,  # standing rule: BF16 engram for every Qwen4 quant regardless of lab
         "bundled": qspec.bundled_ple_id or qspec.default_ple_id,      # in-model: Unsloth's second shard; GSQ-RCO's own ngram file
         # a separate table, by precision - whoever filed it (ENGRAM_PRECISION)
         "q8": "engram_q8",
@@ -556,10 +589,12 @@ def resolve_q40_selection(
         "engram-q8": "engram_q8",
         "engram-bf16": "engram_bf16",
         "engram-iq4": "engram_iq4_nl",
-        "ngram-q8": "gsq_ngram_q8",
-        "ngram-bf16": "gsq_ngram_bf16",
-        "gsq-q8": "gsq_ngram_q8",
-        "gsq-bf16": "gsq_ngram_bf16",
+        "ngram-q8": "gsq_engram_q8",
+        "ngram-bf16": "gsq_engram_bf16",
+        "gsq-q8": "gsq_engram_q8",
+        "gsq-bf16": "gsq_engram_bf16",
+        "gsq_ngram_q8": "gsq_engram_q8",       # the legacy id spellings (pre engram rename) still resolve
+        "gsq_ngram_bf16": "gsq_engram_bf16",
     }
     ple_id = ple_map.get(ple_norm)
     if not ple_id or ple_id not in QWEN4_FILES:

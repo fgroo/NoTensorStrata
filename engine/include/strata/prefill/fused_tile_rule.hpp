@@ -170,7 +170,7 @@ constexpr bool default_takes_env(int env, const Card& c, int sm40_env, bool gate
     return default_takes(env, c, sm40_on(sm40_env), gate_staged, down_ok, gu_type);
 }
 
-// ---- the Qwen3.6 engine (strata-q36, src/qwen35/q36_engine.cu; the copy of the kernels in src/prefill/moe_fused_iq_q36.cu): which layers take the fused prompt kernels.
+// ---- the Qwen3.6 engine (strata-q35, engine/src/qwen35moe/q35_engine.cu; the copy of the kernels in src/prefill/moe_fused_iq_q35.cu): which layers take the fused prompt kernels.
 // STRATA_PF_FUSED as pf_env reads it: -1 unset or empty, 1 = a value starting with '1' (the opt-in: every layer whose pair the kernels cover, on any card that covers it), 0 = any other value
 // (off: every layer on MMQ).  Before 11-12 the engine took the fused kernels only with the opt-in; unset now takes them on the cards the Flash-Next engine's default rule takes
 // (takes_by_default above, reused as it is: sm_86-class and sm_120 cards with 80+ SMs, and the staged launches on 40-79 SMs unless STRATA_PF_FUSED_SM40=0), for the layers whose pair
@@ -185,10 +185,10 @@ constexpr bool q36_takes(int env, const Card& c, int sm40_env, bool gate_staged,
     return takes_by_default(c, sm40_on(sm40_env), gate_staged, down_ok);
 }
 // The Qwen3.6 engine on HIP (gfx12 / RDNA4 only): a layer whose pair the kernels cover takes the fused kernels with STRATA_PF_FUSED=1, never with =0 or on another card, and unset does NOT take them:
-// a build with llama.cpp's MMQ keeps its route.  A build without MMQ has strata-q36 read an unset STRATA_PF_FUSED as 1 (q36_start_env), which is the default there; =0 is the way back (the int8
+// a build with llama.cpp's MMQ keeps its route.  A build without MMQ has strata-q35 read an unset STRATA_PF_FUSED as 1 (q36_start_env), which is the default there; =0 is the way back (the int8
 // kernels, then the grouped ones).
 constexpr bool q36_takes_gfx12(int env, bool gfx12, bool covered) { return covered && gfx12 && env > 0; }
-// The value strata-q36 works with after its start: an unset STRATA_PF_FUSED (env -1) becomes 1 in a build without MMQ, a value the user set (0 or 1) is kept, a build with MMQ keeps what it had.
+// The value strata-q35 works with after its start: an unset STRATA_PF_FUSED (env -1) becomes 1 in a build without MMQ, a value the user set (0 or 1) is kept, a build with MMQ keeps what it had.
 constexpr int q36_start_env(bool mmq_built, int env) { return !mmq_built && env < 0 ? 1 : env; }
 
 // ---- Flash-Next's K-quant experts (UD-Q4_K_XL, and the other packs with a Q4_K / Q5_K gate/up and a Q5_1 or Q8_0 down: CUDA): whether the engine sets the K-quant fused kernels up on a card (dev_info in

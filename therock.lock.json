@@ -32,6 +32,30 @@
         "target_repo": "compiler/amd-llvm",
         "sha256": "40f57dcf9ed4d6607d93641a73920b013b4d861124a657df1029e29d36b42f24",
         "reason": "Qualify clang::CodeGenOptions in Clang CodeGen for MSVC/Windows builds"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/05-rocm-libraries-rocblas-skinny-m-gfx1030.patch",
+        "target_repo": "rocm-libraries",
+        "sha256": "444d961f00e6ea79c7756b020c75f20f4295b631b3bdba624474af9794411e5e",
+        "reason": "Add gfx1030 skinny-M fdot2 + B_BATCH=4 M=1..16 + slc=1 lm_head fast path in rocblas_gemm_ex (STRATA_ROCBLAS_SKINNY_M=0|1|2)"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/05b-rocm-libraries-rocblas-skinny-m-gfx1030-v3-delta.patch",
+        "target_repo": "rocm-libraries",
+        "sha256": "bb734e62aa49e4144d83d3579282ea094b2334ab8185bbe41d7643485f638180",
+        "reason": "Shell 5-v3 delta on top of #05: RDNA1+2 HHS/HS/BB/BS_HPA skinny-M + dense 128x64 + strided/ptr-batched + L2 byte-working-set slc=1 (wave35 WIN, 1.76x-36.02x microbench, 2.39x qwen4 prompt)"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/06-rocm-systems-clr-event-timeout-fix.patch",
+        "target_repo": "rocm-systems",
+        "sha256": "4b4d692daaa3272dce3571fe68be01ee299ae902b46df1cb26fccea31b3d288c",
+        "reason": "Fix hipEventBlockingSync bitmask check and kTimeout4Secs (4 ms -> 4 s) in CLR to eliminate spurious wakeups and CPU burn"
+      },
+      {
+        "path": "terminal/tools/hip/therock-patches/07-rocm-systems-clr-adaptive-wait-and-pin.patch",
+        "target_repo": "rocm-systems",
+        "sha256": "518b1a2e91ee8dfc5e8e4531ff1d183f0e7498abab7fbd997b7dd7c905d13c20",
+        "reason": "Shell 3 #07 on top of #06: CLR adaptive wait, per-event IRQ, 1 MiB RDNA2 pin threshold, WDDM pinnedMems_ cap 64 + ROCr HSA_INTERRUPT_SPIN_US (wave35 WIN)"
       }
     ]
   },
@@ -61,9 +85,9 @@
     "linux": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261224/strata-linux-rdna12-runtime-93fafc991.tar.zst",
-      "sha256": "cb0d7b5383b9c01806cdec301a56b246bebdc19abf3321e2e9b61cfc01bcbdc4",
-      "archive_name": "strata-linux-rdna12-runtime-93fafc991.tar.zst",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261229/strata-linux-rdna12-runtime-720007ee-shell5-v3-pkg.tar.zst",
+      "sha256": "5d9c7f8b1bdfd0ad5988cf8c82c2e138c43a5737962a1ed6a908c1c5cb9561eb",
+      "archive_name": "strata-linux-rdna12-runtime-720007ee-shell5-v3-pkg.tar.zst",
       "lib_rel_dirs": [
         "lib",
         "lib/rocm_sysdeps/lib",
@@ -81,9 +105,9 @@
     "windows": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261224/strata-windows-rdna12-prebuilt-release-20261224.zip",
-      "sha256": "9eeb559f95c6bbafd249e48df0e3b679a4f2f80187e10259257c32b1a7cf231f",
-      "archive_name": "strata-windows-rdna12-prebuilt-release-20261224.zip",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261229/strata-windows-rdna12-prebuilt-release-20261229.zip",
+      "sha256": "54a4e1bf84af8ed80800b99378f69300957a44a66b80cc000802c92b157fb3a4",
+      "archive_name": "strata-windows-rdna12-prebuilt-release-20261229.zip",
       "lib_rel_dirs": [
         "bin",
         "lib",
@@ -115,7 +139,8 @@
       },
       "targets": [
         "strata",
-        "tune_rocblas"
+        "tune_rocblas",
+        "tune_rocblas_v2"
       ]
     },
     "flash_next": {
@@ -133,8 +158,9 @@
       },
       "targets": [
         "strata",
-        "strata-inkling",
-        "tune_rocblas"
+        "strata-inkling2mini",
+        "tune_rocblas",
+        "tune_rocblas_v2"
       ]
     },
     "vision_hip": {
@@ -157,7 +183,7 @@
         "STRATA_BUILD_MUSE_GLIMMER": "ON"
       },
       "targets": [
-        "strata-glimmer"
+        "strata-glimmer15"
       ]
     },
     "nemochonk": {
@@ -167,7 +193,7 @@
         "STRATA_HERMETIC_ROCM": "ON"
       },
       "targets": [
-        "ncx"
+        "nemochonk"
       ]
     }
   }

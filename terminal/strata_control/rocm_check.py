@@ -247,6 +247,8 @@ def install_hint_for_missing(missing_keys: list[str], family: str) -> str:
         if not pkgs:
             return "sudo dnf install -y rocm-hip-devel hipblas-devel rocblas-devel rocminfo cmake gcc-c++"
         return f"sudo dnf install -y {' '.join(pkgs)}"
+    if os.name == "nt":
+        return r"Run .\setup.cmd -Check (or pass -PrebuiltZip) to install the hermetic Windows TheRock RDNA1/2 runtime."
     return "Install the ROCm HIP SDK packages for your distribution (hipcc, hip, hip-lang, hipblas, rocblas, rocm-llvm, rocm-device-libs, rocminfo)."
 
 

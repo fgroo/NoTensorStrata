@@ -1,0 +1,749 @@
+diff --git a/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp b/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp
+index fef787b..ef6cbe0 100644
+--- a/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp
++++ b/projects/rocblas/library/src/blas_ex/rocblas_gemm_ex_kernels.cpp
+@@ -29,6 +29,7 @@
+ #include "handle.hpp"
+ #include "logging.hpp"
+ #include "rocblas_gemm_ex.hpp"
++#include "rocblas_skinny_m_gfx1030.hpp"
+ 
+ // if no Tensile then we use rocblas_internal_gemm_ex_typecasting_64 and rocblas_internal_gemm_ex_64
+ // with source kernels so don't even provide rocblas_internal_gemm_ex
+@@ -148,6 +149,42 @@ rocblas_status rocblas_internal_gemm_ex(rocblas_handle     handle,
+         }
+     }
+ 
++    if constexpr(!BATCHED
++                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<TScal>>, float>
++                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<TiConstPtr>>, rocblas_half>
++                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ToConstPtr>>, rocblas_half>
++                 && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ToPtr>>, rocblas_half>)
++    {
++        if(strata::rocblas_skinny_m::try_launch_gemm_ex_f16_hhs(
++               handle,
++               trans_a,
++               trans_b,
++               m,
++               n,
++               k,
++               alpha,
++               a,
++               offset_a,
++               lda,
++               b,
++               offset_b,
++               ldb,
++               beta,
++               c,
++               offset_c,
++               ldc,
++               d,
++               offset_d,
++               ldd,
++               batch_count,
++               algo,
++               solution_index,
++               flags))
++        {
++            return rocblas_status_success;
++        }
++    }
++
+     // sharing code with gemm
+     if(BATCHED)
+     {
+diff --git a/projects/rocblas/library/src/blas_ex/rocblas_skinny_m_gfx1030.hpp b/projects/rocblas/library/src/blas_ex/rocblas_skinny_m_gfx1030.hpp
+new file mode 100644
+index 0000000..524442f
+--- /dev/null
++++ b/projects/rocblas/library/src/blas_ex/rocblas_skinny_m_gfx1030.hpp
+@@ -0,0 +1,688 @@
++/* ************************************************************************
++ * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
++ *
++ * TheRock RDNA Shell 5: gfx1030/1031/1032 skinny-M (n <= 8, or m >= 65536
++ * && n <= 16) FP16 HHS GEMM fast path using Wave32 v_dot2c_f32_f16 and
++ * 16B MUBUF buffer_load_dwordx4 (slc=1 streaming for m >= 65536 lm_head).
++ *
++ * rocBLAS column-major call convention (trans_a=T, trans_b=N):
++ *   A is [k, m] col-major (lda >= k), transposed -> m rows of length k
++ *   B is [k, n] col-major (ldb >= k)             -> n cols of length k
++ *   C is [m, n] col-major (ldc >= m)
++ *   D is [m, n] col-major (ldd >= m)
++ *   D[i, j] = alpha * sum_{p=0..k-1} A[p, i] * B[p, j] + beta * C[i, j]
++ *
++ * Environment toggles (cached once on first call):
++ *   STRATA_ROCBLAS_SKINNY_M=0     : disable (100% stock rocBLAS fallback)
++ *   STRATA_ROCBLAS_SKINNY_M=1     : (default) intercept solution_index == 0
++ *                                   or m >= 65536 (lm_head)
++ *   STRATA_ROCBLAS_SKINNY_M=2     : intercept all matching shapes regardless
++ *                                   of solution_index
++ *   STRATA_ROCBLAS_SKINNY_M_LOG=1 : diagnostic stderr log (silent by default)
++ * ************************************************************************ */
++
++#pragma once
++
++#include <hip/hip_fp16.h>
++#include <hip/hip_runtime.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <type_traits>
++
++#include "handle.hpp"
++
++#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || \
++    defined(__gfx1034__) || defined(__gfx1035__) || defined(__gfx1036__)
++#define STRATA_RB_SKINNY_M_GFX1030_DEV 1
++#else
++#define STRATA_RB_SKINNY_M_GFX1030_DEV 0
++#endif
++
++namespace strata::rocblas_skinny_m {
++
++using u32x4_t = uint32_t __attribute__((ext_vector_type(4)));
++using f16x2_t = _Float16 __attribute__((ext_vector_type(2)));
++
++// GFX10/RDNA2 MUBUF word3: OOB_SELECT=3 (raw byte-based bounds check -> HW returns 0),
++// RESOURCE_LEVEL=1, FORMAT=UFMT_32_FLOAT (0x14 << 12).
++static constexpr uint32_t kGfx10BufRsrcWord3 = 0x31014000u;
++
++// Matches llvm::AMDGPU::CPol in SIDefines.h (pre-GFX12).
++enum class MubufCache : int {
++    Default = 0,
++    Glc     = 1,
++    Slc     = 2,
++    Dlc     = 4,
++    SlcDlc  = 6,
++};
++
++#if STRATA_RB_SKINNY_M_GFX1030_DEV
++using buf_rsrc_t = __amdgpu_buffer_rsrc_t;
++
++__device__ __forceinline__ buf_rsrc_t make_mubuf_desc(const void* ptr, uint32_t size_bytes)
++{
++    return __builtin_amdgcn_make_buffer_rsrc(
++        const_cast<void*>(ptr),
++        /*stride=*/0,
++        static_cast<uint64_t>(size_bytes),
++        static_cast<int>(kGfx10BufRsrcWord3));
++}
++
++template <MubufCache Policy>
++__device__ __forceinline__ uint4 mubuf_load_x4(buf_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u)
++{
++    const u32x4_t out = __builtin_amdgcn_raw_buffer_load_b128(
++        rsrc, static_cast<int>(voff), static_cast<int>(soff), static_cast<int>(Policy));
++    return make_uint4(out[0], out[1], out[2], out[3]);
++}
++
++__device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2, float acc)
++{
++    f16x2_t a, b;
++    __builtin_memcpy(&a, &a_f16x2, sizeof(a));
++    __builtin_memcpy(&b, &b_f16x2, sizeof(b));
++    return __builtin_amdgcn_fdot2(a, b, acc, false);
++}
++#else
++struct buf_rsrc_t {
++    const void* ptr;
++    uint32_t    size_bytes;
++};
++
++__device__ __forceinline__ buf_rsrc_t make_mubuf_desc(const void* ptr, uint32_t size_bytes)
++{
++    return buf_rsrc_t{ptr, size_bytes};
++}
++
++template <MubufCache Policy>
++__device__ __forceinline__ uint4 mubuf_load_x4(buf_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u)
++{
++    (void)Policy;
++    const auto* base = static_cast<const uint8_t*>(rsrc.ptr);
++    const uint32_t off = voff + soff;
++    uint32_t d[4] = {0u, 0u, 0u, 0u};
++    if(off + 16u <= rsrc.size_bytes)
++    {
++        __builtin_memcpy(d, base + off, 16u);
++    }
++    else
++    {
++        for(int i = 0; i < 4; ++i)
++        {
++            if(off + i * 4u + 4u <= rsrc.size_bytes)
++            {
++                __builtin_memcpy(&d[i], base + off + i * 4u, 4u);
++            }
++        }
++    }
++    return make_uint4(d[0], d[1], d[2], d[3]);
++}
++
++__device__ __forceinline__ float dot2_f16_acc(uint32_t a_f16x2, uint32_t b_f16x2, float acc)
++{
++    __half2 ah, bh;
++    __builtin_memcpy(&ah, &a_f16x2, sizeof(ah));
++    __builtin_memcpy(&bh, &b_f16x2, sizeof(bh));
++    const float2 af = __half22float2(ah);
++    const float2 bf = __half22float2(bh);
++    return acc + af.x * bf.x + af.y * bf.y;
++}
++#endif
++
++__device__ __forceinline__ float wave32_reduce_sum(float v)
++{
++#pragma unroll
++    for(int off = 16; off > 0; off >>= 1)
++    {
++        v += __shfl_xor(v, off, 32);
++    }
++    return v;
++}
++
++// Each Wave32 computes 1 output row n_out (rocBLAS m) across M_TILE input vectors (rocBLAS n).
++// 4 waves (128 threads) per block.
++// Each thread processes 8 FP16 elements (uint4 = 16B = 4 packed half2 pairs) per step,
++// stride = 32 * 8 = 256 FP16 elements (512B = 4 x 128B cache lines) per iteration.
++template <int M_TILE, bool SLC, bool WRITE_PARTIALS, int ROWS_PER_BLK = 4>
++__global__ __launch_bounds__(ROWS_PER_BLK * 32, 4)
++void k_skinny_m_f16(
++    const __half* __restrict__ A,        // [N_out, K], row stride lda
++    const __half* __restrict__ B,        // [M_TILE, K], row stride ldb
++    const __half* __restrict__ C,        // [M_TILE, N_out], row stride ldc (may be nullptr if beta == 0)
++    __half* __restrict__ D,              // [M_TILE, N_out], row stride ldd (used when !WRITE_PARTIALS)
++    float* __restrict__ partials,        // [split_k, M_TILE, N_out] (used when WRITE_PARTIALS)
++    int N_out,                           // rocBLAS m
++    int K,                               // rocBLAS k
++    int lda,
++    int ldb,
++    int ldc,
++    int ldd,
++    float alpha,
++    float beta,
++    int k_chunk_elems)                   // multiple of 256 (or K when split_k == 1)
++{
++    constexpr MubufCache kAPolicy = SLC ? MubufCache::Slc : MubufCache::Default;
++    constexpr MubufCache kBPolicy = MubufCache::Default;  // B is tiny and reused across all N_out rows
++
++    const int tid  = static_cast<int>(threadIdx.x);
++    const int lane = tid & 31;
++    const int wave = tid >> 5;
++    const int n    = static_cast<int>(blockIdx.x) * ROWS_PER_BLK + wave;
++    if(n >= N_out)
++        return;
++
++    const int split_id = static_cast<int>(blockIdx.y);
++    const int k_start  = split_id * k_chunk_elems;
++    const int k_end    = (k_start + k_chunk_elems < K) ? (k_start + k_chunk_elems) : K;
++    if(k_start >= k_end)
++    {
++        if(lane == 0)
++        {
++            if constexpr(WRITE_PARTIALS)
++            {
++#pragma unroll
++                for(int m = 0; m < M_TILE; ++m)
++                {
++                    partials[(static_cast<size_t>(split_id) * M_TILE + m) * static_cast<size_t>(N_out) + n] = 0.0f;
++                }
++            }
++            else
++            {
++                const bool has_beta = (beta != 0.0f && C != nullptr);
++#pragma unroll
++                for(int m = 0; m < M_TILE; ++m)
++                {
++                    const float cval = has_beta ? __half2float(C[static_cast<size_t>(m) * ldc + n]) : 0.0f;
++                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(beta * cval);
++                }
++            }
++        }
++        return;
++    }
++
++    const int k_len       = k_end - k_start;
++    const int k_vec_bytes = (k_len & ~7) * static_cast<int>(sizeof(__half));
++
++    const __half* row_a     = A + static_cast<size_t>(n) * lda + k_start;
++    const buf_rsrc_t rsrc_a = make_mubuf_desc(row_a, static_cast<uint32_t>(k_vec_bytes));
++
++    const __half* b_base        = B + k_start;
++    const uint32_t b_row_bytes  = static_cast<uint32_t>(ldb) * static_cast<uint32_t>(sizeof(__half));
++    const uint32_t b_span_bytes = static_cast<uint32_t>(M_TILE - 1) * b_row_bytes + static_cast<uint32_t>(k_vec_bytes);
++    const buf_rsrc_t rsrc_b     = make_mubuf_desc(b_base, b_span_bytes);
++
++    float acc[M_TILE];
++#pragma unroll
++    for(int m = 0; m < M_TILE; ++m)
++    {
++        acc[m] = 0.0f;
++    }
++
++    // Hot vectorized loop: 16B MUBUF loads on A (slc=0 or slc=1) and B (default cached).
++    // Stream one B row at a time into a single uint4 to keep VGPR <= 64 even at M_TILE=16.
++    // All M_TILE rows of B share one 4-SGPR descriptor via uniform scalar offset soff.
++    const uint32_t k_vec_end = static_cast<uint32_t>(k_vec_bytes);
++    for(uint32_t voff = static_cast<uint32_t>(lane) * 16u; voff < k_vec_end; voff += 256u * 2u)
++    {
++        const uint4 av = mubuf_load_x4<kAPolicy>(rsrc_a, voff, 0u);
++        if constexpr(M_TILE <= 10)
++        {
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                const uint4 bv = mubuf_load_x4<kBPolicy>(rsrc_b, voff, static_cast<uint32_t>(m) * b_row_bytes);
++                acc[m] = dot2_f16_acc(av.x, bv.x, acc[m]);
++                acc[m] = dot2_f16_acc(av.y, bv.y, acc[m]);
++                acc[m] = dot2_f16_acc(av.z, bv.z, acc[m]);
++                acc[m] = dot2_f16_acc(av.w, bv.w, acc[m]);
++            }
++        }
++        else
++        {
++            // Explicit 4-row B batching keeps 4x16B loads in flight within 64 VGPRs (eliminates LLVM's
++            // M=11..16 single-register vmcnt(0) serialization cliff: 2.4x faster on lm_head M=12,16).
++#pragma unroll
++            for(int m0 = 0; m0 < M_TILE; m0 += 4)
++            {
++                uint4 bv[4];
++#pragma unroll
++                for(int j = 0; j < 4; ++j)
++                {
++                    if(m0 + j < M_TILE)
++                        bv[j] = mubuf_load_x4<kBPolicy>(rsrc_b, voff, static_cast<uint32_t>(m0 + j) * b_row_bytes);
++                }
++#pragma unroll
++                for(int j = 0; j < 4; ++j)
++                {
++                    if(m0 + j < M_TILE)
++                    {
++                        acc[m0 + j] = dot2_f16_acc(av.x, bv[j].x, acc[m0 + j]);
++                        acc[m0 + j] = dot2_f16_acc(av.y, bv[j].y, acc[m0 + j]);
++                        acc[m0 + j] = dot2_f16_acc(av.z, bv[j].z, acc[m0 + j]);
++                        acc[m0 + j] = dot2_f16_acc(av.w, bv[j].w, acc[m0 + j]);
++                    }
++                }
++            }
++        }
++    }
++
++    // Ragged K tail (1..7 FP16 elements), outside the hot loop.
++    const int k_tail_start = k_start + (k_len & ~7);
++    if(k_tail_start < k_end)
++    {
++        for(int kt = k_tail_start + lane; kt < k_end; kt += 32)
++        {
++            const float av_s = __half2float(A[static_cast<size_t>(n) * lda + kt]);
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                acc[m] += av_s * __half2float(B[static_cast<size_t>(m) * ldb + kt]);
++            }
++        }
++    }
++
++    // Wave32 register reduction (0 LDS, 0 lgkmcnt stalls on LLVM 24).
++#pragma unroll
++    for(int m = 0; m < M_TILE; ++m)
++    {
++        acc[m] = wave32_reduce_sum(acc[m]);
++    }
++
++    if(lane == 0)
++    {
++        if constexpr(WRITE_PARTIALS)
++        {
++            const size_t base = static_cast<size_t>(split_id) * static_cast<size_t>(M_TILE) * static_cast<size_t>(N_out);
++#pragma unroll
++            for(int m = 0; m < M_TILE; ++m)
++            {
++                partials[base + static_cast<size_t>(m) * static_cast<size_t>(N_out) + n] = acc[m];
++            }
++        }
++        else
++        {
++            if(beta != 0.0f && C != nullptr)
++            {
++#pragma unroll
++                for(int m = 0; m < M_TILE; ++m)
++                {
++                    const float cval = __half2float(C[static_cast<size_t>(m) * ldc + n]);
++                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(alpha * acc[m] + beta * cval);
++                }
++            }
++            else
++            {
++#pragma unroll
++                for(int m = 0; m < M_TILE; ++m)
++                {
++                    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(alpha * acc[m]);
++                }
++            }
++        }
++    }
++}
++
++// Deterministic Split-K reduction: strictly ascending loop s = 0 .. split_k-1 (zero atomicAdd).
++__global__ __launch_bounds__(256, 4)
++void k_splitk_reduce_f32_to_f16(
++    const float* __restrict__ partials,  // [split_k, M_tok, N_out]
++    const __half* __restrict__ C,        // [M_tok, N_out] (may be nullptr when beta == 0)
++    __half* __restrict__ D,              // [M_tok, N_out]
++    int M_tok,
++    int N_out,
++    int ldc,
++    int ldd,
++    int split_k,
++    float alpha,
++    float beta)
++{
++    const size_t idx   = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++    const size_t total = static_cast<size_t>(M_tok) * static_cast<size_t>(N_out);
++    if(idx >= total)
++        return;
++
++    const int m = static_cast<int>(idx / static_cast<size_t>(N_out));
++    const int n = static_cast<int>(idx - static_cast<size_t>(m) * static_cast<size_t>(N_out));
++
++    float sum = 0.0f;
++    for(int s = 0; s < split_k; ++s)
++    {
++        sum += partials[static_cast<size_t>(s) * total + idx];
++    }
++
++    float val = alpha * sum;
++    if(beta != 0.0f && C != nullptr)
++    {
++        val += beta * __half2float(C[static_cast<size_t>(m) * ldc + n]);
++    }
++    D[static_cast<size_t>(m) * ldd + n] = __float2half_rn(val);
++}
++
++inline int get_mode()
++{
++    static const int mode = []() -> int {
++        const char* s = std::getenv("STRATA_ROCBLAS_SKINNY_M");
++        if(!s || !*s)
++            return 1;
++        const int v = std::atoi(s);
++        if(v == 0)
++            return 0;
++        if(v == 2)
++            return 2;
++        return 1;
++    }();
++    return mode;
++}
++
++inline bool get_log_enabled()
++{
++    static const bool enabled = []() -> bool {
++        const char* s = std::getenv("STRATA_ROCBLAS_SKINNY_M_LOG");
++        return s && s[0] == '1' && s[1] == '\0';
++    }();
++    return enabled;
++}
++
++inline int choose_split_k(int m_out, int k)
++{
++    // Zero workspace allocation for m_out >= 2048.
++    if(m_out >= 2048 || k <= 256)
++        return 1;
++    const int blocks_m = (m_out + 3) / 4;
++    // Target >= 240 blocks (4 blocks/CU on 60-CU RX 6800) when m_out is small.
++    if(blocks_m >= 240)
++        return 1;
++    int sk = (240 + blocks_m - 1) / blocks_m;
++    const int max_sk = std::max(1, k / 256);
++    const int sk_cap = (m_out <= 16) ? 32 : 16;
++    sk = std::min(sk, std::min(max_sk, sk_cap));
++    return std::max(1, sk);
++}
++
++inline int compute_k_chunk_elems(int k, int split_k)
++{
++    if(split_k <= 1)
++        return k;
++    const int raw_chunk = (k + split_k - 1) / split_k;
++    // Round up to multiple of 256 FP16 elements so split boundaries stay 512B aligned.
++    return ((raw_chunk + 255) / 256) * 256;
++}
++
++template <int M_TILE, bool SLC>
++inline void launch_direct(
++    const __half* dA, const __half* dB, const __half* dC, __half* dD,
++    int m_out, int k, int lda, int ldb, int ldc, int ldd,
++    float alpha, float beta, hipStream_t stream)
++{
++    const dim3 block(128, 1, 1);
++    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), 1, 1);
++    hipLaunchKernelGGL(
++        (k_skinny_m_f16<M_TILE, SLC, false, 4>), grid, block, 0, stream,
++        dA, dB, dC, dD, nullptr, m_out, k, lda, ldb, ldc, ldd, alpha, beta, k);
++}
++
++template <int M_TILE>
++inline void launch_splitk(
++    const __half* dA, const __half* dB, const __half* dC, __half* dD, float* dPartials,
++    int m_out, int k, int lda, int ldb, int ldc, int ldd,
++    float alpha, float beta, int split_k, hipStream_t stream)
++{
++    const int k_chunk = compute_k_chunk_elems(k, split_k);
++    const dim3 block(128, 1, 1);
++    const dim3 grid(static_cast<unsigned>((m_out + 3) / 4), static_cast<unsigned>(split_k), 1);
++    hipLaunchKernelGGL(
++        (k_skinny_m_f16<M_TILE, false, true, 4>), grid, block, 0, stream,
++        dA, dB, dC, nullptr, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, k_chunk);
++    const size_t total = static_cast<size_t>(M_TILE) * static_cast<size_t>(m_out);
++    const dim3 rblk(256, 1, 1);
++    const dim3 rgrd(static_cast<unsigned>((total + 255) / 256), 1, 1);
++    hipLaunchKernelGGL(
++        k_splitk_reduce_f32_to_f16, rgrd, rblk, 0, stream,
++        dPartials, dC, dD, M_TILE, m_out, ldc, ldd, split_k, alpha, beta);
++}
++
++inline bool dispatch_direct_slc(
++    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD,
++    int m_out, int k, int lda, int ldb, int ldc, int ldd,
++    float alpha, float beta, hipStream_t stream)
++{
++    switch(n_tok)
++    {
++    case 1:  launch_direct<1,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 2:  launch_direct<2,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 3:  launch_direct<3,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 4:  launch_direct<4,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 5:  launch_direct<5,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 6:  launch_direct<6,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 7:  launch_direct<7,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 8:  launch_direct<8,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 9:  launch_direct<9,  true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 10: launch_direct<10, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 11: launch_direct<11, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 12: launch_direct<12, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 13: launch_direct<13, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 14: launch_direct<14, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 15: launch_direct<15, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 16: launch_direct<16, true>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    default: return false;
++    }
++}
++
++inline bool dispatch_direct_noslc(
++    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD,
++    int m_out, int k, int lda, int ldb, int ldc, int ldd,
++    float alpha, float beta, hipStream_t stream)
++{
++    switch(n_tok)
++    {
++    case 1: launch_direct<1, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 2: launch_direct<2, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 3: launch_direct<3, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 4: launch_direct<4, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 5: launch_direct<5, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 6: launch_direct<6, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 7: launch_direct<7, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 8:  launch_direct<8,  false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 9:  launch_direct<9,  false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 10: launch_direct<10, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 11: launch_direct<11, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 12: launch_direct<12, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 13: launch_direct<13, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 14: launch_direct<14, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 15: launch_direct<15, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    case 16: launch_direct<16, false>(dA, dB, dC, dD, m_out, k, lda, ldb, ldc, ldd, alpha, beta, stream); return true;
++    default: return false;
++    }
++}
++
++inline bool dispatch_splitk_noslc(
++    int n_tok, const __half* dA, const __half* dB, const __half* dC, __half* dD, float* dPartials,
++    int m_out, int k, int lda, int ldb, int ldc, int ldd,
++    float alpha, float beta, int split_k, hipStream_t stream)
++{
++    switch(n_tok)
++    {
++    case 1: launch_splitk<1>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 2: launch_splitk<2>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 3: launch_splitk<3>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 4: launch_splitk<4>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 5: launch_splitk<5>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 6: launch_splitk<6>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 7: launch_splitk<7>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 8:  launch_splitk<8>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 9:  launch_splitk<9>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 10: launch_splitk<10>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 11: launch_splitk<11>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 12: launch_splitk<12>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 13: launch_splitk<13>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 14: launch_splitk<14>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 15: launch_splitk<15>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    case 16: launch_splitk<16>(dA, dB, dC, dD, dPartials, m_out, k, lda, ldb, ldc, ldd, alpha, beta, split_k, stream); return true;
++    default: return false;
++    }
++}
++
++// Returns true if the GEMM was intercepted and launched on handle->get_stream().
++inline bool try_launch_gemm_ex_f16_hhs(
++    rocblas_handle     handle,
++    rocblas_operation  trans_a,
++    rocblas_operation  trans_b,
++    rocblas_int        m,
++    rocblas_int        n,
++    rocblas_int        k,
++    const float*       alpha,
++    const rocblas_half* a,
++    rocblas_stride     offset_a,
++    rocblas_int        lda,
++    const rocblas_half* b,
++    rocblas_stride     offset_b,
++    rocblas_int        ldb,
++    const float*       beta,
++    const rocblas_half* c,
++    rocblas_stride     offset_c,
++    rocblas_int        ldc,
++    rocblas_half*      d,
++    rocblas_stride     offset_d,
++    rocblas_int        ldd,
++    rocblas_int        batch_count,
++    rocblas_gemm_algo  algo,
++    int32_t            solution_index,
++    rocblas_gemm_flags flags)
++{
++    static_assert(sizeof(rocblas_half) == sizeof(__half), "rocblas_half size mismatch");
++
++    const int mode = get_mode();
++    if(mode == 0)
++        return false;
++
++    const int arch = handle->getArch();
++    if(arch != 1030 && arch != 1031 && arch != 1032)
++        return false;
++
++    if(batch_count != 1 || handle->pointer_mode != rocblas_pointer_mode_host
++       || handle->is_device_memory_size_query())
++        return false;
++
++    if(trans_a != rocblas_operation_transpose || trans_b != rocblas_operation_none)
++        return false;
++
++    if((flags & (rocblas_gemm_flags_check_solution_index | rocblas_gemm_flags_stochastic_rounding)) != 0)
++        return false;
++
++    const bool is_lm_head = (m >= 65536);
++    if(mode == 1 && !(solution_index == 0 || is_lm_head))
++        return false;
++
++    if(m <= 0 || n <= 0 || k < 128 || (k & 7) != 0)
++        return false;
++
++    if(n > 16)
++        return false;
++
++    if(lda < k || ldb < k || ldc < m || ldd < m)
++        return false;
++
++    if((lda & 7) != 0 || (ldb & 7) != 0)
++        return false;
++
++    if(!alpha || !beta || !a || !b || !d)
++        return false;
++
++    const float alpha_h = *alpha;
++    const float beta_h  = *beta;
++    if(alpha_h == 0.0f || !std::isfinite(alpha_h) || !std::isfinite(beta_h))
++        return false;
++
++    if(beta_h != 0.0f && !c)
++        return false;
++
++    const auto* dA = reinterpret_cast<const __half*>(a + offset_a);
++    const auto* dB = reinterpret_cast<const __half*>(b + offset_b);
++    const auto* dC = (c != nullptr) ? reinterpret_cast<const __half*>(c + offset_c) : nullptr;
++    auto*       dD = reinterpret_cast<__half*>(d + offset_d);
++
++    if(((reinterpret_cast<uintptr_t>(dA) & 15u) != 0u) || ((reinterpret_cast<uintptr_t>(dB) & 15u) != 0u))
++        return false;
++
++    if(dC == dD && ldc != ldd)
++        return false;
++
++    // Ensure 32-bit byte-size MUBUF descriptors cannot overflow.
++    const uint64_t k_bytes = static_cast<uint64_t>(k) * sizeof(__half);
++    const uint64_t b_span  = static_cast<uint64_t>(n - 1) * static_cast<uint64_t>(ldb) * sizeof(__half) + k_bytes;
++    if(k_bytes >= (1ULL << 32) || b_span >= (1ULL << 32))
++        return false;
++
++    hipStream_t stream = handle->get_stream();
++    int         used_sk = 1;
++    bool        launched = false;
++
++    if(is_lm_head)
++    {
++        launched = dispatch_direct_slc(n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++    }
++    else
++    {
++        const int sk = choose_split_k(m, k);
++        if(sk > 1)
++        {
++            const size_t bytes = static_cast<size_t>(sk) * static_cast<size_t>(n)
++                                 * static_cast<size_t>(m) * sizeof(float);
++            auto w_mem = handle->device_malloc(bytes);
++            if(w_mem)
++            {
++                auto* dPartials = static_cast<float*>(static_cast<void*>(w_mem));
++                launched = dispatch_splitk_noslc(
++                    n, dA, dB, dC, dD, dPartials, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, sk, stream);
++                used_sk = sk;
++            }
++            else
++            {
++                launched = dispatch_direct_noslc(
++                    n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++            }
++        }
++        else
++        {
++            launched = dispatch_direct_noslc(
++                n, dA, dB, dC, dD, m, k, lda, ldb, ldc, ldd, alpha_h, beta_h, stream);
++        }
++    }
++
++    if(launched && get_log_enabled())
++    {
++        static std::atomic<uint64_t> counter{0};
++        const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
++        if(id < 256 || (id & 1023u) == 0u)
++        {
++            std::fprintf(stderr,
++                         "[strata-rocblas-skinny-m] #%llu mode=%d arch=%d m=%d n=%d k=%d "
++                         "lda=%d ldb=%d ldc=%d ldd=%d alpha=%.4g beta=%.4g sol=%d algo=%d slc=%d sk=%d\n",
++                         static_cast<unsigned long long>(id),
++                         mode,
++                         arch,
++                         static_cast<int>(m),
++                         static_cast<int>(n),
++                         static_cast<int>(k),
++                         static_cast<int>(lda),
++                         static_cast<int>(ldb),
++                         static_cast<int>(ldc),
++                         static_cast<int>(ldd),
++                         static_cast<double>(alpha_h),
++                         static_cast<double>(beta_h),
++                         static_cast<int>(solution_index),
++                         static_cast<int>(algo),
++                         is_lm_head ? 1 : 0,
++                         used_sk);
++        }
++    }
++
++    return launched;
++}
++
++} // namespace strata::rocblas_skinny_m

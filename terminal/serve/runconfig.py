@@ -192,8 +192,22 @@ def save(path: str | Path, cfg: dict) -> Path:
     return bak
 
 
+def _maybe_compile_v2(cfg: dict, path: str | Path) -> dict:
+    if cfg.get("schema_version") != 2:
+        return cfg
+    import sys
+    repo_root = str(Path(__file__).resolve().parents[2])
+    if repo_root not in sys.path:
+        sys.path.append(repo_root)
+    from runtime.config_gen.serve_schema import compile_v2_to_runtime, validate_serve_v2
+    errs = validate_serve_v2(cfg)
+    if errs:
+        raise ValueError(f"{Path(path).name}: invalid serve config v2: " + "; ".join(errs))
+    return compile_v2_to_runtime(cfg)
+
+
 def load(path: str | Path) -> dict:
     cfg = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(cfg, dict):
         raise ValueError(f"{Path(path).name} is not a JSON object")
-    return cfg
+    return _maybe_compile_v2(cfg, path)

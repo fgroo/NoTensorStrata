@@ -27,16 +27,17 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path $PSScriptRoot).Path
 $TerminalDir = Join-Path $RepoRoot "terminal"
-if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = "C:\notensor-windows" }
-
-# Respect NOTENSOR_STATE_DIR (dev tree defaults to ~/.notensor-dev, release tree to ~/.notensor, matching setup.sh)
+# Respect NOTENSOR_STATE_DIR (dev tree defaults to %USERPROFILE%\.notensor-dev, release tree to %USERPROFILE%\.notensor, matching setup.sh)
 if (-not $env:NOTENSOR_STATE_DIR) {
-    if (Test-Path (Join-Path $RepoRoot "docs\dev-log")) {
+    if ($env:NOTENSOR_WIN) {
+        $env:NOTENSOR_STATE_DIR = $env:NOTENSOR_WIN
+    } elseif (Test-Path (Join-Path $RepoRoot "docs\dev-log")) {
         $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor-dev"
     } else {
         $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor"
     }
 }
+if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = $env:NOTENSOR_STATE_DIR }
 
 function Show-Usage {
     @"
@@ -93,7 +94,8 @@ function Test-VsCppBuildTools {
 
 function Find-PythonCandidate {
     foreach ($vc in @(
-        (Join-Path $env:NOTENSOR_WIN ".venv\Scripts\python.exe"),
+        (Join-Path $env:NOTENSOR_STATE_DIR ".venv\Scripts\python.exe"),
+        "C:\notensor-windows\.venv\Scripts\python.exe",
         (Join-Path $TerminalDir ".venv\Scripts\python.exe"),
         (Join-Path $TerminalDir "python\python.exe")
     )) {
@@ -328,7 +330,7 @@ if ($PrebuiltZip) {
     }
     Write-Host ""
     Write-Host "== Installing prebuilt Windows release artifact ==" -ForegroundColor Cyan
-    $tmpArt = Join-Path $env:TEMP ("strata-prebuilt-unpack-" + [Guid]::NewGuid().ToString("N"))
+    $tmpArt = Join-Path (Join-Path $env:NOTENSOR_STATE_DIR "tmp") ("strata-prebuilt-unpack-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $tmpArt | Out-Null
     try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -350,8 +352,11 @@ if ($PrebuiltZip) {
 
 Write-Host ""
 Write-Host "== Step 2/4 Python venv & TheRock check ==" -ForegroundColor Cyan
-$venvDir = if (Test-Path (Join-Path $env:NOTENSOR_WIN ".venv\Scripts\python.exe")) {
-    Join-Path $env:NOTENSOR_WIN ".venv"
+$venvDir = if (Test-Path (Join-Path $env:NOTENSOR_STATE_DIR ".venv\Scripts\python.exe")) {
+    Join-Path $env:NOTENSOR_STATE_DIR ".venv"
+} elseif (Test-Path "C:\notensor-windows\.venv\Scripts\python.exe") {
+    Write-Warning "Using legacy venv at C:\notensor-windows\.venv (deprecated; see docs/guides/UPDATE.md)"
+    "C:\notensor-windows\.venv"
 } elseif (Test-Path (Join-Path $TerminalDir ".venv\Scripts\python.exe")) {
     Join-Path $TerminalDir ".venv"
 } else {
@@ -407,17 +412,24 @@ if (-not $therockFound) {
 
 Write-Host ""
 Write-Host "== Step 3/4 Windows engine binaries ==" -ForegroundColor Cyan
+function Resolve-FirstExe {
+    param([string[]]$Candidates)
+    foreach ($c in $Candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $Candidates[0]
+}
 $profMap = @{
-    q4_lite    = Join-Path $TerminalDir "qwen4_lite_windows_build\strata.exe"
-    flash_next = Join-Path $TerminalDir "flash_next_windows_build\strata.exe"
-    glimmer    = Join-Path $TerminalDir "glimmer_windows_build\strata-glimmer.exe"
-    nemochonk  = Join-Path $TerminalDir "nemochonk_windows_build\strata-nemochonk.exe"
-    vision_hip = Join-Path $TerminalDir "vision_hip_windows_build\bin\strata-vision-hip.exe"
+    q4_lite    = @((Join-Path $TerminalDir "qwen4_lite_windows_build\strata-qwen4.exe"), (Join-Path $TerminalDir "qwen4_lite_windows_build\strata.exe"))
+    flash_next = @((Join-Path $TerminalDir "flash_next_windows_build\strata-qwen38fn.exe"), (Join-Path $TerminalDir "flash_next_windows_build\strata.exe"))
+    glimmer    = @((Join-Path $TerminalDir "glimmer_windows_build\strata-glimmer15.exe"), (Join-Path $TerminalDir "glimmer_windows_build\strata-glimmer.exe"))
+    nemochonk  = @((Join-Path $TerminalDir "nemochonk_windows_build\strata-nemochonk.exe"))
+    vision_hip = @((Join-Path $TerminalDir "vision_hip_windows_build\bin\strata-vision-hip.exe"))
 }
 $selectedProfiles = if ($Profile -eq "all") { @("q4_lite", "flash_next", "glimmer", "nemochonk", "vision_hip") } else { @($Profile) }
 $missingProfiles = @()
 foreach ($p in $selectedProfiles) {
-    $exe = $profMap[$p]
+    $exe = Resolve-FirstExe $profMap[$p]
     if (Test-Path $exe) {
         Write-Host "  [ok]   $p ($exe)" -ForegroundColor Green
     } else {
@@ -475,7 +487,7 @@ if (-not $Plan) {
         $famArg = @("--family", $effFamily)
         $modelRoots = $winModels -split ";" | Where-Object { $_ }
         Write-Host "  Generating hardware-tuned Windows serve configs ($effFamily) ..." -ForegroundColor Cyan
-        & $venvPy -m strata_control.windows_configs --models @modelRoots --out-dir $env:NOTENSOR_WIN @famArg
+        & $venvPy -m strata_control.windows_configs --models @modelRoots --out-dir $env:NOTENSOR_STATE_DIR @famArg
         if ($LASTEXITCODE -ne 0) {
             Write-Host "  [warn] windows_configs exited with $LASTEXITCODE" -ForegroundColor Yellow
         }

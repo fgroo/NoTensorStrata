@@ -15,11 +15,28 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path $PSScriptRoot).Path
 $TerminalDir = Join-Path $RepoRoot "terminal"
-if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = "C:\notensor-windows" }
+if (-not $env:NOTENSOR_STATE_DIR) {
+    if ($env:NOTENSOR_WIN) {
+        $env:NOTENSOR_STATE_DIR = $env:NOTENSOR_WIN
+    } elseif (Test-Path (Join-Path $RepoRoot "docs\dev-log")) {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor-dev"
+    } else {
+        $env:NOTENSOR_STATE_DIR = Join-Path $HOME ".notensor"
+    }
+}
+if (-not $env:NOTENSOR_WIN) { $env:NOTENSOR_WIN = $env:NOTENSOR_STATE_DIR }
 
 function Activate-StrataPython {
-    $venv = Join-Path $env:NOTENSOR_WIN ".venv"
-    if (Test-Path "$venv\Scripts\Activate.ps1") { . "$venv\Scripts\Activate.ps1" }
+    $venv = Join-Path $env:NOTENSOR_STATE_DIR ".venv"
+    $legacyVenv = "C:\notensor-windows\.venv"
+    if (Test-Path "$venv\Scripts\Activate.ps1") {
+        . "$venv\Scripts\Activate.ps1"
+    } elseif (Test-Path (Join-Path $TerminalDir ".venv\Scripts\Activate.ps1")) {
+        . (Join-Path $TerminalDir ".venv\Scripts\Activate.ps1")
+    } elseif (Test-Path "$legacyVenv\Scripts\Activate.ps1") {
+        Write-Warning "Using legacy venv at $legacyVenv (deprecated; move/recreate under $env:NOTENSOR_STATE_DIR\.venv — see docs/guides/UPDATE.md)"
+        . "$legacyVenv\Scripts\Activate.ps1"
+    }
     $env:PYTHONPATH = if ($env:PYTHONPATH) { "$TerminalDir;$env:PYTHONPATH" } else { $TerminalDir }
     $py = Get-Command python -All -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -and $_.Source -notlike "*\Microsoft\WindowsApps\*" } |
@@ -61,7 +78,7 @@ Serve models (default http://127.0.0.1:23420/v1):
   .\notstrata.cmd q40-1m              Qwen4-35B-A3B (1M, KV streaming)
   .\notstrata.cmd glimmer15           Muse-Glimmer-1.5-30B (32K, BF16 MMVF + windows-glimmer.txt)
   .\notstrata.cmd glimmer15-128k      Muse-Glimmer-1.5-30B (128K)
-  .\notstrata.cmd nemochonk           NemoChonk-Nano-95B-A7B (128K, NCX_RDNA2_HHS=1 + windows-nemochonk.txt)
+  .\notstrata.cmd nemochonk           NemoChonk-Nano-95B-A7B (128K, STRATA_NEMOCHONK_RDNA2_HHS=1 + windows-nemochonk.txt)
   .\notstrata.cmd nemochonk-512k      NemoChonk-Nano-95B-A7B (512K)
   .\notstrata.cmd nemochonk-1m        NemoChonk-Nano-95B-A7B (1M)
   .\notstrata.cmd ink                 Inkling-2-Mini (64K, windows-inkling.txt)
@@ -69,7 +86,7 @@ Serve models (default http://127.0.0.1:23420/v1):
 
 Tools:
   .\notstrata.cmd emit-configs -Models D:\models[,E:\models]   Generate optimal *-windows.json for all found models
-  .\notstrata.cmd pack [-Models D:\models]                      Build qwen38fn-ud31 pack from Flash-Next shard 1
+  .\notstrata.cmd pack [-Models D:\models]                      Build qwen38fn-iq1s pack from Flash-Next shard 1
   .\notstrata.cmd setup [args]                                  Run setup.ps1
   .\notstrata.cmd doctor [family]                               Run silicon & config pre-flight checks
   .\notstrata.cmd install-prebuilt [-ArtifactDir DIR]           Install verified prebuilt engines + runtime (no build)
@@ -102,7 +119,7 @@ Tools:
             if ($cand) { $shard = $cand.FullName; break }
         }
         if (-not $shard) { throw "Could not find non-empty Qwen3.8-Flash-Next-*-00001-of-*.gguf under: $($mRoots -join ', ')" }
-        $outPack = Join-Path $env:NOTENSOR_WIN "pack\qwen38fn-ud31"
+        $outPack = Join-Path $env:NOTENSOR_STATE_DIR "pack\qwen38fn-iq1s"
         New-Item -ItemType Directory -Force -Path (Split-Path $outPack) | Out-Null
         $ggufPy = Join-Path $TerminalDir "flash_next_windows_build\_deps\strata_llamacpp-src\gguf-py"
         if (Test-Path $ggufPy) { $env:STRATA_GGUF_PY = $ggufPy }
@@ -116,7 +133,7 @@ Tools:
         if ($Models.Count -gt 0) { $mArgs = $Models }
         elseif ($env:NOTENSOR_MODELS) { $mArgs = $env:NOTENSOR_MODELS -split ";" | Where-Object { $_ } }
         if ($mArgs.Count -eq 0) { throw "Pass -Models <dir1> [dir2 ...] or set NOTENSOR_MODELS" }
-        & $py -m strata_control.windows_configs --models @mArgs --out-dir $env:NOTENSOR_WIN @ExtraArgs
+        & $py -m strata_control.windows_configs --models @mArgs --out-dir $env:NOTENSOR_STATE_DIR @ExtraArgs
         exit $LASTEXITCODE
     }
     { $_ -in @("enable-large-pages", "paging") } {
@@ -161,7 +178,18 @@ Tools:
         }
         $py = Activate-StrataPython
         Ensure-TheRockPath -PyExe $py
-        $cfgPath = if ($Config) { $Config } else { Join-Path $env:NOTENSOR_WIN "$m-windows.json" }
+        $cfgPath = if ($Config) {
+            $Config
+        } else {
+            $cand = Join-Path $env:NOTENSOR_STATE_DIR "$m-windows.json"
+            $legacy = "C:\notensor-windows\$m-windows.json"
+            if ((-not (Test-Path $cand)) -and (Test-Path $legacy)) {
+                Write-Warning "Using legacy config $legacy (deprecated; migrate to $env:NOTENSOR_STATE_DIR — see docs/guides/UPDATE.md)"
+                $legacy
+            } else {
+                $cand
+            }
+        }
         if (-not (Test-Path $cfgPath)) {
             throw "Config not found: $cfgPath. Generate configs with: .\notstrata.cmd emit-configs -Models <models-dir>"
         }
@@ -192,7 +220,8 @@ Tools:
                 }
             }
         }
-        New-Item -ItemType Directory -Force -Path (Join-Path $env:NOTENSOR_WIN "logs") | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $env:NOTENSOR_STATE_DIR "logs") | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $env:NOTENSOR_STATE_DIR "tmp") | Out-Null
         Write-Host "notstrata: launching $m ($cfgPath) on http://${ListenHost}:${Port}/v1" -ForegroundColor Cyan
         Push-Location $TerminalDir
         try {

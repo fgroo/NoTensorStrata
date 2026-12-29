@@ -53,6 +53,7 @@ inline std::vector<std::string> collect_fallbacks(const HipStackInfo& info) {
     std::vector<std::string> out;
     const std::string lib_low = to_lower_copy(info.hip_lib_path);
     const std::string arch_low = to_lower_copy(info.gcn_arch);
+    const bool is_rdna1 = arch_low.rfind("gfx101", 0) == 0;
     const bool is_rdna2 = arch_low.rfind("gfx103", 0) == 0;
 
     if (!lib_low.empty()) {
@@ -77,8 +78,9 @@ inline std::vector<std::string> collect_fallbacks(const HipStackInfo& info) {
     if (therock_10plus && info.kpack_path.empty() && !info.is_windows) {
         out.push_back("TheRock 10.4+ stack active with ROCM_KPACK_PATH unset (relying on library ../.kpack lookup)");
     }
-    if (info.rocblas_tuning.empty() && is_rdna2) {
-        out.push_back("STRATA_ROCBLAS_TUNING unset on RDNA2 (using default rocBLAS kernels)");
+    if (info.rocblas_tuning.empty() && (is_rdna1 || is_rdna2)) {
+        out.push_back(std::string("STRATA_ROCBLAS_TUNING unset on ") +
+                      (is_rdna1 ? "RDNA1" : "RDNA2") + " (using default rocBLAS kernels)");
     }
     if (!info.hsa_override_gfx.empty()) {
         const std::string real = info.gcn_arch.substr(0, info.gcn_arch.find(':'));

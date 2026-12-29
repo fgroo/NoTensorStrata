@@ -72,11 +72,11 @@ if (Test-Path $rtSrc) {
 
 # 3. Install engines into terminal\*_windows_build\
 $engineTargets = @(
-    @{ Src = "engines\qwen4_lite\strata.exe"; Dst = "qwen4_lite_windows_build\strata.exe" },
-    @{ Src = "engines\qwen4_lite\tune_rocblas.exe"; Dst = "qwen4_lite_windows_build\tune_rocblas.exe" },
-    @{ Src = "engines\flash_next\strata.exe"; Dst = "flash_next_windows_build\strata.exe" },
-    @{ Src = "engines\flash_next\src\inkling2\strata-inkling.exe"; Dst = "flash_next_windows_build\src\inkling2\strata-inkling.exe" },
-    @{ Src = "engines\glimmer\strata-glimmer.exe"; Dst = "glimmer_windows_build\strata-glimmer.exe" },
+    @{ Src = "engines\qwen4_lite\strata-qwen4.exe"; Dst = "qwen4_lite_windows_build\strata-qwen4.exe" },
+    @{ Src = "engines\qwen4_lite\tune_rocblas_v2.exe"; Dst = "qwen4_lite_windows_build\tune_rocblas_v2.exe" },
+    @{ Src = "engines\flash_next\strata-qwen38fn.exe"; Dst = "flash_next_windows_build\strata-qwen38fn.exe" },
+    @{ Src = "engines\flash_next\src\inkling2mini\strata-inkling2mini.exe"; Dst = "flash_next_windows_build\src\inkling2mini\strata-inkling2mini.exe" },
+    @{ Src = "engines\glimmer\strata-glimmer15.exe"; Dst = "glimmer_windows_build\strata-glimmer15.exe" },
     @{ Src = "engines\nemochonk\strata-nemochonk.exe"; Dst = "nemochonk_windows_build\strata-nemochonk.exe" },
     @{ Src = "engines\vision_hip\bin\strata-vision-hip.exe"; Dst = "vision_hip_windows_build\bin\strata-vision-hip.exe" }
 )
@@ -114,6 +114,25 @@ foreach ($dir in $exeDirs) {
     }
 }
 Write-Host "  [ok]   Staged $($dllList.Count) runtime DLLs beside $($exeDirs.Count) engine dirs ($linkMode mode)" -ForegroundColor Green
+
+# 4b. Link rocblas\ Tensile library dir beside each executable (zero extra disk via NTFS Junction)
+$rbSrc = Join-Path $rtBin "rocblas"
+if (Test-Path -LiteralPath $rbSrc) {
+    $rbMode = "junction"
+    foreach ($dir in $exeDirs) {
+        $rbDst = Join-Path $dir "rocblas"
+        if (Test-Path -LiteralPath $rbDst) {
+            Remove-Item -LiteralPath $rbDst -Recurse -Force
+        }
+        try {
+            New-Item -ItemType Junction -Path $rbDst -Target $rbSrc -ErrorAction Stop | Out-Null
+        } catch {
+            $rbMode = "copy"
+            Copy-Item -LiteralPath $rbSrc -Destination $rbDst -Recurse -Force
+        }
+    }
+    Write-Host "  [ok]   Linked rocblas\ Tensile library beside $($exeDirs.Count) engine dirs ($rbMode mode)" -ForegroundColor Green
+}
 
 # 5. Copy any missing Windows V2 rocBLAS tables into terminal\tools\hip\
 $tblSrc = Join-Path $ArtifactDir "tables"

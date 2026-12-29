@@ -406,6 +406,37 @@ def test_nemochonk_serve_migrates_stale_tuning_and_adds_hhs_without_touching_kv(
     )
     assert updated is not None
     assert updated["env"]["NCX_KV_TYPE"] == "q4_0"
-    assert updated["env"]["NCX_RDNA2_HHS"] == "1"
+    assert updated["env"]["STRATA_NEMOCHONK_RDNA2_HHS"] == "1"
+    assert "NCX_RDNA2_HHS" not in updated["env"]
     assert updated["env"]["STRATA_ROCBLAS_TUNING"].endswith("5.10.0.cd3e9b12c61-dirty-nemochonk.txt")
     assert updated["lib_dirs"] == []
+
+
+def test_nemochonk_rdna2_hhs_preserves_explicit_opt_out(tmp_path: Path) -> None:
+    hip = _make_hip_dir(tmp_path)
+    for idx, (existing_key, existing_val) in enumerate(
+        [("NCX_RDNA2_HHS", "0"), ("STRATA_NEMOCHONK_RDNA2_HHS", "0")]
+    ):
+        cfg = tmp_path / f"serve-nemochonk-{idx}.json"
+        cfg.write_text(
+            json.dumps({
+                "family": "nemochonk",
+                "arch": "nemochonk",
+                "backend": "hip",
+                "args": [],
+                "lib_dirs": [],
+                "env": {
+                    "NCX_KV_TYPE": "q4_0",
+                    existing_key: existing_val,
+                },
+            }),
+            encoding="utf-8",
+        )
+        rep, updated = cm.plan_file_migration(
+            cfg, tools_hip_dir=hip, rocblas_version="5.10.0.cd3e9b12c61-dirty", os_tag="linux",
+        )
+        assert not any("RDNA2_HHS" in ch.field for ch in rep.changes)
+        if updated is not None:
+            assert updated["env"].get(existing_key) == existing_val
+            if existing_key == "NCX_RDNA2_HHS":
+                assert "STRATA_NEMOCHONK_RDNA2_HHS" not in updated["env"]

@@ -1,0 +1,155 @@
+{
+  "schema_version": 2,
+  "identity": {
+    "family": "qwen4",
+    "architecture": "moe_ple_gdn_qsa",
+    "variant": "256k",
+    "model_name": "qwen4-35b-a3b",
+    "description": "Qwen4 35B-A3B MoE (PLE + GDN + QSA), Windows 256K context preset",
+    "exe": "<REPO_ROOT>\\terminal\\qwen4_lite_windows_build\\strata-qwen4.exe",
+    "cwd": "<REPO_ROOT>\\terminal\\qwen4_lite_windows_build",
+    "tokenizer": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\pack-gsq3xxs\\tokenizer",
+    "log": "<NOTENSOR_STATE_DIR>\\logs\\strata-qwen4-serve.log",
+    "backend": "hip",
+    "port": 23420,
+    "lib_dirs": [
+      "<THEROCK_ROOT>\\bin"
+    ]
+  },
+  "paths": {
+    "model": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\trunk40-gsq3xxs.gguf",
+    "pack": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\pack-gsq3xxs",
+    "ple_gguf": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\engram\\Qwen4-35B-A3B-ngram-BF16.gguf",
+    "expert_profile": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\expert-profile-q4.bin"
+  },
+  "context": {
+    "max_tokens": 262144,
+    "kv_format": "nvfp4",
+    "kv_resident_tokens": 32768,
+    "elastic": null,
+    "kv_init_tokens": null,
+    "vram_reserve_mib": 2048,
+    "prompt_cache": {
+      "every_tokens": 1024,
+      "tail": true,
+      "conversation_min_tokens": 1024,
+      "conversation_slots": 4,
+      "conversation_mib": null,
+      "conversation_spill_persist": false
+    }
+  },
+  "arch_options": {
+    "kind": "moe_ple_gdn_qsa",
+    "ple_io": "mmap",
+    "expert_cache": "auto",
+    "expert_cache_per_layer": false,
+    "prefill": "auto:16384",
+    "pcie_frac": 0,
+    "loop": null
+  },
+  "draft": {
+    "mode": "dflash2",
+    "enabled": true,
+    "model": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\dflash2-q4-q4.pack",
+    "tap": "block-input",
+    "fallback": "none",
+    "vocab": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\strata\\mtp-q4-rt\\draft_vocab.bin",
+    "spec_len": 6,
+    "spec_min_p": 0.4,
+    "confidence": 0.35,
+    "temp": null,
+    "survival_thresh": null,
+    "auto_solo": null
+  },
+  "media": {
+    "vision_mode": "external_gpu",
+    "mmproj": "<NOTENSOR_MODELS>\\qwen4-35b-a3b\\mmproj-F16.gguf",
+    "pack": null,
+    "exe": "<REPO_ROOT>\\terminal\\vision_hip_windows_build\\bin\\strata-vision-hip.exe",
+    "cpu_exe": null,
+    "elastic": true,
+    "elastic_mib": 1024,
+    "elastic_idle_s": 180,
+    "max_tokens": 300,
+    "threads": "auto",
+    "video": {
+      "enabled": true,
+      "mode": "auto",
+      "fps": 2.0,
+      "long_edge": 768,
+      "max_frames": 24,
+      "max_pairs": 64,
+      "tokens_per_pair": 256
+    }
+  },
+  "serve": {
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 0.0,
+      "repetition_penalty": 1.0
+    },
+    "sampling_off": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "min_p": 0.0,
+      "presence_penalty": 1.5,
+      "repetition_penalty": 1.0
+    },
+    "reasoning_effort": "high",
+    "reasoning_effort_map": {
+      "minimal": "low",
+      "medium": "high",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "xhigh",
+      "low": "low",
+      "none": null,
+      "off": null
+    },
+    "reasoning_budget_tokens": 262144,
+    "reasoning_loop_recovery": "recover",
+    "reasoning_close_retry": true,
+    "content_loop_recovery": "stop",
+    "no_think_switch": true,
+    "think_end": null,
+    "effort_position": "end",
+    "fit_max_tokens": true,
+    "answer_room": true
+  },
+  "env": {
+    "GPU_PINNED_MIN_XFER_SIZE": "1048576",
+    "STRATA_KV_L3_LOOKAHEAD": "0",
+    "STRATA_QUANT_B6_MMVQ_ROWS": "1",
+    "STRATA_MOE_PREFILL_EQUAL": "0",
+    "STRATA_GEMM_HIP_PROMPT_F16": "1",
+    "STRATA_MOE_SH_STREAM": "0",
+    "STRATA_VERIFY_ASYNC_LAUNCH": "0",
+    "GPU_ENABLE_PAL_SDMA": "1",
+    "STRATA_DFLASH2_SPEC_PCUM": "1",
+    "STRATA_DFLASH2_SPEC_PCUM_S1": "0.20",
+    "STRATA_MOE_LOOKUP_CAP_T": "3",
+    "STRATA_QUANT_EXPDEC": "1",
+    "STRATA_QUANT_EXPDEC_R": "2",
+    "STRATA_QUANT_EXPDEC_MINB": "2",
+    "STRATA_EXPDEC_MINB_KQ": "2",
+    "STRATA_QUANT_EXPDEC_GSW_KQ": "1",
+    "STRATA_QUANT_EXPDEC_DOWN": "1",
+    "STRATA_QUANT_EXPDEC_DR": "4",
+    "STRATA_QUANT_EXPDEC_DRB": "0",
+    "STRATA_QSA_W32_FDOT2": "1",
+    "STRATA_QUANT_RDNA_KQ_GFX1030": "1",
+    "STRATA_MULTI_BLOCK_ARGMAX": "1",
+    "STRATA_ARGMAX_ROWS": "1",
+    "STRATA_QFUSE": "1",
+    "STRATA_PLE_BATCH": "1",
+    "STRATA_GEMM_ROCBLAS_TUNING": "<REPO_ROOT>\\terminal\\tools\\hip\\gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows-q4lite.txt",
+    "STRATA_ROUTE_RESIDENT": "1.25",
+    "STRATA_ROUTE_RESIDENT_RANKS": "6-9",
+    "STRATA_MTP_MIN_P": "0",
+    "STRATA_WDDM_BUDGET": "0"
+  }
+}

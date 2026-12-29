@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "family": "qwen38fn",
+  "display_name": "Qwen3.8-Flash-Next",
+  "tokenizer_dir": "models/qwen38fn/tokenizer",
+  "inherited_primitives": [
+    "primitives/attn/gdn_gdp",
+    "primitives/attn/sparse_indexer",
+    "primitives/gemm/rocblas_v2",
+    "primitives/moe/router_pool",
+    "primitives/residual/wide_hc"
+  ],
+  "engine_source_dir": "engine/src/split",
+  "engine_binary": "strata-qwen38fn",
+  "rehomed_code_dir": "models/qwen38fn/split",
+  "geometry_header": "engine/include/strata/core/geometries/flash_next.hpp",
+  "serve_presets": [
+    "terminal/serve/strata-qwen38fn.json"
+  ],
+  "tables": [
+    "models/qwen38fn/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty.txt",
+    "models/qwen38fn/tables/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows.txt"
+  ],
+  "golden_ref": "baselines#qwen38fn",
+  "dims": {
+    "n_layers": 48,
+    "qsa_interval": 4,
+    "n_embd": 2560,
+    "n_head": 24,
+    "n_head_kv": 2,
+    "head_dim": 256,
+    "n_rot": 64,
+    "idx_q_heads": 4,
+    "idx_key_dim": 128,
+    "idx_top_k": 2048,
+    "ssm_v_heads": 48,
+    "ssm_k_heads": 16,
+    "ssm_state_size": 128,
+    "hc": 4,
+    "hc_lr": 320,
+    "n_expert": 512,
+    "n_expert_used": 10,
+    "n_ff": 640,
+    "n_ff_shexp": 640,
+    "vocab_size": 248320,
+    "preset_max_context": 140000
+  },
+  "default_flags": {
+    "STRATA_DFLASH2_SPEC_PCUM": true,
+    "STRATA_MOE_LOOKUP_CAP_T": 3,
+    "STRATA_MOE_PREFILL_EQUAL": false,
+    "STRATA_QUANT_B6_MMVQ_ROWS": 1
+  },
+  "env": {
+    "STRATA_DFLASH2_SPEC_PCUM": "1",
+    "STRATA_MOE_LOOKUP_CAP_T": "3",
+    "STRATA_MOE_PREFILL_EQUAL": "0",
+    "STRATA_QUANT_B6_MMVQ_ROWS": "1"
+  },
+  "notes": "engine/src/split/ (86 code files) rehomed to models/qwen38fn/split/ (this folder is Flash-Next's). The six qwen35moe-driver sources (q35_engine.cu, q35_kernels.cuh, q35_main.cpp, q35_metadata_test.cpp, q35ref.cu, sampling_test.cpp) were rehomed here first, then moved OUT to their own engine home engine/src/qwen35moe/ in the Phase 5 fold-out - they are not Flash-Next. Non-code split assets (CMakeLists.txt, data/*.bin, tools/qdot_golden.txt) remain in engine/src/split/."
+}

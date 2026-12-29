@@ -1,9 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- The tab icon: the layer stack the app's panels use (serve/web/sprite.svg, i-layers),
-       drawn bold enough to stay readable at 16 px. -->
-  <path d="M16 2.38 28.42 9.08 16 15.78 3.58 9.08Z" fill="#10b981"/>
-  <path d="M3.58 14.8 16 21.5 28.42 14.8" fill="none" stroke="#10b981" stroke-width="3.67"
-        stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
-  <path d="M3.58 21.28 16 27.98 28.42 21.28" fill="none" stroke="#10b981" stroke-width="3.67"
-        stroke-linecap="round" stroke-linejoin="round" opacity="0.78"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="NoTensorStrata">
+  <rect x="1.5" y="1.5" width="29" height="29" rx="6" fill="#171919" stroke="#343939" stroke-width="1.2"/>
+  <rect x="10.6" y="6.8" width="14.5" height="3.2" rx="1.1" fill="#eb6b34"/>
+  <rect x="6.5" y="11.9" width="16.4" height="3.2" rx="1.1" fill="#35d494"/>
+  <rect x="8.8" y="17.0" width="16.4" height="3.2" rx="1.1" fill="#eef1f3"/>
+  <rect x="6.5" y="22.1" width="12.3" height="3.2" rx="1.1" fill="#6e7373"/>
 </svg>

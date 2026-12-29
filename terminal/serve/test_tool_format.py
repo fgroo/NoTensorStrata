@@ -78,7 +78,7 @@ def normalised(parser_cls, raw: str, thinking: bool, chunk: int, stream: bool) -
 class Detection(unittest.TestCase):
     def test_every_template_strata_ships_is_xml(self):
         self.assertEqual(toolformat.tool_format((ROOT / "serve" / "chat_template.jinja").read_text(encoding="utf-8")), "xml")
-        for name in ("fn_unsloth_ud_q4_k_xl", "fn_swift_iq3_s", "q36_ud_q4_k_xl"):
+        for name in ("fn_unsloth_ud_q4_k_xl", "fn_swift_iq3_s", "q35_ud_q4_k_xl"):
             with self.subTest(name):
                 self.assertEqual(toolformat.tool_format(fixture_template(name)), "xml")
 
@@ -106,7 +106,7 @@ class Detection(unittest.TestCase):
 class Selection(unittest.TestCase):
     def test_shipped_templates_keep_the_class_they_had(self):
         for src in [(ROOT / "serve" / "chat_template.jinja").read_text(encoding="utf-8"),
-                    *(fixture_template(n) for n in ("fn_unsloth_ud_q4_k_xl", "fn_swift_iq3_s", "q36_ud_q4_k_xl", "ds41_ud_q8_k_xl")),
+                    *(fixture_template(n) for n in ("fn_unsloth_ud_q4_k_xl", "fn_swift_iq3_s", "q35_ud_q4_k_xl", "ds41_ud_q8_k_xl")),
                     NO_TOOLS, ODD, "", None]:
             self.assertIs(parser_for_template(src), OutputParser)
 
@@ -166,7 +166,7 @@ class Golden(unittest.TestCase):
                         self.assertEqual(normalised(cls_for_case, raw, c["thinking"], chunk, stream), c["events"])
 
     def test_xml_form_through_the_class_every_shipped_template_selects(self):
-        for src in (fixture_template("fn_unsloth_ud_q4_k_xl"), fixture_template("q36_ud_q4_k_xl")):
+        for src in (fixture_template("fn_unsloth_ud_q4_k_xl"), fixture_template("q35_ud_q4_k_xl")):
             self.check(parser_for_template(src), GOLDEN["xml"])
 
     def test_json_form_through_the_class_a_json_template_selects(self):

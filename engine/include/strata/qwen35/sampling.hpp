@@ -1,6 +1,6 @@
 #pragma once
 // The qwen35 engine's host sampler settings and the repeat / frequency / presence penalties, header-only so a unit test
-// (src/qwen35/sampling_test.cpp) can run them without a GPU.
+// (engine/src/qwen35moe/sampling_test.cpp) can run them without a GPU.
 #include <cstddef>
 #include <cstdint>
 #include <map>
