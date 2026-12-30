@@ -4,8 +4,8 @@
     "family": "nemochonk",
     "architecture": "moe_dsa_mxfp4",
     "variant": "128k",
-    "model_name": "nemochonk-nano-95b-a7b-ultra",
-    "description": "NemoChonk Nano 95B-A7B MoE (DSA + MXFP4), 128K context preset",
+    "model_name": "nemochonk-nano-95b-a7b-ultra-trunk-mx",
+    "description": "DEFAULT SWITCHED to the Ultra-trunk-MX pack (owner ask 29.12.): output differs from the stock pack at token 0, quality unscored. NemoChonk Nano 95B-A7B MoE (DSA + MXFP4), 128K context preset. Revert: model -> __NEMOCHONK_PACK__",
     "exe": "nemochonk/strata-nemochonk",
     "cwd": ".",
     "tokenizer": "models/nemochonk/tokenizer",
@@ -15,7 +15,7 @@
     "lib_dirs": []
   },
   "paths": {
-    "model": "__NEMOCHONK_PACK__",
+    "model": "__NEMOCHONK_DIR__/NemoChonk-Nano-95B-A7B-Ultra-trunk-MX.strata",
     "pack": null,
     "ple_gguf": null,
     "expert_profile": null

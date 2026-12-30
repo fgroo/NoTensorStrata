@@ -736,6 +736,12 @@ private:
     int32_t* h_commit_ = nullptr; int32_t* m_commit_ = nullptr; // [n_keep, n_keep-1, pos_0 .. pos_{T-1}]
     float* h_ple_ = nullptr;     float* m_ple_ = nullptr;       // T * n_embd
     int32_t* h_out_ = nullptr;   int32_t* m_out_ = nullptr;     // T argmax ids
+    // Opt-in STRATA_HEAD_SAMPLE=1 (sample_tokens_staged): a sampled request's draws as nodes of the window's graph.
+    void* sp_scratch_ = nullptr;
+    void* sp_dev_ = nullptr;
+    int32_t* h_sp_ = nullptr;    int32_t* m_sp_ = nullptr;
+    bool sp_in_graph_ = false;
+    long long sp_graph_windows = 0;
     // STRATA_TAP_FILE (off by default; nothing is allocated or captured without it): the DFlash2 experiment's hook.
     // After each layer in STRATA_TAP_LAYERS (default 5,15,25,35,45) the window copies the layer's completed output
     // (the residual with its pending FFN write applied, the mean of the hc streams) per row; run() appends

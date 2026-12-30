@@ -506,6 +506,81 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
 
 
 
+// Opt-in STRATA_IDX_PAIR=1 (HIP, RDNA1+2): two BF16 projections of the same activations in one launch.
+template <int BLOCK_SIZE, int NT>
+__global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w,
+                                          float* __restrict__ y, int64_t ldy, int n_out, const uint16_t* __restrict__ w2,
+                                          float* __restrict__ y2, int64_t ldy2, int n_in) {
+    const int t = threadIdx.x;
+    int out = (int) blockIdx.x;
+    if (out >= n_out) { out -= n_out; w = w2; y = y2; ldy = ldy2; }
+    const uint32_t* weights2 = reinterpret_cast<const uint32_t*>(w + (size_t) out * n_in);
+    __shared__ float partials[NT][32];
+    if (t < 32) {
+#pragma unroll
+        for (int k = 0; k < NT; ++k) partials[k][t] = 0.0f;
+    }
+    __syncthreads();
+    float acc[NT];
+#pragma unroll
+    for (int k = 0; k < NT; ++k) acc[k] = 0.0f;
+    for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
+        const uint32_t weight = __ldg(weights2 + pair);
+        const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
+#pragma unroll
+        for (int k = 0; k < NT; ++k) {
+            const float2 input = __ldg(reinterpret_cast<const float2*>(x + (size_t) k * ldx) + pair);
+            acc[k] = __fmaf_rn(w0, input.x, acc[k]);
+            acc[k] = __fmaf_rn(w1, input.y, acc[k]);
+        }
+    }
+#pragma unroll
+    for (int k = 0; k < NT; ++k) acc[k] = mmvf_warp_sum(acc[k]);
+    if constexpr (BLOCK_SIZE > 32) {
+        if ((t & 31) == 0)
+#pragma unroll
+            for (int k = 0; k < NT; ++k) partials[k][t / 32] = acc[k];
+        __syncthreads();
+        if (t < 32)
+#pragma unroll
+            for (int k = 0; k < NT; ++k) acc[k] = mmvf_warp_sum(partials[k][t]);
+    }
+    if (t == 0)
+#pragma unroll
+        for (int k = 0; k < NT; ++k) y[(size_t) k * ldy + out] = acc[k];
+}
+
+bool bf16_gemv_fp32_mmvf_multi_pair(const float* x, int64_t ldx,
+                                    const uint16_t* w, float* y, int64_t ldy, int64_t n_out,
+                                    const uint16_t* w2, float* y2, int64_t ldy2, int64_t n_out2,
+                                    int64_t n_in, int n_tok, void* stream) {
+#if defined(__HIPCC__)
+    if (n_tok < 1 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || (ldx & 1) != 0 || n_out <= 0 || n_out2 <= 0 ||
+        n_out + n_out2 > 65535 || x == nullptr || w == nullptr || y == nullptr || w2 == nullptr || y2 == nullptr ||
+        stream == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0 || (reinterpret_cast<uintptr_t>(w) & 3u) != 0 ||
+        (reinterpret_cast<uintptr_t>(w2) & 3u) != 0 || mmvf_block_size(n_in) != 256)
+        return false;
+    const cudaStream_t st = (cudaStream_t) stream;
+    const unsigned grid = (unsigned) (n_out + n_out2);
+#define STRATA_MMVF_P(NT_) case NT_: bf16_f32_mmvf_pair_kernel<256, NT_><<<grid, 256, 0, st>>>( \
+        x, ldx, w, y, ldy, (int) n_out, w2, y2, ldy2, (int) n_in); break
+    switch (n_tok) {
+        STRATA_MMVF_P(1); STRATA_MMVF_P(2); STRATA_MMVF_P(3); STRATA_MMVF_P(4);
+        STRATA_MMVF_P(5); STRATA_MMVF_P(6); STRATA_MMVF_P(7);
+        default: bf16_f32_mmvf_pair_kernel<256, 8><<<grid, 256, 0, st>>>(x, ldx, w, y, ldy, (int) n_out, w2, y2, ldy2, (int) n_in); break;
+    }
+#undef STRATA_MMVF_P
+    const cudaError_t result = cudaGetLastError();
+    if (result != cudaSuccess)
+        throw std::runtime_error(std::string("bf16_gemv_fp32_mmvf_multi_pair launch: ") + cudaGetErrorString(result));
+    return true;
+#else
+    (void) x; (void) ldx; (void) w; (void) y; (void) ldy; (void) n_out; (void) w2; (void) y2; (void) ldy2; (void) n_out2;
+    (void) n_in; (void) n_tok; (void) stream;
+    return false;
+#endif
+}
+
 void bf16_gemv_fp32_mmvf_cols(const float* x, const uint16_t* w, float* y, int64_t n_in, int64_t n_out, int ncols,
                               void* stream) {
     // columns contiguous: the existing multi-row kernel (weight read once, each output bitwise its one-row call),

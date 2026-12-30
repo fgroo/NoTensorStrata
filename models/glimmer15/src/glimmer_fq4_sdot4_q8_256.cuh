@@ -83,18 +83,34 @@ inline DeviceMods* get_device_mods() {
     if (dm.init) return dm.ok ? &dm : nullptr;
     dm.init = true;
     hipDeviceProp_t prop{};
-    if (hipGetDeviceProperties(&prop, dev) != hipSuccess ||
-        !strata::kernels::gfx_arch_is_discrete_rdna2(prop.gcnArchName)) {
+    if (hipGetDeviceProperties(&prop, dev) != hipSuccess) {
+        (void)hipGetLastError();
         return nullptr;
     }
-    if (hipModuleLoadData(&dm.mod128, k_fq4_sdot4_q8_256_128x128_hsaco) != hipSuccess ||
+    const uint8_t* img128 = nullptr;
+    const uint8_t* img64t = nullptr;
+    if (strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1030")) {
+        img128 = k_fq4_sdot4_q8_256_128x128_hsaco;
+        img64t = k_fq4_sdot4_q8_256_128x64_128t_hsaco;
+    } else if (strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1031")) {
+        img128 = gfx1031::k_fq4_sdot4_q8_256_128x128_hsaco;
+        img64t = gfx1031::k_fq4_sdot4_q8_256_128x64_128t_hsaco;
+    } else if (strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1032")) {
+        img128 = gfx1032::k_fq4_sdot4_q8_256_128x128_hsaco;
+        img64t = gfx1032::k_fq4_sdot4_q8_256_128x64_128t_hsaco;
+    } else {
+        return nullptr;
+    }
+    if (hipModuleLoadData(&dm.mod128, img128) != hipSuccess ||
         hipModuleGetFunction(&dm.fn128, dm.mod128, "fq4_sdot4_q8_256_128x128_f32") != hipSuccess ||
-        hipModuleLoadData(&dm.mod64t, k_fq4_sdot4_q8_256_128x64_128t_hsaco) != hipSuccess ||
+        hipModuleLoadData(&dm.mod64t, img64t) != hipSuccess ||
         hipModuleGetFunction(&dm.fn64t, dm.mod64t, "fq4_sdot4_q8_256_128x64_128t_f32") != hipSuccess) {
-        std::fprintf(stderr, "[glimmer] fq4_q8_256: failed to load embedded gfx1030 HSACOs on dev %d\n", dev);
+        std::fprintf(stderr, "[glimmer] fq4_q8_256: failed to load embedded HSACOs for %s on dev %d\n",
+                     prop.gcnArchName[0] ? prop.gcnArchName : "unknown", dev);
         if (dm.mod128) (void)hipModuleUnload(dm.mod128);
         if (dm.mod64t) (void)hipModuleUnload(dm.mod64t);
         dm.mod128 = dm.mod64t = nullptr;
+        (void)hipGetLastError();
         return nullptr;
     }
     dm.ok = true;

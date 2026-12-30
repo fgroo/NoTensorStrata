@@ -19,6 +19,7 @@
 #include "strata/prefill/stream_floor_rule.hpp"
 #include "strata/prefill/switch_point_rule.hpp"
 #include "strata/prefill/plain_floor_rule.hpp"
+#include "strata/quant/types.hpp"
 
 #include <algorithm>
 #include <atomic>

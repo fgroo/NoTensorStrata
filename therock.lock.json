@@ -85,7 +85,7 @@
     "linux": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261229/strata-linux-rdna12-runtime-720007ee-shell5-v3-pkg.tar.zst",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261230/strata-linux-rdna12-runtime-720007ee-shell5-v3-pkg.tar.zst",
       "sha256": "5d9c7f8b1bdfd0ad5988cf8c82c2e138c43a5737962a1ed6a908c1c5cb9561eb",
       "archive_name": "strata-linux-rdna12-runtime-720007ee-shell5-v3-pkg.tar.zst",
       "lib_rel_dirs": [
@@ -105,9 +105,9 @@
     "windows": {
       "local_env_var": "NOTENSOR_THEROCK_ROOT",
       "local_base_env_var": "NOTENSOR_THEROCK_BASE",
-      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261229/strata-windows-rdna12-prebuilt-release-20261229.zip",
-      "sha256": "54a4e1bf84af8ed80800b99378f69300957a44a66b80cc000802c92b157fb3a4",
-      "archive_name": "strata-windows-rdna12-prebuilt-release-20261229.zip",
+      "artifact_url": "https://github.com/fgroo/NoTensorStrata/releases/download/release-20261230/strata-windows-rdna12-prebuilt-20261230-030cce6dc.zip",
+      "sha256": "34aed6044518aaca2fd05103b61ecfe10deb40d741d23264ee2aeedccb1697f6",
+      "archive_name": "strata-windows-rdna12-prebuilt-20261230-030cce6dc.zip",
       "lib_rel_dirs": [
         "bin",
         "lib",

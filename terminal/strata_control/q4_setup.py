@@ -632,9 +632,12 @@ def scan_q4_assets(models_root: Path) -> tuple[list[QuantAsset], list[DrafterAss
             exp_mib = exp_bytes / MiB
             slot_mib = exp_mib / total_slots if (exp_mib > 0 and total_slots > 0) else 1.32
             dense_bin = pack_dir / "dense.bin"
-            disk_bytes = (trunk.stat().st_size if trunk.is_file() else exp_bytes) + (
-                dense_bin.stat().st_size if dense_bin.is_file() else 0
-            )
+            try:  # an unreadable file (flaky ntfs3 stat: EINVAL) counts as absent, like a skipped pack
+                disk_bytes = (trunk.stat().st_size if trunk.is_file() else exp_bytes) + (
+                    dense_bin.stat().st_size if dense_bin.is_file() else 0
+                )
+            except OSError:
+                disk_bytes = exp_bytes
             quants.append(QuantAsset(
                 name=pack_dir.name,
                 tag=tag,

@@ -1947,6 +1947,7 @@ fi
 # and explicit caller parity/preset env overrides into BOTH the process env and $DERIVED.env so
 # serve/server.py never clobbers strict_parity or direct CLI overrides.
 if [ -n "$_mp_fam" ] || [ -n "${_CALLER_PRESET_OV:-}" ]; then
+  STATE_BASE=${NOTENSOR_STATE_DIR:-$HOME/.notensor}   # the glimmer15/nemochonk path never sets it globally (only the q40/q38/ink branches and a local do) - unbound under nounset
   _ui_ov="$(PYTHONPATH="$TERMINAL" "$PY_BIN" - "${_mp_fam:-}" "$STATE_BASE" "${DERIVED:-}" "${STRATA_UI_PRESET:-}" "${_CALLER_PRESET_OV:-}" <<'PYEOF' || true
 import json, pathlib, sys
 fam, state_base, derived, explicit, caller_raw = sys.argv[1:6]

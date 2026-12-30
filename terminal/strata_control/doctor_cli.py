@@ -185,7 +185,34 @@ def _check_shared_runtime(repo_root: Path, terminal_dir: Path) -> tuple[list[str
     if tbl and tbl_mode == "exact":
         lines.append(f"  [ok] rocBLAS table {tbl}")
     elif tbl and tbl_mode == "dir-auto-missing":
-        lines.append(f"  [warn] no exact rocBLAS table for {tr_stack.rocblas_version if tr_stack else '?'} in {hip_dir} (engine will auto-scan/use defaults)")
+        rb_hash = ""
+        try:
+            import hashlib
+            cand_dirs: list[Path] = []
+            if os.name == "nt":
+                cand_dirs.append(terminal_dir / "qwen4_lite_windows_build")
+            if tr_stack is not None:
+                cand_dirs.extend(tr_stack.lib_dirs or ())
+            cand_libs = ["rocblas.dll"] if os.name == "nt" else ["librocblas.so", "librocblas.so.5"]
+            for ld in cand_dirs:
+                for cname in cand_libs:
+                    lp = Path(ld) / cname
+                    if lp.is_file():
+                        h = hashlib.sha256()
+                        with lp.open("rb") as lf:
+                            while chunk := lf.read(1 << 20):
+                                h.update(chunk)
+                        rb_hash = f" lib={h.hexdigest()[:16]}"
+                        break
+                if rb_hash:
+                    break
+        except Exception:
+            rb_hash = ""
+        tune_bin = "tune_rocblas_v2.exe" if os.name == "nt" else "tune_rocblas_v2"
+        lines.append(
+            f"  [warn] no exact rocBLAS table for {_det_arch} / {tr_stack.rocblas_version if tr_stack else '?'}"
+            f"{rb_hash} in {hip_dir} - running untuned (run {tune_bin} to tune/contribute)"
+        )
     elif tbl:
         lines.append(f"  [ok] rocBLAS tuning dir {tbl} (auto-scan)")
 
@@ -416,8 +443,10 @@ def _inspect_engine_family(norm: str, models_root: Path, terminal_dir: Path, rep
     if os.environ.get(spec["engine_env"]):
         eng = Path(os.environ[spec["engine_env"]])
     else:
-        eng = terminal_dir / spec["engine_rel"]
-        compat_rel = spec.get("engine_rel_compat")
+        is_win = os.name == "nt"
+        eng_rel = spec["win_engine_rel"] if is_win and spec.get("win_engine_rel") else spec["engine_rel"]
+        compat_rel = spec["win_engine_rel_compat"] if is_win and spec.get("win_engine_rel_compat") else spec.get("engine_rel_compat")
+        eng = terminal_dir / eng_rel
         if not (eng.is_file() and os.access(eng, os.X_OK)) and compat_rel:
             compat_eng = terminal_dir / compat_rel
             if compat_eng.is_file() and os.access(compat_eng, os.X_OK):
@@ -458,8 +487,9 @@ def _inspect_engine_family(norm: str, models_root: Path, terminal_dir: Path, rep
         what = f"missing: {tokdir}" if not tokdir.is_dir() else f"incomplete: {', '.join(absent)} under {tokdir}"
         lines.append(bad(f"tokenizer {what} - the serve refuses a model without vocab.json (the launch reads it from the repo root)"))
 
-    if spec.get("tuning_file"):
-        tbl = repo_root / spec["tuning_file"]
+    tuning_rel = spec["win_tuning_file"] if os.name == "nt" and spec.get("win_tuning_file") else spec.get("tuning_file")
+    if tuning_rel:
+        tbl = repo_root / tuning_rel
         if tbl.is_file():
             lines.append(f"  [ok] rocBLAS table ({norm}): {tbl} (the launch sets {spec['tuning_env']})")
         else:

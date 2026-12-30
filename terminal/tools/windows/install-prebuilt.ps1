@@ -135,19 +135,51 @@ if (Test-Path -LiteralPath $rbSrc) {
 }
 
 # 5. Copy any missing Windows V2 rocBLAS tables into terminal\tools\hip\
+#    Deduplicate by V2 signature (arch, os, lib, mp, family suffix) so a 7-char hash filename
+#    (e.g. cd3e9b1-dirty) from an older archive never duplicates a 12-char filename (cd3e9b12c61-dirty).
+function Get-RocblasV2TableKey {
+    param([string]$FilePath)
+    $name = [System.IO.Path]::GetFileName($FilePath)
+    $suffix = ""
+    if ($name -match "(-windows(?:-[a-z0-9-]+)?\.txt)$") {
+        $suffix = $Matches[1].ToLowerInvariant()
+    } else {
+        return $null
+    }
+    foreach ($line in (Get-Content -LiteralPath $FilePath -TotalCount 20 -ErrorAction SilentlyContinue)) {
+        if ($line -match "^STRATA_ROCBLAS_TUNING_V2\s+(\S+)\s+\S+\s+(os=\S+)\s+(lib=\S+)(?:\s+(mp=\S+))?") {
+            $mp = if ($Matches[4]) { $Matches[4] } else { "" }
+            return "$($Matches[1])|$($Matches[2])|$($Matches[3])|$mp|$suffix"
+        }
+    }
+    return $null
+}
+
 $tblSrc = Join-Path $ArtifactDir "tables"
 $tblDst = Join-Path $TerminalDir "tools\hip"
 if (Test-Path $tblSrc) {
     New-Item -ItemType Directory -Force -Path $tblDst | Out-Null
+    $existingKeys = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($ef in (Get-ChildItem -Path $tblDst -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue)) {
+        $ek = Get-RocblasV2TableKey -FilePath $ef.FullName
+        if ($ek) { [void]$existingKeys.Add($ek) }
+    }
     $copied = 0
+    $skippedDup = 0
     foreach ($tf in (Get-ChildItem -Path $tblSrc -Filter "*.txt" -File)) {
         $dstFile = Join-Path $tblDst $tf.Name
-        if (-not (Test-Path -LiteralPath $dstFile)) {
-            Copy-Item -LiteralPath $tf.FullName -Destination $dstFile -Force
-            $copied++
+        if (Test-Path -LiteralPath $dstFile) { continue }
+        $key = Get-RocblasV2TableKey -FilePath $tf.FullName
+        if ($key -and $existingKeys.Contains($key)) {
+            $skippedDup++
+            continue
         }
+        Copy-Item -LiteralPath $tf.FullName -Destination $dstFile -Force
+        if ($key) { [void]$existingKeys.Add($key) }
+        $copied++
     }
-    Write-Host "  [ok]   Tables  -> $tblDst ($copied new table(s) added)" -ForegroundColor Green
+    $dupNote = if ($skippedDup -gt 0) { ", $skippedDup duplicate(s) skipped" } else { "" }
+    Write-Host "  [ok]   Tables  -> $tblDst ($copied new table(s) added$dupNote)" -ForegroundColor Green
 }
 
 Write-Host ""

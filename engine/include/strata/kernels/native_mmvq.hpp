@@ -187,4 +187,8 @@ void native_mmvq_il_tune(int rows);
 // STRATA_MMVQ_IL_PF; -1: the environment).
 void native_mmvq_il_pf(int pf);
 
+/// Opt-in STRATA_QSA_GATE_Q8=1 (HIP, RDNA1+2): QSA output gate + Q8_1 quantization in one launch.
+bool native_gate_quantize_q8_1(const float* attn, const float* q_full, float* out, void* x_q8_1,
+                               int n_head, int head_dim, void* stream);
+
 } // namespace strata::kernels

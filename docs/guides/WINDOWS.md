@@ -1,6 +1,6 @@
 # Windows (AMD HIP via TheRock) - build, run, tune, sync
 
-Status: **`release-20261229` 6-arch Windows bundle pinned** (`54a4e1bf...`, `d0919251e`, `lib=b0762f57bc844fff`) — verified on
+Status: **`release-20261230` 6-arch Windows bundle pinned** (`34aed604...`, `d0919251e`, `lib=b0762f57bc844fff`) — verified on
 RX 6800 (`gfx1030`, Windows 11 26300, Adrenalin 32.0.21045, `--vram-reserve-mib 2048`, `0` `error 719`). All 5 Windows V2
 tables are re-tuned, verified with official sampling, and packaged as a 6-arch (`gfx1010..1012;gfx1030..1032`) bundle.
 The machinery: `terminal/tools/windows/`.
@@ -152,7 +152,7 @@ and Windows consume the same locked TheRock stack - the only per-stack artifact 
 - Windows 11 22H2+, Adrenalin driver, Git for Windows, VS 2022 Build Tools (C++ workload), CMake >= 3.26, Ninja, Python 3.12.
 - Pinned hermetic TheRock `10.4.0-strata-rdna12-7202007ee` runtime (no SDK installer, no floating nightly wheels):
   - **Recommended (end users):** install the SHA-256-verified prebuilt archive via
-    `.\setup.cmd -PrebuiltZip strata-windows-rdna12-prebuilt-release-20261229.zip` (unpacks into
+    `.\setup.cmd -PrebuiltZip strata-windows-rdna12-prebuilt-20261230-030cce6dc.zip` (unpacks into
     `terminal\therock-runtime\`, auto-discovered with zero env vars; URL & hash pinned in `therock.lock.json`).
   - **Existing local dist:** set `NOTENSOR_THEROCK_ROOT` (or place it under `NOTENSOR_THEROCK_BASE\<pin_id>`).
   - **Reproduce from source (maintainers):** apply the 8 LF-pinned patches in

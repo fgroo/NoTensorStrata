@@ -91,6 +91,8 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         "engine_env": "NOTENSOR_GLIMMER_ENGINE",
         "engine_rel": "glimmer/strata-glimmer15",               # under terminal/
         "engine_rel_compat": "glimmer/strata-glimmer",
+        "win_engine_rel": "glimmer_windows_build/strata-glimmer15.exe",
+        "win_engine_rel_compat": "glimmer_windows_build/strata-glimmer.exe",
         "sibling_rel": None,
         "build_cmd": "notstrata build-glimmer",
         "build_hint": "notstrata build-glimmer (cmake -S ../engine -B glimmer -DSTRATA_BUILD_MUSE_GLIMMER=ON ... from terminal/)",
@@ -110,6 +112,7 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         # q4lite engines' wiring); the old tools/tensile/ copy is identical (same sha256) but was never MANIFEST-bound,
         # so the released glimmer serve would have run without its rocBLAS tuning table.
         "tuning_file": "terminal/tools/hip/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-glimmer.txt",
+        "win_tuning_file": "terminal/tools/hip/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows-glimmer.txt",
         "never_env": ("STRATA_GLIMMER_FQ4_SDOT8", "STRATA_GLIMMER_FQ4_SDOT8_KOUT"),
         "paths": {
             # 23.12.2026 (PLAN 4t/4u): the hybrid (3.68 bpw mixed) replaces the plain int4 as the default target - the int4
@@ -126,6 +129,7 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         "engine": "strata-nemochonk",
         "engine_env": "NOTENSOR_NEMOCHONK_ENGINE",
         "engine_rel": "nemochonk/strata-nemochonk",            # under terminal/
+        "win_engine_rel": "nemochonk_windows_build/strata-nemochonk.exe",
         "sibling_rel": None,                                      # the worktree fallback left with the pruned strata-nemochonk-wt (21.12.)
         "build_cmd": "notstrata build-nemochonk",
         "build_hint": "notstrata build-nemochonk (the standalone HIP build of engine/src/nemochonk/hip into terminal/nemochonk)",
@@ -148,6 +152,7 @@ ENGINE_FAMILIES: dict[str, dict[str, Any]] = {
         "vision_mode": "cpu",
         "tuning_env": "STRATA_ROCBLAS_TUNING",
         "tuning_file": "terminal/tools/hip/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-nemochonk.txt",
+        "win_tuning_file": "terminal/tools/hip/gfx1030-rocblas-5.10.0.cd3e9b12c61-dirty-windows-nemochonk.txt",
         "never_env": (),
         "paths": {
             "pack": ("__NEMOCHONK_PACK__", "--model", "nemochonk-nano/NemoChonk-Nano-95B-A7B-Ultra.strata"),

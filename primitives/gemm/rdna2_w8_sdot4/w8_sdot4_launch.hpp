@@ -59,6 +59,9 @@ struct KernelImages {
         "w8_sdot4_q8_128_128x64_128t_pad_f32",
         "w8_sdot4_q8_256_128x64_128t_pad_f32",
     };
+    // Optional image sets for architectures whose payloads differ from the base gfx1030 set.
+    const KernelImages* images_gfx1031 = nullptr;
+    const KernelImages* images_gfx1032 = nullptr;
 };
 
 struct ResolvedDims {
@@ -115,14 +118,27 @@ inline constexpr int kb_slot(int kb) noexcept {
     }
 }
 
+/// Pure exact architecture-name match (NUL or a feature suffix after the name).
+inline bool arch_name_is(const char* gcn, const char* name) noexcept {
+    if (gcn == nullptr || name == nullptr) return false;
+    const std::size_t n = std::strlen(name);
+    return std::strncmp(gcn, name, n) == 0 && (gcn[n] == '\0' || gcn[n] == ':');
+}
+
 /// Pure architecture-name match for discrete RDNA2 (exact name followed by NUL or ':').
 inline bool is_discrete_rdna2_arch(const char* gcn) noexcept {
-    if (gcn == nullptr) return false;
-    auto exact = [gcn](const char* name) noexcept -> bool {
-        const std::size_t n = std::strlen(name);
-        return std::strncmp(gcn, name, n) == 0 && (gcn[n] == '\0' || gcn[n] == ':');
-    };
-    return exact("gfx1030") || exact("gfx1031") || exact("gfx1032");
+    return arch_name_is(gcn, "gfx1030") || arch_name_is(gcn, "gfx1031") || arch_name_is(gcn, "gfx1032");
+}
+
+// Select the payload set for a device.  The base set is gfx1030; other
+// architectures need their own set.  RDNA1 and unknown cards return nullptr,
+// which tells callers to use their ordinary GEMM fallback instead of loading
+// an incompatible HSACO.
+inline const KernelImages* kernel_images_for_arch(const KernelImages& imgs, const char* gcn) noexcept {
+    if (arch_name_is(gcn, "gfx1030")) return &imgs;
+    if (arch_name_is(gcn, "gfx1031")) return imgs.images_gfx1031;
+    if (arch_name_is(gcn, "gfx1032")) return imgs.images_gfx1032;
+    return nullptr;
 }
 
 /// Pure tile-mode parser: "0"/"128x128" -> 0, "1"/"128x64" -> 1, null/empty/other -> -1 (auto).
@@ -224,23 +240,31 @@ struct ModuleCache {
         const int recheck = dm.state.load(std::memory_order_relaxed);
         if (recheck != 0) return (recheck == 1) ? &dm : nullptr;
 
-        if (!is_discrete_rdna2_device(dev)) {
+        hipDeviceProp_t prop{};
+        if (hipGetDeviceProperties(&prop, dev) != hipSuccess) {
+            if (cfg.clear_error_on_fail) (void)hipGetLastError();
+            dm.state.store(2, std::memory_order_release);
+            return nullptr;
+        }
+        const KernelImages* selected = kernel_images_for_arch(imgs, prop.gcnArchName);
+        if (!selected) {
             dm.state.store(2, std::memory_order_release);
             return nullptr;
         }
 
         bool ok_all = true;
         for (int i = 0; i < kNumKBlocks; ++i) {
-            if (!imgs.imgs128[i] || !imgs.syms128[i] ||
-                hipModuleLoadData(&dm.mod128[i], imgs.imgs128[i]) != hipSuccess ||
-                hipModuleGetFunction(&dm.fn128[i], dm.mod128[i], imgs.syms128[i]) != hipSuccess) {
+            if (!selected->imgs128[i] || !selected->syms128[i] ||
+                hipModuleLoadData(&dm.mod128[i], selected->imgs128[i]) != hipSuccess ||
+                hipModuleGetFunction(&dm.fn128[i], dm.mod128[i], selected->syms128[i]) != hipSuccess) {
                 dm.fn128[i] = nullptr;
                 ok_all = false;
             }
         }
         if (!ok_all) {
             const char* tag = cfg.diag_tag ? cfg.diag_tag : "rdna2_w8_sdot4";
-            std::fprintf(stderr, "%s: failed to load embedded padded gfx1030 HSACOs on dev %d\n", tag, dev);
+            std::fprintf(stderr, "%s: failed to load embedded padded W8 sdot4 HSACOs for %s on dev %d\n",
+                         tag, prop.gcnArchName[0] ? prop.gcnArchName : "unknown", dev);
             for (int i = 0; i < kNumKBlocks; ++i) {
                 if (dm.mod128[i]) (void)hipModuleUnload(dm.mod128[i]);
                 dm.mod128[i] = nullptr;
@@ -253,9 +277,9 @@ struct ModuleCache {
 
         if (cfg.allow_64t) {
             for (int i = 0; i < kNumKBlocks; ++i) {
-                if (!imgs.imgs64t[i] || !imgs.syms64t[i] ||
-                    hipModuleLoadData(&dm.mod64t[i], imgs.imgs64t[i]) != hipSuccess ||
-                    hipModuleGetFunction(&dm.fn64t[i], dm.mod64t[i], imgs.syms64t[i]) != hipSuccess) {
+                if (!selected->imgs64t[i] || !selected->syms64t[i] ||
+                    hipModuleLoadData(&dm.mod64t[i], selected->imgs64t[i]) != hipSuccess ||
+                    hipModuleGetFunction(&dm.fn64t[i], dm.mod64t[i], selected->syms64t[i]) != hipSuccess) {
                     if (dm.mod64t[i]) (void)hipModuleUnload(dm.mod64t[i]);
                     dm.mod64t[i] = nullptr;
                     dm.fn64t[i] = nullptr;

@@ -402,6 +402,7 @@ struct MappedCopies {
 
 __global__ void copy_from_mapped_multi_kernel(MappedCopies a) {
     const MappedCopy c = a.c[blockIdx.y];
+    if (blockIdx.x > 0 && c.words <= 1024) return;
     const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x, st = (int64_t) gridDim.x * blockDim.x;
     if ((c.words & 3) == 0 && ((uintptr_t) c.dst & 15) == 0 && ((uintptr_t) c.src & 15) == 0) {
         const volatile float4* s = (const volatile float4*) c.src;
@@ -409,6 +410,19 @@ __global__ void copy_from_mapped_multi_kernel(MappedCopies a) {
     } else {
         const volatile int32_t* s = (const volatile int32_t*) c.src;
         for (int64_t i = i0; i < c.words; i += st) ((int32_t*) c.dst)[i] = s[i];
+    }
+}
+
+// Opt-in STRATA_MTP_MULTI_COPY=2: one 128-thread CTA per copy (pure HIP, RDNA1+2).
+// Matches copy_from_mapped_multi_kernel's 16B coalesced load (host writes are fenced before launch).
+__global__ void copy_from_mapped_fused1_kernel(MappedCopies a) {
+    const MappedCopy c = a.c[blockIdx.x];
+    if ((c.words & 3) == 0 && ((uintptr_t) c.dst & 15) == 0 && ((uintptr_t) c.src & 15) == 0) {
+        const volatile float4* s = (const volatile float4*) c.src;
+        for (int64_t i = threadIdx.x; i < c.words / 4; i += blockDim.x) ((float4*) c.dst)[i] = const_cast<const float4*>(s)[i];
+    } else {
+        const volatile int32_t* s = (const volatile int32_t*) c.src;
+        for (int64_t i = threadIdx.x; i < c.words; i += blockDim.x) ((int32_t*) c.dst)[i] = s[i];
     }
 }
 
@@ -424,8 +438,8 @@ void copy_from_mapped_multi(const MappedCopy* copies, int n, void* stream) {
     if (n <= 0) return;
     if (n > 8) { std::fprintf(stderr, "copy_from_mapped_multi: at most 8 copies\n"); std::exit(1); }
     const char* e = std::getenv("STRATA_MTP_MULTI_COPY");
-    const bool multi_on = e == nullptr || e[0] != '0';
-    if (!multi_on) {
+    const int mode = e == nullptr ? 1 : std::atoi(e);
+    if (mode == 0) {
         for (int i = 0; i < n; ++i) {
             const MappedCopy& c = copies[i];
             if (c.words > 1024 && (c.words & 3) == 0 && ((uintptr_t) c.dst & 15) == 0 && ((uintptr_t) c.src & 15) == 0)
@@ -440,6 +454,11 @@ void copy_from_mapped_multi(const MappedCopy* copies, int n, void* stream) {
     for (int i = 0; i < n; ++i) {
         a.c[i] = copies[i];
         most = copies[i].words > most ? copies[i].words : most;
+    }
+    if (mode == 2) {
+        copy_from_mapped_fused1_kernel<<<(unsigned) n, 128, 0, (cudaStream_t) stream>>>(a);
+        check_launch("copy_from_mapped_multi");
+        return;
     }
     const int64_t units = (most + 3) / 4;
     const unsigned bx = (unsigned) ((units + 255) / 256 < 32 ? (units + 255) / 256 : 32);

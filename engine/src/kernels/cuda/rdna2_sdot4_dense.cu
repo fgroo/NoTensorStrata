@@ -4,8 +4,7 @@
 #include "strata/kernels/rdna2_sdot4_dense.hpp"
 #include "../../../../primitives/gemm/rdna2_w8_sdot4/w8_sdot4_launch.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
-#include "strata/kernels/rdna2_sdot4_128t_hsaco.hpp"
-#include "strata/kernels/rdna2_sdot4_hsaco.hpp"
+#include "strata/kernels/rdna2_sdot4_hsacos.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -203,21 +202,7 @@ __global__ void k_quant_f16_to_w8(const uint16_t* __restrict__ x_f16,
 namespace w8_prim = strata::primitives::rdna2_w8_sdot4;
 
 static const w8_prim::KernelImages& w8_kernel_images() noexcept {
-    static const w8_prim::KernelImages imgs{
-        {
-            k_w8_sdot4_q8_32_128x128_pad_hsaco,
-            k_w8_sdot4_q8_64_pad_hsaco,
-            k_w8_sdot4_q8_128_pad_hsaco,
-            k_w8_sdot4_q8_256_pad_hsaco,
-        },
-        {
-            k_w8_sdot4_q8_32_128t_pad_hsaco,
-            k_w8_sdot4_q8_64_128t_pad_hsaco,
-            k_w8_sdot4_q8_128_128t_pad_hsaco,
-            k_w8_sdot4_q8_256_128t_pad_hsaco,
-        },
-    };
-    return imgs;
+    return ::strata::kernels::rdna2_w8_sdot4_kernel_images();
 }
 
 static const w8_prim::LaunchConfig& w8_launch_config() noexcept {
@@ -254,6 +239,11 @@ inline bool valid_kblock(int kb) noexcept {
 }
 
 }  // namespace
+
+bool rdna2_sdot4_dense_arch_supported(const char* gcn) noexcept {
+    return ::strata::primitives::rdna2_w8_sdot4::is_discrete_rdna2_arch(gcn) &&
+           ::strata::primitives::rdna2_w8_sdot4::kernel_images_for_arch(w8_kernel_images(), gcn) != nullptr;
+}
 
 bool rdna2_sdot4_dense_direct(int ggml_type) noexcept {
     return ggml_type == 8 || ggml_type == 12 || ggml_type == 13 ||

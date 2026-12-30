@@ -14,6 +14,10 @@
 
 namespace strata::kernels {
 
+/// True when this architecture has a matching embedded HSACO image set.
+/// RDNA1 and architectures without a set return false for the ordinary GEMM fallback.
+bool rdna2_sdot4_dense_arch_supported(const char* gcn) noexcept;
+
 /// True when `ggml_type` has an RDNA2 sdot4 dense unpacker path (direct or via dequant_f16).
 bool rdna2_sdot4_dense_supported(int ggml_type) noexcept;
 

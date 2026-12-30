@@ -10474,6 +10474,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         terse_flag = ct_defaults.get("terse")
         terse_note = "unknown" if terse_flag is None else ("on" if terse_flag else "off (think-reduced / configured)")
         print(f"[strata] chat template: Qwen4 ({tpl_origin}: {tpl_path.name}), terse={terse_note}", flush=True)
+    else:  # the other families' template origin used to be invisible (the log line was hardcoded to the qwen4 case)
+        _tpl_sha = hashlib.sha256(tpl_path.read_bytes()).hexdigest()[:12]
+        print(f"[strata] chat template: {tpl_origin}: {tpl_path} (family {cfg.get('family') or cfg.get('arch') or '?'}, sha256 {_tpl_sha})", flush=True)
     # the native conversion: video parts are kept as video items only when the config asks for the native path
     # (an auto serve whose live check says frames swaps them for v1's frame parts in prepare()); frames is the v1
     # state exactly; "off" refuses them at the API edge

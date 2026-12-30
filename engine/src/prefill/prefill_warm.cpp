@@ -133,10 +133,15 @@ void warm_gemm_libraries(int device) {
             if (cudaGetDeviceProperties(&p, i) == cudaSuccess) archs.emplace_back(p.gcnArchName);
             else (void) cudaGetLastError();
         }
-        const bool wanted = warm_gemm_wanted(archs, std::getenv("STRATA_PREFILL_WARM"));
+#if defined(_WIN32)
+        constexpr bool kIsWindows = true;
+#else
+        constexpr bool kIsWindows = false;
+#endif
+        const bool wanted = warm_gemm_wanted(archs, std::getenv("STRATA_PREFILL_WARM"), kIsWindows);
         if (!wanted)
-            std::fprintf(stderr, "strata prefill: no hipBLAS warm-up: the cards are of more than one architecture "
-                                 "(it slows prompts there, #3204); the first prompt loads the libraries (STRATA_PREFILL_WARM=1 asks for it)\n");
+            std::fprintf(stderr, "strata prefill: no hipBLAS warm-up (mixed architectures #3204, or Windows gfx1031 BF16 "
+                                 "warm-up guard); the first prompt loads the libraries (STRATA_PREFILL_WARM=1 asks for it)\n");
         return wanted;
     }();
     if (!arch_ok) return;
@@ -162,11 +167,26 @@ void warm_gemm_libraries(int device) {
         std::string err;
         ok = gm.init((void*) st, T * K, err);
         if (ok) {
+            std::string warm_err;
             cudaMemsetAsync(x, 0, (size_t) T * K * 2, st);
             cudaMemsetAsync(w, 0, (size_t) Nn * K * 2, st);
+            gemm_set_warm_probe(true);
             gm.bf16(x, w, y, T, Nn, K);
-            gm.f16(x, w, y, T, Nn, K);
-            cudaStreamSynchronize(st);
+            if (!gemm_take_warm_error(warm_err)) {
+                gm.f16(x, w, y, T, Nn, K);
+                (void) gemm_take_warm_error(warm_err);
+            }
+            gemm_set_warm_probe(false);
+            const cudaError_t sync_err = cudaStreamSynchronize(st);
+            if (warm_err.empty() && sync_err != cudaSuccess) {
+                warm_err = std::string("sync: ") + cudaGetErrorString(sync_err);
+            }
+            if (!warm_err.empty()) {
+                ok = false;
+                std::fprintf(stderr, "strata prefill: hipBLAS warm-up skipped on GPU %d after non-fatal error (%s); "
+                                     "the first prompt will load the libraries (STRATA_PREFILL_WARM=0 skips)\n",
+                             device, warm_err.c_str());
+            }
         }
     }
     (void) cudaGetLastError();

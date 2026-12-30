@@ -20,6 +20,11 @@ namespace strata::prefill {
 void gemm_set_f16_range(bool on);
 bool gemm_f16_range_read(float max_abs[2], unsigned long long over[2], bool reset);
 
+/// Fail-soft scope used only by warm_gemm_libraries() on Windows HIP so an unexpected
+/// hipBLAS/sticky error during start-up warm-up disables warm-up instead of calling std::exit(1).
+void gemm_set_warm_probe(bool on) noexcept;
+bool gemm_take_warm_error(std::string& out);
+
 
 class Gemm {
 public:

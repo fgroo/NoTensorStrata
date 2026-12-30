@@ -203,16 +203,16 @@ def _is_rdna1_or_2(gpu: Any) -> bool:
     return fam == "rdna2" or arch.startswith("gfx101")
 
 
-def recommend_q40_pcie_frac(gpu: Any) -> str:
+def recommend_q40_pcie_frac(gpu: Any) -> float:
     """Return default --pcie-frac for Qwen4 (q40).
-    Discrete 16+ GiB RDNA2 uses 0 paired with STRATA_VERIFY_DEVICE_HITS=1
+    Discrete 16+ GiB RDNA2 uses 0.0 paired with STRATA_VERIFY_DEVICE_HITS=1
     (RX 6800 interleaved A/B: +6.4..+9.3% decode, bit-exact, ~0% PP diff)."""
     fam = str(getattr(gpu, "family", "") or "").lower()
     is_uma = bool(getattr(gpu, "is_uma", False))
     vram_mib = int(getattr(gpu, "vram_total_mib", 0) or 0)
     if fam == "rdna2" and not is_uma and vram_mib >= 15_360:
-        return "0"
-    return "0.30"
+        return 0.0
+    return 0.3
 
 
 def _resolve_tuning_path(

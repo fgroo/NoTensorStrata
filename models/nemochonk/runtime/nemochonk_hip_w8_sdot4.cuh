@@ -15,9 +15,8 @@
 
 #if defined(STRATA_USE_HIP)
 // NOTE: caller must #include at global scope (before `namespace nemochonk`):
-//   "nemochonk_w8_sdot4_32_hsaco.hpp" (or in w8_sdot4_hsaco)
 //   "strata/core/rocblas_lib_hash.hpp"
-//   "strata/kernels/rdna2_sdot4_hsaco.hpp"
+//   "strata/kernels/rdna2_sdot4_hsacos.hpp"
 //   "../../prefill/rocblas_tuning.hpp"
 //   <rocblas/rocblas.h>, <algorithm>, <filesystem>, <string>, <unistd.h>
 
@@ -43,8 +42,7 @@ inline bool valid_kb(int kb) noexcept {
 inline bool is_gfx1030(int dev) noexcept {
     cudaDeviceProp p{};
     if (cudaGetDeviceProperties(&p, dev) != cudaSuccess) return false;
-    const std::string g = p.gcnArchName;
-    return g.rfind("gfx1030", 0) == 0;
+    return w8_prim::arch_name_is(p.gcnArchName, "gfx1030");
 }
 
 // Parse NCX_RDNA2_W8P: unset -> 256 on gfx1030 (measured +29.4% 4K pp, 64/64 exact), else 0;
@@ -94,21 +92,7 @@ inline bool is_discrete_rdna2(int dev) noexcept {
 }
 
 inline const w8_prim::KernelImages& kernel_images() noexcept {
-    static const w8_prim::KernelImages imgs{
-        {
-            w8_sdot4_hsaco::k_w8_sdot4_q8_32_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_64_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_128_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_256_pad_hsaco,
-        },
-        {
-            ::strata::kernels::k_w8_sdot4_q8_32_128t_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_64_128t_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_128_128t_pad_hsaco,
-            ::strata::kernels::k_w8_sdot4_q8_256_128t_pad_hsaco,
-        },
-    };
-    return imgs;
+    return ::strata::kernels::rdna2_w8_sdot4_kernel_images();
 }
 
 inline const w8_prim::LaunchConfig& launch_cfg() noexcept {

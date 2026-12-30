@@ -34,7 +34,7 @@ function Activate-StrataPython {
     } elseif (Test-Path (Join-Path $TerminalDir ".venv\Scripts\Activate.ps1")) {
         . (Join-Path $TerminalDir ".venv\Scripts\Activate.ps1")
     } elseif (Test-Path "$legacyVenv\Scripts\Activate.ps1") {
-        Write-Warning "Using legacy venv at $legacyVenv (deprecated; move/recreate under $env:NOTENSOR_STATE_DIR\.venv — see docs/guides/UPDATE.md)"
+        Write-Warning "Using legacy venv at $legacyVenv (deprecated; move/recreate under $env:NOTENSOR_STATE_DIR\.venv - see docs/guides/UPDATE.md)"
         . "$legacyVenv\Scripts\Activate.ps1"
     }
     $env:PYTHONPATH = if ($env:PYTHONPATH) { "$TerminalDir;$env:PYTHONPATH" } else { $TerminalDir }
@@ -103,7 +103,11 @@ Tools:
     }
     "doctor" {
         $py = Activate-StrataPython
-        & $py -m strata_control.doctor_cli @ExtraArgs
+        $docArgs = @()
+        if ($Models.Count -gt 1) { Write-Warning "doctor_cli checks one --models path at a time; using $($Models[0])" }
+        if ($Models.Count -gt 0) { $docArgs += @("--models", $Models[0]) }
+        if ($ExtraArgs) { $docArgs += $ExtraArgs }
+        & $py -m strata_control.doctor_cli @docArgs
         exit $LASTEXITCODE
     }
     "pack" {
@@ -184,7 +188,7 @@ Tools:
             $cand = Join-Path $env:NOTENSOR_STATE_DIR "$m-windows.json"
             $legacy = "C:\notensor-windows\$m-windows.json"
             if ((-not (Test-Path $cand)) -and (Test-Path $legacy)) {
-                Write-Warning "Using legacy config $legacy (deprecated; migrate to $env:NOTENSOR_STATE_DIR — see docs/guides/UPDATE.md)"
+                Write-Warning "Using legacy config $legacy (deprecated; migrate to $env:NOTENSOR_STATE_DIR - see docs/guides/UPDATE.md)"
                 $legacy
             } else {
                 $cand

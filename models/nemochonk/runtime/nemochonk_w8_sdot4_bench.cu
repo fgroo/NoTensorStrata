@@ -13,8 +13,7 @@
 #include "nemochonk_codec.cuh"
 #include "nemochonk_pdl.cuh"
 #include "strata/core/rocblas_lib_hash.hpp"
-#include "strata/kernels/rdna2_sdot4_128t_hsaco.hpp"
-#include "strata/kernels/rdna2_sdot4_hsaco.hpp"
+#include "strata/kernels/rdna2_sdot4_hsacos.hpp"
 #include "../../../engine/src/prefill/rocblas_tuning.hpp"
 #define ROCBLAS_BETA_FEATURES_API
 #include <rocblas/rocblas.h>

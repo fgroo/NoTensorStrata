@@ -9,6 +9,7 @@ This repository **has a human maintainer — who needs breaks**. Day-to-day main
 - **Small, focused, one-job changes.** Don't mix refactors, renames, and performance tweaks in one patch. Include measurements from your own hardware for kernel or tuning changes.
 - **No malicious code or hidden network calls.** Obfuscated code, credential handling, telemetry, phone-home, license checks, update beacons, or undocumented downloads end the review. Serving only speaks to the local client on loopback (plus explicitly documented model downloads during setup).
 - **Respect the boundaries.** Put new code in its owning layer below — never re-introduce forwarding shims or copy-pasted quant grids.
+- **Hardware focus:** the maintainer mainly uses **Linux and `gfx1030`**. If you hit major issues on other hardware or OSes, please be kind and open an issue or PR on the repo with your fix and proof (exact repro, logs, parity/benchmark numbers).
 
 ## Repository Layout
 
@@ -45,7 +46,7 @@ The codebase is organized into clean, self-contained layers (zero forwarding shi
    - Web launcher: `notstrata ui`.
 2. **Hermetic toolchain (`therock.lock.json`):**
    - Pinned `ROCm/TheRock` `10.4.0` (`7202007ee`, `rocBLAS 5.10.0.cd3e9b12c61-dirty`, patches `#01`–`#07` incl. `#05b`).
-   - Targets consumer AMD RDNA1/2 (`gfx1010..1012;gfx1030..1032`) with single-hash content-addressed `rocBLAS` tuning tables (Linux `shell5-v3-pkg` `lib=4fa9e3aad700c2a0`, Windows `shell5-v3` `lib=b0762f57bc844fff` — all 5 tables committed, `release-20261229` zip `54a4e1bf` built at `d0919251e`).
+   - Targets consumer AMD RDNA1/2 (`gfx1010..1012;gfx1030..1032`) with single-hash content-addressed `rocBLAS` tuning tables (Linux `shell5-v3-pkg` `lib=4fa9e3aad700c2a0`, Windows `shell5-v3` `lib=b0762f57bc844fff` — 6 tables committed incl. `gfx1031` `q4lite`, `release-20261230` zip `34aed604` built at `030cce6dc`).
    - `notstrata tune` resolves the engine's bundled `rocBLAS` library first so tuned tables match what the serve actually loads.
 3. **Hardware validation:** change one variable at a time, keep the GPU idle, and verify exact parity/quality checks before claiming a speedup.
 4. **No machine state or operator paths:** generated configs and state live in `~/.notensor` (outside git). Never hardcode user directories, host IPs, or personal emails in code, launchers, or docs.

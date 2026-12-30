@@ -185,7 +185,7 @@ if ($env:NOTENSOR_THEROCK_ROOT -and (Test-Path $env:NOTENSOR_THEROCK_ROOT)) {
     $detArch = Get-DetectedAmdArch
     throw ("No pinned TheRock / ROCm stack found (checked strata_control.therock and legacy rocm-sdk; detected arch: $detArch).`n" +
            "Provide pinned TheRock 10.4.0-strata-rdna12-7202007ee (see therock.lock.json):`n" +
-           "  .\setup.cmd -PrebuiltZip strata-windows-rdna12-prebuilt-release-20261229.zip`n" +
+           "  .\setup.cmd -PrebuiltZip strata-windows-rdna12-prebuilt-20261230-030cce6dc.zip`n" +
            "Or set NOTENSOR_THEROCK_ROOT (or build from source via strata_control.therock_source_build + terminal\tools\hip\therock-patches\).`n" +
            "Run .\setup.cmd -Check for full diagnostics (see docs/guides/WINDOWS.md).")
 }

@@ -17,7 +17,7 @@ All promoted patches (`01`–`07`, including `05b`) are pinned by exact path and
 
 ## Staged / Not Yet Promoted (Excluded from `therock.lock.json`)
 
-None — all patches through `#07` (`shell5-v3-pkg`) are promoted. Both Linux (`5d9c7f8b...`) and Windows (`54a4e1bf...`, `d0919251e`) are pinned to `release-20261229` in `therock.lock.json`; all 5 Windows `b0762f57bc844fff` `.txt` tables (and `models/*/tables/` mirrors, replacing `1b5926c5e7aaf848`) are committed in `d0919251e`.
+None — all patches through `#07` (`shell5-v3-pkg`) are promoted. Both Linux (`5d9c7f8b...`) and Windows (`34aed604...`, `d0919251e`) are pinned to `release-20261230` in `therock.lock.json`; all 5 Windows `b0762f57bc844fff` `.txt` tables (and `models/*/tables/` mirrors, replacing `1b5926c5e7aaf848`) are committed in `d0919251e`.
 
 See [docs/therock/README.md](../../../../docs/therock/README.md) for the full Shell 4 → 3 → 5 map and [docs/therock/EXPERIMENTS.md](../../../../docs/therock/EXPERIMENTS.md) for dist hashes and lab history.
 

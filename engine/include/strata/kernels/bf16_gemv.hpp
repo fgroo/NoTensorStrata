@@ -56,6 +56,12 @@ void bf16_gemv_fp32_mmvf(const float* x, const uint16_t* w, float* y,
 /// `bf16_gemv_fp32_mmvf` call on it.
 void bf16_gemv_fp32_mmvf_cols(const float* x, const uint16_t* w, float* y, int64_t n_in, int64_t n_out, int ncols,
                               void* stream);
+/// Opt-in STRATA_IDX_PAIR=1 (HIP, RDNA1+2): two FP32-activation BF16 MMVF projections sharing x in one launch
+/// (e.g. QSA indexer.k_proj + indexer.q_proj). Bitwise identical to two bf16_gemv_fp32_mmvf_multi calls.
+bool bf16_gemv_fp32_mmvf_multi_pair(const float* x, int64_t ldx,
+                                    const uint16_t* w, float* y, int64_t ldy, int64_t n_out,
+                                    const uint16_t* w2, float* y2, int64_t ldy2, int64_t n_out2,
+                                    int64_t n_in, int n_tok, void* stream);
 /// bf16_gemv_fp32_mmvf for n_tok (1..8) activation rows x[t * ldx], outputs y[t * ldy + j]; one launch,
 /// the weight read once, every output bit-identical to its own single-row call.
 void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,

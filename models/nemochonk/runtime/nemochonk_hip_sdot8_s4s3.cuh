@@ -65,11 +65,24 @@ inline hipFunction_t get_fn(int kb) noexcept {
     ModState& ms = states[dev];
     if (!ms.tried) {
         ms.tried = true;
-        if (!w8_sdot4::is_discrete_rdna2(dev)) return nullptr;
-        const uint8_t* imgs[2] = {
-            sdot8_hsaco::k_s4s3_sdot8_q4_64_pad_hsaco,
-            sdot8_hsaco::k_s4s3_sdot8_q4_256_pad_hsaco,
-        };
+        hipDeviceProp_t prop{};
+        if (hipGetDeviceProperties(&prop, dev) != hipSuccess) {
+            (void)hipGetLastError();
+            return nullptr;
+        }
+        const uint8_t* imgs[2] = {};
+        if (w8_sdot4::w8_prim::arch_name_is(prop.gcnArchName, "gfx1030")) {
+            imgs[0] = sdot8_hsaco::k_s4s3_sdot8_q4_64_pad_hsaco;
+            imgs[1] = sdot8_hsaco::k_s4s3_sdot8_q4_256_pad_hsaco;
+        } else if (w8_sdot4::w8_prim::arch_name_is(prop.gcnArchName, "gfx1031")) {
+            imgs[0] = sdot8_hsaco::gfx1031::k_s4s3_sdot8_q4_64_pad_hsaco;
+            imgs[1] = sdot8_hsaco::gfx1031::k_s4s3_sdot8_q4_256_pad_hsaco;
+        } else if (w8_sdot4::w8_prim::arch_name_is(prop.gcnArchName, "gfx1032")) {
+            imgs[0] = sdot8_hsaco::gfx1032::k_s4s3_sdot8_q4_64_pad_hsaco;
+            imgs[1] = sdot8_hsaco::gfx1032::k_s4s3_sdot8_q4_256_pad_hsaco;
+        } else {
+            return nullptr;
+        }
         const char* syms[2] = {
             "s4s3_sdot8_q4_64_128x128_pad_f32",
             "s4s3_sdot8_q4_256_128x128_pad_f32",

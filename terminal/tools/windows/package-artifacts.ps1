@@ -9,6 +9,7 @@ param(
     [string]$TheRockRoot = "",
     [string]$OutDir = "",
     [string]$TablesDir = "",
+    [switch]$AllowExternalTables,
     [switch]$KeepStage
 )
 
@@ -115,15 +116,53 @@ try {
     }
 
     # 2. Windows deterministic rocBLAS tuning tables
-    $srcTablesDir = if ($TablesDir) { (Resolve-Path $TablesDir).Path } else { Join-Path $TerminalDir "tools\hip" }
-    $winTables = Get-ChildItem -Path $srcTablesDir -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue
+    if ($TablesDir -and -not $AllowExternalTables) {
+        throw "Refusing external -TablesDir '$TablesDir' without -AllowExternalTables (prevents stale/renamed table drift; omit -TablesDir to package repo terminal\tools\hip\)."
+    }
+    $repoTablesDir = Join-Path $TerminalDir "tools\hip"
+    $srcTablesDir = if ($TablesDir) { (Resolve-Path $TablesDir).Path } else { $repoTablesDir }
+    $winTables = @(Get-ChildItem -Path $srcTablesDir -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue | Sort-Object Name)
     if (-not $winTables -or $winTables.Count -eq 0) {
         throw "No Windows rocBLAS tables (*-windows*.txt) found in $srcTablesDir"
     }
+    $v2Libs = @{}
+    $v2Keys = @{}
     foreach ($tbl in $winTables) {
+        $arch = $null; $lib = $null; $os = $null; $mp = ""; $tunedOn = $null
+        $suffix = if ($tbl.Name -match "(-windows(?:-[a-z0-9-]+)?\.txt)$") { $Matches[1].ToLowerInvariant() } else { "" }
+        foreach ($line in (Get-Content -LiteralPath $tbl.FullName -TotalCount 30 -ErrorAction SilentlyContinue)) {
+            if ($line -match "^#\s*tuned-on:\s*(\S+)") { $tunedOn = $Matches[1].Trim() }
+            if ($line -match "^STRATA_ROCBLAS_TUNING_V2\s+(\S+)\s+(\S+)\s+os=(\S+)\s+lib=(\S+)(?:\s+mp=(\S+))?") {
+                $arch = $Matches[1]; $os = $Matches[3]; $lib = $Matches[4]
+                if ($Matches[5]) { $mp = "mp=$($Matches[5])" }
+                break
+            }
+        }
+        if (-not $arch) { throw "Invalid or missing STRATA_ROCBLAS_TUNING_V2 header in $($tbl.FullName)" }
+        if ($os -ne "windows") { throw "Table $($tbl.Name) declares os=$os (expected windows)" }
+        if ($tunedOn -and $tunedOn -ne $lib) { throw "Table $($tbl.Name) has tuned-on=$tunedOn != lib=$lib" }
+        $key = "$arch|os=$os|lib=$lib|$mp|$suffix"
+        if ($v2Keys.ContainsKey($key)) {
+            throw "Duplicate V2 table key '$key': $($v2Keys[$key]) vs $($tbl.Name)"
+        }
+        $v2Keys[$key] = $tbl.Name
+        $v2Libs[$lib] = $true
         Copy-FileIntoStage -SrcPath $tbl.FullName -RelDst (Join-Path "tables" $tbl.Name)
     }
-    Write-Host "  [ok] tables  $($winTables.Count) Windows rocBLAS table(s) from $srcTablesDir" -ForegroundColor Green
+    if ($v2Libs.Count -gt 1) {
+        throw "Mixed rocBLAS V2 lib= hashes in staged Windows tables: $(($v2Libs.Keys | Sort-Object) -join ', ')"
+    }
+    if ($TablesDir) {
+        $repoNames = @(Get-ChildItem -Path $repoTablesDir -Filter "*-windows*.txt" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+        $stagedNames = @($winTables | Select-Object -ExpandProperty Name)
+        foreach ($rn in $repoNames) {
+            if ($stagedNames -notcontains $rn) {
+                Write-Warning "External -TablesDir omits or renames repo table: $rn"
+            }
+        }
+    }
+    $stagedLib = ($v2Libs.Keys | Select-Object -First 1)
+    Write-Host "  [ok] tables  $($winTables.Count) Windows rocBLAS table(s) from $srcTablesDir (lib=$stagedLib, 0 dup keys)" -ForegroundColor Green
 
     # 3. Deduplicated TheRock runtime DLLs + Tensile library + .kpack + .info + version header
     $trBin = Join-Path $TheRockRoot "bin"
@@ -176,6 +215,12 @@ try {
     # 5. Read pin metadata & rocBLAS version
     $gitCommit = ""
     try { $gitCommit = (& git -C $RepoRoot rev-parse HEAD 2>$null).Trim() } catch {}
+    try {
+        $dirty = @(& git -C $RepoRoot status --porcelain --untracked-files=no 2>$null)
+        if ($dirty.Count -gt 0) {
+            Write-Warning "Packaging from a dirty git worktree ($($dirty.Count) modified tracked file(s))."
+        }
+    } catch {}
     $therockPin = $null
     $lockPath = Join-Path $RepoRoot "therock.lock.json"
     if (Test-Path $lockPath) {

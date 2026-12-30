@@ -29,8 +29,7 @@
 
 #if defined(STRATA_USE_HIP)
 #include "strata/core/rocblas_lib_hash.hpp"
-#include "strata/kernels/rdna2_sdot4_128t_hsaco.hpp"
-#include "strata/kernels/rdna2_sdot4_hsaco.hpp"
+#include "strata/kernels/rdna2_sdot4_hsacos.hpp"
 #include "../../../engine/src/prefill/rocblas_tuning.hpp"
 #define ROCBLAS_BETA_FEATURES_API
 #include <rocblas/rocblas.h>
@@ -52,7 +51,6 @@ namespace nemochonk {
 
 namespace wide_hc = strata::residual::wide_hc;
 #if defined(STRATA_USE_HIP)
-#include "nemochonk_w8_sdot4_32_hsaco.hpp"
 #include "nemochonk_sdot8_pad_hsaco.hpp"
 #endif
 

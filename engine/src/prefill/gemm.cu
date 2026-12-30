@@ -171,6 +171,34 @@ void gemm_set_f16_range(bool on) {
     (void) on;
 #endif
 }
+namespace {
+#if defined(__HIPCC__) && defined(_WIN32)
+thread_local bool g_warm_probe = false;
+thread_local std::string g_warm_probe_err;
+#endif
+}  // namespace
+
+void gemm_set_warm_probe(bool on) noexcept {
+#if defined(__HIPCC__) && defined(_WIN32)
+    g_warm_probe = on;
+    if (on) g_warm_probe_err.clear();
+#else
+    (void) on;
+#endif
+}
+
+bool gemm_take_warm_error(std::string& out) {
+#if defined(__HIPCC__) && defined(_WIN32)
+    if (g_warm_probe_err.empty()) return false;
+    out = std::move(g_warm_probe_err);
+    g_warm_probe_err.clear();
+    return true;
+#else
+    (void) out;
+    return false;
+#endif
+}
+
 bool gemm_f16_range_read(float max_abs[2], unsigned long long over[2], bool reset) {
 #if defined(__HIPCC__)
     unsigned bits[2] = {0, 0}; unsigned long long o[2] = {0, 0};
@@ -192,6 +220,14 @@ namespace {
 
 void ck(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS) {
+#if defined(__HIPCC__) && defined(_WIN32)
+        if (g_warm_probe) {
+            if (g_warm_probe_err.empty())
+                g_warm_probe_err = std::string(what) + ": cuBLAS status " + std::to_string((int) s);
+            (void) hipGetLastError();
+            return;
+        }
+#endif
         std::fprintf(stderr, "prefill gemm: %s: cuBLAS status %d\n", what, (int) s);
         std::exit(1);
     }
@@ -206,6 +242,11 @@ void ck(cublasStatus_t s, const char* what) {
 void absorb_hipblas_sticky(const char* what) {
     const hipError_t sticky = hipGetLastError();
     if (sticky == hipSuccess || sticky == hipErrorInvalidValue) return;
+    if (g_warm_probe) {
+        if (g_warm_probe_err.empty())
+            g_warm_probe_err = std::string(what) + " left " + hipGetErrorString(sticky);
+        return;
+    }
     std::fprintf(stderr, "prefill gemm: %s left %s\n", what, hipGetErrorString(sticky));
     std::exit(1);
 }
@@ -1648,16 +1689,22 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         if (sdot4_kb > 0 && beta == 0.0f && (ldx == 0 || ldx == K) &&
             T >= sdot4_min_t && N >= 256 && K >= 512 && (K % sdot4_kb) == 0 &&
             strata::kernels::rdna2_sdot4_dense_supported(ggml_type)) {
-            static bool arch_checked = false, arch_ok = false;
-            if (!arch_checked) {
-                arch_checked = true;
-                int dev = 0;
+            constexpr int kMaxSdot4Devices = strata::primitives::rdna2_w8_sdot4::kMaxDevices;
+            static std::atomic<bool> arch_checked[kMaxSdot4Devices]{};
+            static std::atomic<bool> arch_ok[kMaxSdot4Devices]{};
+            int dev = 0;
+            const bool have_dev = hipGetDevice(&dev) == hipSuccess && dev >= 0 && dev < kMaxSdot4Devices;
+            if (have_dev && !arch_checked[dev].load(std::memory_order_acquire)) {
                 hipDeviceProp_t prop{};
-                if (hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess) {
-                    arch_ok = strata::kernels::gfx_arch_is_discrete_rdna2(prop.gcnArchName);
+                if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
+                    arch_ok[dev].store(
+                        strata::kernels::rdna2_sdot4_dense_arch_supported(prop.gcnArchName),
+                        std::memory_order_release);
                 }
+                arch_checked[dev].store(true, std::memory_order_release);
             }
-            if (arch_ok) {
+            const bool use_sdot4 = have_dev && arch_ok[dev].load(std::memory_order_acquire);
+            if (use_sdot4) {
                 const int64_t ldy_eff = ldy > 0 ? ldy : N;
                 if (strata::kernels::rdna2_sdot4_dense_gemm(
                         ggml_type, X, W_blocks, Y, T, N, K, ldy_eff,

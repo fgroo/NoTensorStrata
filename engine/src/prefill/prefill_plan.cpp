@@ -288,7 +288,7 @@ const MmqPlan& mmq_plan() {
                 (void) dense_mmq_said;
             }
             std::string sw;
-            for (const std::string& k : own_only_switches()) sw += (sw.empty() ? "" : " ") + k;
+            for (const std::string& k : own_only_recorded()) sw += (sw.empty() ? "" : " ") + k;
             if (mf) strata::core::manifest::instance().path("prefill", "own-only-build", true,
                 "this engine was built without llama.cpp's MMQ prompt kernels",
                 "switches on by default here (a switch you set is kept): " + (sw.empty() ? std::string("none") : sw));
