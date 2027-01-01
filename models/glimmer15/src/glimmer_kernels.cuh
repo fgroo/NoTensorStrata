@@ -883,6 +883,462 @@ __global__ void k_gqa_attention_q8_split_s2(
     out[(static_cast<size_t>(row) * n_head + h) * head_dim + d] = v * inv_denom;
 }
 
+// ---- Wave32 8-keys-parallel Full-FP32 GQA FlashAttention (head_dim=128, n_head=32, n_kv=2) ----
+// Each warp processes 8 keys in parallel (lane_d = lane&3 owns 32 dims -> only 2 DPP shuffles per QK dot
+// vs 5 shuffles/4 FMAs in scalar layout; 8x fewer exp2f calls; bank-conflict-free +8 half LDS stride;
+// 100% full FP32 Q/softmax/O -> relL1 ~2e-7 vs scalar reference, 0 spills on gfx1030).
+// Verified on RX 6800: Prefill T=1024 2.11x (-119ms), Verify T=16 2.08x-2.13x (-5.4..-14.1ms/rnd),
+// Solo T=1 2.23x-2.52x (-1.6..-2.4ms/tok), DFlash T=16 2.78x (-0.85ms/rnd).
+#if defined(__HIP_PLATFORM_AMD__)
+__device__ __forceinline__ float gqa_w32_sum4(float v) {
+    v += glimmer_shfl_xor(v, 1);
+    v += glimmer_shfl_xor(v, 2);
+    return v;
+}
+__device__ __forceinline__ float gqa_w32_max8_k(float v) {
+    v = fmaxf(v, glimmer_shfl_xor(v, 4));
+    v = fmaxf(v, glimmer_shfl_xor(v, 8));
+    v = fmaxf(v, glimmer_shfl_xor(v, 16));
+    return v;
+}
+__device__ __forceinline__ float gqa_w32_sum8_k(float v) {
+    v += glimmer_shfl_xor(v, 4);
+    v += glimmer_shfl_xor(v, 8);
+    v += glimmer_shfl_xor(v, 16);
+    return v;
+}
+
+__global__ void __launch_bounds__(256, 1) k_gqa_flash_prefill_w32(
+    const float* __restrict__ q,
+    const __half* __restrict__ cache_k, const __half* __restrict__ cache_v,
+    float* __restrict__ out,
+    const int* __restrict__ d_pos, int T, int n_head, int n_kv, int head_dim,
+    int sw_win, float scale,
+    const __half* __restrict__ cache_k_host = nullptr,
+    const __half* __restrict__ cache_v_host = nullptr,
+    int kv_res = 0) {
+    constexpr int RH = 2, RT = 4, HT = 4, KTK = 32;
+    constexpr int kWidth = 128, kLdsStride = 136, kSteps = KTK / 8;
+    constexpr float kLog2E = 1.4426950408889634074f;
+
+    const int pos0   = *d_pos;
+    const int tid    = static_cast<int>(threadIdx.x);
+    const int warp   = tid >> 5;
+    const int lane   = tid & 31;
+    const int lane_d = lane & 3;
+    const int lane_k = lane >> 2;
+
+    const int row_base = static_cast<int>(blockIdx.x) * RT;
+    const int h_groups = 16 / HT;
+    const int kv_h     = static_cast<int>(blockIdx.y) / h_groups;
+    const int h_blk    = (static_cast<int>(blockIdx.y) % h_groups) * HT;
+    const int h_base   = kv_h * 16 + h_blk;
+
+    const int warps_per_row = HT / RH;
+    const int row    = row_base + (warp / warps_per_row);
+    const int h_sub  = (warp % warps_per_row) * RH;
+    const bool row_ok = (row < T);
+
+    const float scale_l2e = scale * kLog2E;
+    float4 qv[RH][8], ov[RH][8];
+    float m_max[RH], l_sum[RH];
+
+#pragma unroll
+    for (int j = 0; j < RH; ++j) {
+        m_max[j] = -INFINITY;
+        l_sum[j] = 0.0f;
+        const float* qr = q + (static_cast<size_t>(row_ok ? row : 0) * n_head + (h_base + h_sub + j)) * kWidth + lane_d * 32;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            ov[j][i] = make_float4(0.f, 0.f, 0.f, 0.f);
+            if (row_ok) {
+                float4 t = *reinterpret_cast<const float4*>(qr + i * 4);
+                qv[j][i] = make_float4(t.x * scale_l2e, t.y * scale_l2e, t.z * scale_l2e, t.w * scale_l2e);
+            } else {
+                qv[j][i] = make_float4(0.f, 0.f, 0.f, 0.f);
+            }
+        }
+    }
+
+    const int q_pos    = pos0 + row;
+    const int my_k_end = q_pos + 1;
+    const int my_k_beg = (sw_win > 0 && my_k_end > sw_win) ? (my_k_end - sw_win) : 0;
+
+    const int tile_k_end = pos0 + min(T - 1, row_base + RT - 1) + 1;
+    const int min_q_pos  = pos0 + row_base + 1;
+    const int tile_k_beg = (sw_win > 0 && min_q_pos > sw_win) ? (min_q_pos - sw_win) : 0;
+
+    __shared__ __align__(16) __half s_k[KTK][kLdsStride];
+    __shared__ __align__(16) __half s_v[KTK][kLdsStride];
+    const size_t row_elems = static_cast<size_t>(n_kv) * kWidth;
+
+    for (int kt0 = tile_k_beg; kt0 < tile_k_end; kt0 += KTK) {
+        const int kt_len = min(KTK, tile_k_end - kt0);
+#pragma unroll
+        for (int sub = 0; sub < kSteps; ++sub) {
+            const int lt = sub * 8 + warp;
+            if (lt < kt_len) {
+                const int t_abs = kt0 + lt;
+                const int slot  = (sw_win > 0) ? (t_abs % sw_win) : t_abs;
+                const __half* kp = kv_slot_ptr_c(cache_k, cache_k_host, kv_res, slot, row_elems) + kv_h * kWidth + 4 * lane;
+                const __half* vp = kv_slot_ptr_c(cache_v, cache_v_host, kv_res, slot, row_elems) + kv_h * kWidth + 4 * lane;
+                *reinterpret_cast<uint2*>(&s_k[lt][4 * lane]) = *reinterpret_cast<const uint2*>(kp);
+                *reinterpret_cast<uint2*>(&s_v[lt][4 * lane]) = *reinterpret_cast<const uint2*>(vp);
+            }
+        }
+        __syncthreads();
+
+        if (row_ok && kt0 < my_k_end && kt0 + kt_len > my_k_beg) {
+            const bool full_valid = (kt_len == KTK && kt0 >= my_k_beg && kt0 + KTK <= my_k_end);
+            if (full_valid) {
+#pragma unroll 1
+                for (int step = 0; step < kSteps; ++step) {
+                    const int lt = step * 8 + lane_k;
+                    float dot[RH];
+#pragma unroll
+                    for (int j = 0; j < RH; ++j) dot[j] = 0.0f;
+                    const uint4* kp = reinterpret_cast<const uint4*>(&s_k[lt][lane_d * 32]);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) {
+                        const uint4 ku = kp[i];
+                        const float2 k0 = __half22float2(*reinterpret_cast<const __half2*>(&ku.x));
+                        const float2 k1 = __half22float2(*reinterpret_cast<const __half2*>(&ku.y));
+                        const float2 k2 = __half22float2(*reinterpret_cast<const __half2*>(&ku.z));
+                        const float2 k3 = __half22float2(*reinterpret_cast<const __half2*>(&ku.w));
+#pragma unroll
+                        for (int j = 0; j < RH; ++j) {
+                            dot[j] = fmaf(qv[j][2*i].x, k0.x, fmaf(qv[j][2*i].y, k0.y,
+                                     fmaf(qv[j][2*i].z, k1.x, fmaf(qv[j][2*i].w, k1.y, dot[j]))));
+                            dot[j] = fmaf(qv[j][2*i+1].x, k2.x, fmaf(qv[j][2*i+1].y, k2.y,
+                                     fmaf(qv[j][2*i+1].z, k3.x, fmaf(qv[j][2*i+1].w, k3.y, dot[j]))));
+                        }
+                    }
+                    float p[RH];
+#pragma unroll
+                    for (int j = 0; j < RH; ++j) {
+                        float s  = gqa_w32_sum4(dot[j]);
+                        float tm = gqa_w32_max8_k(s);
+                        float nm = fmaxf(m_max[j], tm);
+                        float corr = (m_max[j] > -INFINITY) ? exp2f(m_max[j] - nm) : 0.0f;
+                        l_sum[j] *= corr;
+#pragma unroll
+                        for (int i = 0; i < 8; ++i) {
+                            ov[j][i].x *= corr; ov[j][i].y *= corr; ov[j][i].z *= corr; ov[j][i].w *= corr;
+                        }
+                        m_max[j] = nm;
+                        p[j] = exp2f(s - nm);
+                        l_sum[j] += p[j];
+                    }
+                    const uint4* vp = reinterpret_cast<const uint4*>(&s_v[lt][lane_d * 32]);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) {
+                        const uint4 vu = vp[i];
+                        const float2 v0 = __half22float2(*reinterpret_cast<const __half2*>(&vu.x));
+                        const float2 v1 = __half22float2(*reinterpret_cast<const __half2*>(&vu.y));
+                        const float2 v2 = __half22float2(*reinterpret_cast<const __half2*>(&vu.z));
+                        const float2 v3 = __half22float2(*reinterpret_cast<const __half2*>(&vu.w));
+#pragma unroll
+                        for (int j = 0; j < RH; ++j) {
+                            ov[j][2*i].x   = fmaf(p[j], v0.x, ov[j][2*i].x);
+                            ov[j][2*i].y   = fmaf(p[j], v0.y, ov[j][2*i].y);
+                            ov[j][2*i].z   = fmaf(p[j], v1.x, ov[j][2*i].z);
+                            ov[j][2*i].w   = fmaf(p[j], v1.y, ov[j][2*i].w);
+                            ov[j][2*i+1].x = fmaf(p[j], v2.x, ov[j][2*i+1].x);
+                            ov[j][2*i+1].y = fmaf(p[j], v2.y, ov[j][2*i+1].y);
+                            ov[j][2*i+1].z = fmaf(p[j], v3.x, ov[j][2*i+1].z);
+                            ov[j][2*i+1].w = fmaf(p[j], v3.y, ov[j][2*i+1].w);
+                        }
+                    }
+                }
+            } else {
+                for (int step = 0; step < kSteps; ++step) {
+                    const int lt = step * 8 + lane_k;
+                    const int t_abs = kt0 + lt;
+                    const bool k_ok = (lt < kt_len && t_abs >= my_k_beg && t_abs < my_k_end);
+                    float dot[RH];
+#pragma unroll
+                    for (int j = 0; j < RH; ++j) dot[j] = 0.0f;
+                    if (k_ok) {
+                        const uint4* kp = reinterpret_cast<const uint4*>(&s_k[lt][lane_d * 32]);
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) {
+                            const uint4 ku = kp[i];
+                            const float2 k0 = __half22float2(*reinterpret_cast<const __half2*>(&ku.x));
+                            const float2 k1 = __half22float2(*reinterpret_cast<const __half2*>(&ku.y));
+                            const float2 k2 = __half22float2(*reinterpret_cast<const __half2*>(&ku.z));
+                            const float2 k3 = __half22float2(*reinterpret_cast<const __half2*>(&ku.w));
+#pragma unroll
+                            for (int j = 0; j < RH; ++j) {
+                                dot[j] = fmaf(qv[j][2*i].x, k0.x, fmaf(qv[j][2*i].y, k0.y,
+                                         fmaf(qv[j][2*i].z, k1.x, fmaf(qv[j][2*i].w, k1.y, dot[j]))));
+                                dot[j] = fmaf(qv[j][2*i+1].x, k2.x, fmaf(qv[j][2*i+1].y, k2.y,
+                                         fmaf(qv[j][2*i+1].z, k3.x, fmaf(qv[j][2*i+1].w, k3.y, dot[j]))));
+                            }
+                        }
+                    }
+                    float p[RH];
+#pragma unroll
+                    for (int j = 0; j < RH; ++j) {
+                        float s = k_ok ? gqa_w32_sum4(dot[j]) : -INFINITY;
+                        float tm = gqa_w32_max8_k(s);
+                        if (tm > -INFINITY) {
+                            float nm = fmaxf(m_max[j], tm);
+                            float corr = (m_max[j] > -INFINITY) ? exp2f(m_max[j] - nm) : 0.0f;
+                            l_sum[j] *= corr;
+#pragma unroll
+                            for (int i = 0; i < 8; ++i) {
+                                ov[j][i].x *= corr; ov[j][i].y *= corr; ov[j][i].z *= corr; ov[j][i].w *= corr;
+                            }
+                            m_max[j] = nm;
+                            p[j] = k_ok ? exp2f(s - nm) : 0.0f;
+                            l_sum[j] += p[j];
+                        } else {
+                            p[j] = 0.0f;
+                        }
+                    }
+                    if (k_ok) {
+                        const uint4* vp = reinterpret_cast<const uint4*>(&s_v[lt][lane_d * 32]);
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) {
+                            const uint4 vu = vp[i];
+                            const float2 v0 = __half22float2(*reinterpret_cast<const __half2*>(&vu.x));
+                            const float2 v1 = __half22float2(*reinterpret_cast<const __half2*>(&vu.y));
+                            const float2 v2 = __half22float2(*reinterpret_cast<const __half2*>(&vu.z));
+                            const float2 v3 = __half22float2(*reinterpret_cast<const __half2*>(&vu.w));
+#pragma unroll
+                            for (int j = 0; j < RH; ++j) {
+                                ov[j][2*i].x   = fmaf(p[j], v0.x, ov[j][2*i].x);
+                                ov[j][2*i].y   = fmaf(p[j], v0.y, ov[j][2*i].y);
+                                ov[j][2*i].z   = fmaf(p[j], v1.x, ov[j][2*i].z);
+                                ov[j][2*i].w   = fmaf(p[j], v1.y, ov[j][2*i].w);
+                                ov[j][2*i+1].x = fmaf(p[j], v2.x, ov[j][2*i+1].x);
+                                ov[j][2*i+1].y = fmaf(p[j], v2.y, ov[j][2*i+1].y);
+                                ov[j][2*i+1].z = fmaf(p[j], v3.x, ov[j][2*i+1].z);
+                                ov[j][2*i+1].w = fmaf(p[j], v3.y, ov[j][2*i+1].w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (row_ok) {
+#pragma unroll
+        for (int j = 0; j < RH; ++j) {
+            const float tot_l = gqa_w32_sum8_k(l_sum[j]);
+            const float inv_l = (tot_l > 0.0f) ? (1.0f / tot_l) : 0.0f;
+            float* out_r = out + (static_cast<size_t>(row) * n_head + (h_base + h_sub + j)) * kWidth + lane_d * 32;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                float x0 = gqa_w32_sum8_k(ov[j][i].x) * inv_l;
+                float x1 = gqa_w32_sum8_k(ov[j][i].y) * inv_l;
+                float x2 = gqa_w32_sum8_k(ov[j][i].z) * inv_l;
+                float x3 = gqa_w32_sum8_k(ov[j][i].w) * inv_l;
+                if (lane_k == 0) *reinterpret_cast<float4*>(out_r + i * 4) = make_float4(x0, x1, x2, x3);
+            }
+        }
+    }
+}
+
+template <int NW = 8, int KTP = 32>
+__global__ void __launch_bounds__(32 * NW, 1) k_gqa_attention_fp16_split_s1_w32(
+    const float* __restrict__ q,
+    const __half* __restrict__ cache_k, const __half* __restrict__ cache_v,
+    float* __restrict__ part_o, float* __restrict__ part_m, float* __restrict__ part_l,
+    const int* __restrict__ d_pos, int T, int n_head, int n_kv, int head_dim,
+    int sw_win, bool causal, float scale, int num_splits,
+    const __half* __restrict__ cache_k_host = nullptr,
+    const __half* __restrict__ cache_v_host = nullptr,
+    int kv_res = 0) {
+    constexpr int kWidth = 128, kLdsStride = 136, kSteps = KTP / 8;
+    constexpr float kLog2E = 1.4426950408889634074f;
+    constexpr float kLn2   = 0.69314718055994530942f;
+
+    const int pos0   = *d_pos;
+    const int tid    = static_cast<int>(threadIdx.x);
+    const int warp   = tid >> 5;
+    const int lane   = tid & 31;
+    const int lane_d = lane & 3;
+    const int lane_k = lane >> 2;
+    const int group  = n_head / n_kv;
+    const int h_base = static_cast<int>(blockIdx.x) * NW;
+    const int kvh    = h_base / group;
+    const int h      = h_base + warp;
+    const int row    = static_cast<int>(blockIdx.y);
+    const int sp     = static_cast<int>(blockIdx.z);
+    if (row >= T) return;
+
+    const int end_p = causal ? (pos0 + row + 1) : pos0;
+    const int p0    = (sw_win > 0 && end_p > sw_win) ? (end_p - sw_win) : 0;
+    const int n_pos = max(0, end_p - p0);
+    const int chunk_sz = (n_pos + num_splits - 1) / num_splits;
+    const int sp_start = sp * chunk_sz;
+    const int sp_end   = min(sp_start + chunk_sz, n_pos);
+
+    const size_t ml_off = (static_cast<size_t>(row) * n_head + h) * num_splits + sp;
+    if (sp_start >= sp_end) {
+        if (lane == 0) {
+            part_m[ml_off] = -INFINITY;
+            part_l[ml_off] = 0.0f;
+        }
+        return;
+    }
+
+    const float scale_l2e = scale * kLog2E;
+    float4 qv[8], ov[8];
+    float m_max = -INFINITY, l_sum = 0.0f;
+    const float* qr = q + (static_cast<size_t>(row) * n_head + h) * kWidth + lane_d * 32;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        ov[i] = make_float4(0.f, 0.f, 0.f, 0.f);
+        float4 t = *reinterpret_cast<const float4*>(qr + i * 4);
+        qv[i] = make_float4(t.x * scale_l2e, t.y * scale_l2e, t.z * scale_l2e, t.w * scale_l2e);
+    }
+
+    __shared__ __align__(16) __half s_k[KTP][kLdsStride];
+    __shared__ __align__(16) __half s_v[KTP][kLdsStride];
+    const size_t row_elems = static_cast<size_t>(n_kv) * kWidth;
+
+    for (int p_base = sp_start; p_base < sp_end; p_base += KTP) {
+        const int tile_n = min(KTP, sp_end - p_base);
+#pragma unroll
+        for (int tp = warp; tp < KTP; tp += NW) {
+            if (tp < tile_n) {
+                const int abs_k = p0 + p_base + tp;
+                const int c = (sw_win > 0) ? (abs_k % sw_win) : abs_k;
+                const __half* kp = kv_slot_ptr_c(cache_k, cache_k_host, kv_res, c, row_elems) + kvh * kWidth + 4 * lane;
+                const __half* vp = kv_slot_ptr_c(cache_v, cache_v_host, kv_res, c, row_elems) + kvh * kWidth + 4 * lane;
+                *reinterpret_cast<uint2*>(&s_k[tp][4 * lane]) = *reinterpret_cast<const uint2*>(kp);
+                *reinterpret_cast<uint2*>(&s_v[tp][4 * lane]) = *reinterpret_cast<const uint2*>(vp);
+            }
+        }
+        __syncthreads();
+
+        if (tile_n == KTP) {
+#pragma unroll 1
+            for (int step = 0; step < kSteps; ++step) {
+                const int tp = step * 8 + lane_k;
+                float dot = 0.0f;
+                const uint4* kp = reinterpret_cast<const uint4*>(&s_k[tp][lane_d * 32]);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const uint4 ku = kp[i];
+                    const float2 k0 = __half22float2(*reinterpret_cast<const __half2*>(&ku.x));
+                    const float2 k1 = __half22float2(*reinterpret_cast<const __half2*>(&ku.y));
+                    const float2 k2 = __half22float2(*reinterpret_cast<const __half2*>(&ku.z));
+                    const float2 k3 = __half22float2(*reinterpret_cast<const __half2*>(&ku.w));
+                    dot = fmaf(qv[2*i].x, k0.x, fmaf(qv[2*i].y, k0.y,
+                          fmaf(qv[2*i].z, k1.x, fmaf(qv[2*i].w, k1.y, dot))));
+                    dot = fmaf(qv[2*i+1].x, k2.x, fmaf(qv[2*i+1].y, k2.y,
+                          fmaf(qv[2*i+1].z, k3.x, fmaf(qv[2*i+1].w, k3.y, dot))));
+                }
+                const float s  = gqa_w32_sum4(dot);
+                const float tm = gqa_w32_max8_k(s);
+                const float nm = fmaxf(m_max, tm);
+                const float corr = (m_max > -INFINITY) ? exp2f(m_max - nm) : 0.0f;
+                l_sum *= corr;
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    ov[i].x *= corr; ov[i].y *= corr; ov[i].z *= corr; ov[i].w *= corr;
+                }
+                m_max = nm;
+                const float p = exp2f(s - nm);
+                l_sum += p;
+                const uint4* vp = reinterpret_cast<const uint4*>(&s_v[tp][lane_d * 32]);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const uint4 vu = vp[i];
+                    const float2 v0 = __half22float2(*reinterpret_cast<const __half2*>(&vu.x));
+                    const float2 v1 = __half22float2(*reinterpret_cast<const __half2*>(&vu.y));
+                    const float2 v2 = __half22float2(*reinterpret_cast<const __half2*>(&vu.z));
+                    const float2 v3 = __half22float2(*reinterpret_cast<const __half2*>(&vu.w));
+                    ov[2*i].x   = fmaf(p, v0.x, ov[2*i].x);
+                    ov[2*i].y   = fmaf(p, v0.y, ov[2*i].y);
+                    ov[2*i].z   = fmaf(p, v1.x, ov[2*i].z);
+                    ov[2*i].w   = fmaf(p, v1.y, ov[2*i].w);
+                    ov[2*i+1].x = fmaf(p, v2.x, ov[2*i+1].x);
+                    ov[2*i+1].y = fmaf(p, v2.y, ov[2*i+1].y);
+                    ov[2*i+1].z = fmaf(p, v3.x, ov[2*i+1].z);
+                    ov[2*i+1].w = fmaf(p, v3.y, ov[2*i+1].w);
+                }
+            }
+        } else {
+            for (int step = 0; step < kSteps; ++step) {
+                const int tp = step * 8 + lane_k;
+                const bool ok = (tp < tile_n);
+                float dot = 0.0f;
+                if (ok) {
+                    const uint4* kp = reinterpret_cast<const uint4*>(&s_k[tp][lane_d * 32]);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) {
+                        const uint4 ku = kp[i];
+                        const float2 k0 = __half22float2(*reinterpret_cast<const __half2*>(&ku.x));
+                        const float2 k1 = __half22float2(*reinterpret_cast<const __half2*>(&ku.y));
+                        const float2 k2 = __half22float2(*reinterpret_cast<const __half2*>(&ku.z));
+                        const float2 k3 = __half22float2(*reinterpret_cast<const __half2*>(&ku.w));
+                        dot = fmaf(qv[2*i].x, k0.x, fmaf(qv[2*i].y, k0.y,
+                              fmaf(qv[2*i].z, k1.x, fmaf(qv[2*i].w, k1.y, dot))));
+                        dot = fmaf(qv[2*i+1].x, k2.x, fmaf(qv[2*i+1].y, k2.y,
+                              fmaf(qv[2*i+1].z, k3.x, fmaf(qv[2*i+1].w, k3.y, dot))));
+                    }
+                }
+                const float s  = ok ? gqa_w32_sum4(dot) : -INFINITY;
+                const float tm = gqa_w32_max8_k(s);
+                if (tm > -INFINITY) {
+                    const float nm = fmaxf(m_max, tm);
+                    const float corr = (m_max > -INFINITY) ? exp2f(m_max - nm) : 0.0f;
+                    l_sum *= corr;
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        ov[i].x *= corr; ov[i].y *= corr; ov[i].z *= corr; ov[i].w *= corr;
+                    }
+                    m_max = nm;
+                    const float p = ok ? exp2f(s - nm) : 0.0f;
+                    l_sum += p;
+                    if (ok) {
+                        const uint4* vp = reinterpret_cast<const uint4*>(&s_v[tp][lane_d * 32]);
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) {
+                            const uint4 vu = vp[i];
+                            const float2 v0 = __half22float2(*reinterpret_cast<const __half2*>(&vu.x));
+                            const float2 v1 = __half22float2(*reinterpret_cast<const __half2*>(&vu.y));
+                            const float2 v2 = __half22float2(*reinterpret_cast<const __half2*>(&vu.z));
+                            const float2 v3 = __half22float2(*reinterpret_cast<const __half2*>(&vu.w));
+                            ov[2*i].x   = fmaf(p, v0.x, ov[2*i].x);
+                            ov[2*i].y   = fmaf(p, v0.y, ov[2*i].y);
+                            ov[2*i].z   = fmaf(p, v1.x, ov[2*i].z);
+                            ov[2*i].w   = fmaf(p, v1.y, ov[2*i].w);
+                            ov[2*i+1].x = fmaf(p, v2.x, ov[2*i+1].x);
+                            ov[2*i+1].y = fmaf(p, v2.y, ov[2*i+1].y);
+                            ov[2*i+1].z = fmaf(p, v3.x, ov[2*i+1].z);
+                            ov[2*i+1].w = fmaf(p, v3.y, ov[2*i+1].w);
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    const float tot_l = gqa_w32_sum8_k(l_sum);
+    if (lane == 0) {
+        part_m[ml_off] = (m_max > -INFINITY) ? (m_max * kLn2) : -INFINITY;
+        part_l[ml_off] = tot_l;
+    }
+    float* po = part_o + ml_off * kWidth + lane_d * 32;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        float x0 = gqa_w32_sum8_k(ov[i].x);
+        float x1 = gqa_w32_sum8_k(ov[i].y);
+        float x2 = gqa_w32_sum8_k(ov[i].z);
+        float x3 = gqa_w32_sum8_k(ov[i].w);
+        if (lane_k == 0) *reinterpret_cast<float4*>(po + i * 4) = make_float4(x0, x1, x2, x3);
+    }
+}
+#endif
+
 // Split-KV + GQA-16 FP16 attention (Stage 1). Reuses k_gqa_attention_q8_split_s2.
 __global__ void __launch_bounds__(256) k_gqa_attention_fp16_split_s1(
     const float* __restrict__ q,

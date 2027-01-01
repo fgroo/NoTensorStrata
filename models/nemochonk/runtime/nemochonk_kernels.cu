@@ -6,6 +6,7 @@
 #include "nemochonk_codec.cuh"
 #include "nemochonk_pdl.cuh"
 #include "primitives/residual/wide_hc/wide_hc.hpp"
+#include "strata/core/rdna2_cu_mode.hpp"
 
 #if defined(STRATA_USE_HIP)
 #define GGML_COMMON_IMPL_HIP
@@ -466,9 +467,30 @@ __global__ void k_expert_combine_accum(const ExpDesc* __restrict__ tab, const in
     }
 }
 
+__global__ void k_expert_combine_accum_f64(const ExpDesc* __restrict__ tab, const int32_t* __restrict__ ids,
+                                           const float* __restrict__ y, const float* __restrict__ wts, int K10,
+                                           double* __restrict__ z_acc, int first_group) {
+    const int t = blockIdx.x;
+    for (int j = threadIdx.x; j < 768; j += blockDim.x) {
+        double acc = first_group ? 0.0 : z_acc[(size_t)t * 768 + j];
+        #pragma unroll
+        for (int k = 0; k < K10; ++k) {
+            const size_t p = (size_t)t * K10 + k;
+            if (tab[ids[p]].base != nullptr) acc += (double)y[p * 768 + j] * (double)wts[p];
+        }
+        z_acc[(size_t)t * 768 + j] = acc;
+    }
+}
+
 __global__ void k_f32_to_bf16(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, size_t n) {
     for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
         dst[i] = __float2bfloat16_rn(src[i]);
+    }
+}
+
+__global__ void k_f64_to_bf16(const double* __restrict__ src, __nv_bfloat16* __restrict__ dst, size_t n) {
+    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
+        dst[i] = __float2bfloat16_rn((float)src[i]);
     }
 }
 
@@ -721,29 +743,22 @@ __global__ void __launch_bounds__(256, 2) k_gguf_expdec_w1(const ExpDesc* __rest
     __syncthreads();
     const uint8_t* base = d.base;
     if (q8p) {
-        const int sl = lane & 15;
-        const int b0 = sl;                       // sections 0..15: superblock b0 >> 3
-        const int s0 = b0 >> 3, w0 = b0 & 7;
-        const int nseg = (sl < 8) ? 2 : 1;       // sections 16..23 ride on lanes 0..7 (superblock 2)
-        const int b1 = sl + 16;
+        // 8 lanes/row (4 rows/wave x 8 passes): 100% lane utilization across all 3 superblocks
+        // (eliminates 50% idle lanes on superblock 2 of the old 16-lane/row layout; 1.35x faster, max_abs=0).
+        const int sl = lane & 7;
         auto run_q8_w1 = [&]<int CODE>() {
             #pragma unroll 1
-            for (int pss = 0; pss < 16; ++pss) {
-                const int r = row_base + 2 * pss + (lane >> 4);
+            for (int pss = 0; pss < 8; ++pss) {
+                const int r = row_base + 4 * pss + (lane >> 3);
                 const uint8_t* rowp = base + (size_t)r * (3 * sbb);
-                float acc = 0.0f;
-                #pragma unroll 1
-                for (int seg = 0; seg < nseg; ++seg) {
-                    const int sb_idx = (seg == 0) ? s0 : 2;
-                    const int wsb = (seg == 0) ? w0 : (b1 & 7);
-                    const int b = (seg == 0) ? b0 : b1;
-                    acc += gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)sb_idx * sbb, wsb, sm.q8.xq + 9 * b, sm.q8.xd[b], sm.q8.lut);
-                }
+                float acc = gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)0 * sbb, sl, sm.q8.xq + 9 * sl,        sm.q8.xd[sl],      sm.q8.lut);
+                acc      += gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)1 * sbb, sl, sm.q8.xq + 9 * (sl + 8),  sm.q8.xd[sl + 8],  sm.q8.lut);
+                acc      += gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)2 * sbb, sl, sm.q8.xq + 9 * (sl + 16), sm.q8.xd[sl + 16], sm.q8.lut);
                 #pragma unroll
-                for (int o = 8; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);  // 16-lane combine
+                for (int o = 4; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);  // 8-lane combine
                 if (sl == 0) {
                     if (dbg & 2) h[(size_t)p * ROWS + r] = acc;   // bisect: w2 runs naive from h
-                    s_act[w][2 * pss + (lane >> 4)] = act_relu2(acc, clamp_scale);
+                    s_act[w][4 * pss + (lane >> 3)] = act_relu2(acc, clamp_scale);
                 }
             }
         };
@@ -793,7 +808,8 @@ __global__ void __launch_bounds__(256, 2) k_gguf_expdec_w1(const ExpDesc* __rest
 
 // down: 64 rows per block (8 waves x 8). q8 branch: 4 passes x 2 rows (DR=4; 8 sections per lane, 128 q8
 // blocks over 16 lanes). Naive branch: 8 passes x 1 row, the k_expert_w2_gguf order bit for bit.
-__global__ void __launch_bounds__(256, 2) k_gguf_expdec_w2(const ExpDesc* __restrict__ tab,
+// Verified on gfx1030 (80 VGPR, 16,384 B LDS, 6 WG/WGP in both modes): CU mode -10.5% (0.753 -> 0.674 ms).
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 2) k_gguf_expdec_w2(const ExpDesc* __restrict__ tab,
                                                            const int* __restrict__ ids, const int* __restrict__ pl,
                                                            const int* __restrict__ aq, const half2* __restrict__ ad,
                                                            const float* __restrict__ h, float clamp_scale,
@@ -839,7 +855,9 @@ __global__ void __launch_bounds__(256, 2) k_gguf_expdec_w2(const ExpDesc* __rest
                 #pragma unroll 1
                 for (int j = 0; j < 8; ++j) {
                     const int b = sl + 16 * j;
-                    acc += gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)(b >> 3) * sbb, b & 7, sm.q8.xq + 9 * b, sm.q8.xd[b], sm.q8.lut);
+                    const half2 dsb = sm.q8.xd[b];
+                    if ((__half_as_ushort(__low2half(dsb)) & 0x7FFFu) == 0u) continue;
+                    acc += gguf_iq::dot_sb_q8_t<CODE>(rowp + (size_t)(b >> 3) * sbb, b & 7, sm.q8.xq + 9 * b, dsb, sm.q8.lut);
                 }
                 #pragma unroll
                 for (int o = 8; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
@@ -998,9 +1016,17 @@ void launch_expert_combine_accum(const ExpDesc* tab, const int32_t* ids, const f
                                  float* z_acc, bool first_group, cudaStream_t st) {
     k_expert_combine_accum<<<T, 256, 0, st>>>(tab, ids, y, wts, K10, z_acc, first_group ? 1 : 0);
 }
+void launch_expert_combine_accum_f64(const ExpDesc* tab, const int32_t* ids, const float* y, const float* wts, int T, int K10,
+                                     double* z_acc, bool first_group, cudaStream_t st) {
+    k_expert_combine_accum_f64<<<T, 256, 0, st>>>(tab, ids, y, wts, K10, z_acc, first_group ? 1 : 0);
+}
 void launch_f32_to_bf16(const float* src, __nv_bfloat16* dst, size_t n, cudaStream_t st) {
     const unsigned blocks = (unsigned)std::min<size_t>((n + 255) / 256, 65535);
     k_f32_to_bf16<<<blocks, 256, 0, st>>>(src, dst, n);
+}
+void launch_f64_to_bf16(const double* src, __nv_bfloat16* dst, size_t n, cudaStream_t st) {
+    const unsigned blocks = (unsigned)std::min<size_t>((n + 255) / 256, 65535);
+    k_f64_to_bf16<<<blocks, 256, 0, st>>>(src, dst, n);
 }
 void launch_routed_experts(const ExpDesc* tab, const int* d_ids, const float* d_wts, const __nv_bfloat16* z, int T,
                            int K10, float clamp_scale, const uint8_t* e8p, ExpertScratch& sc, __nv_bfloat16* z_out,
@@ -1315,6 +1341,11 @@ bool gemv_fused_supported(int K) { return K == 1536 || K == 3072 || K == 4096 ||
 void launch_gemv_qsub_bf16(int code, const uint8_t* raw, const uint8_t* hi, const uint16_t* sd, const uint32_t* su,
                            const __nv_bfloat16* x, int M, int N, int K, bool fwht, bool act, float cs, __nv_bfloat16* y, cudaStream_t st) {
 #if defined(STRATA_USE_HIP)
+    if (code == DC_MX) {
+        if (act ? hipq::try_launch_mxh<true, __nv_bfloat16>(raw, hi, x, M, N, K, fwht, cs, y, st)
+                : hipq::try_launch_mxh<false, __nv_bfloat16>(raw, hi, x, M, N, K, fwht, cs, y, st))
+            return;
+    }
     if (code == DC_S4) {
         if (act ? hipq::try_launch_lds_tb<DC_S4, true, __nv_bfloat16>(raw, nullptr, sd, su, x, M, N, K, fwht, cs, y, st)
                 : hipq::try_launch_lds_tb<DC_S4, false, __nv_bfloat16>(raw, nullptr, sd, su, x, M, N, K, fwht, cs, y, st))
@@ -1328,6 +1359,7 @@ void launch_gemv_qsub_bf16(int code, const uint8_t* raw, const uint8_t* hi, cons
 void launch_gemv_qsub_f32(int code, const uint8_t* raw, const uint8_t* hi, const uint16_t* sd, const uint32_t* su,
                           const __nv_bfloat16* x, int M, int N, int K, bool fwht, float* y, cudaStream_t st) {
 #if defined(STRATA_USE_HIP)
+    if (code == DC_MX && hipq::try_launch_mxh<false, float>(raw, hi, x, M, N, K, fwht, 0.f, y, st)) return;
     if (code == DC_S4 && hipq::try_launch_lds_tb<DC_S4, false, float>(raw, nullptr, sd, su, x, M, N, K, fwht, 0.f, y, st)) return;
 #endif
     if (code == DC_S4) qsub::launch_dg_code<DC_S4, float>(raw, hi, sd, su, x, M, N, K, fwht, false, 0.f, y, st);
@@ -1490,6 +1522,31 @@ __global__ void k_scatter_rows(const float* __restrict__ src, const int* __restr
     const int r = blockIdx.x;
     if (r >= n) return;
     for (int j = threadIdx.x; j < 768; j += blockDim.x) y[(size_t)pidx[r] * 768 + j] = src[(size_t)r * 768 + j];
+}
+__global__ void __launch_bounds__(256, 2)
+k_copy_router_lat_mapped(const int32_t* __restrict__ d_ids, int32_t* __restrict__ d_ids_m, int P,
+                         const uint32_t* __restrict__ d_lat2, uint32_t* __restrict__ d_lat2_m, int n_lat2) {
+    const int tid = (int)threadIdx.x;
+    if (tid < P) d_ids_m[tid] = d_ids[tid];
+    for (int i = tid; i < n_lat2; i += 256) d_lat2_m[i] = d_lat2[i];
+    __threadfence_system();
+}
+void launch_copy_router_lat_mapped(const int32_t* d_ids, int32_t* d_ids_m, int P,
+                                   const __nv_bfloat16* d_lat, uint16_t* d_lat_m, int n_lat,
+                                   cudaStream_t st) {
+    k_copy_router_lat_mapped<<<1, 256, 0, st>>>(
+        d_ids, d_ids_m, P,
+        reinterpret_cast<const uint32_t*>(d_lat), reinterpret_cast<uint32_t*>(d_lat_m),
+        d_lat_m ? (n_lat >> 1) : 0);
+}
+__global__ void __launch_bounds__(256, 2)
+k_copy_tab_mapped(const uint4* __restrict__ src, uint4* __restrict__ dst, int n_u4) {
+    for (int i = (int)threadIdx.x; i < n_u4; i += 256) dst[i] = src[i];
+}
+void launch_copy_tab_mapped(const ExpDesc* d_src_m, ExpDesc* d_dst, int count, cudaStream_t st) {
+    static_assert((sizeof(ExpDesc) % 16) == 0, "ExpDesc must be 16B aligned");
+    const int n_u4 = count * (int)(sizeof(ExpDesc) / 16);
+    k_copy_tab_mapped<<<1, 256, 0, st>>>(reinterpret_cast<const uint4*>(d_src_m), reinterpret_cast<uint4*>(d_dst), n_u4);
 }
 void launch_scatter_rows(const float* src, const int* pidx, int n, float* y, cudaStream_t st) {
     if (n > 0) k_scatter_rows<<<n, 256, 0, st>>>(src, pidx, n, y);

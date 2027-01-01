@@ -1168,8 +1168,9 @@ __global__ void __launch_bounds__(32) k_r2_prep_z_q32(
     emit_q32(v, zh_q8, zh_sc);
 }
 
+// Verified on gfx1030: CU mode -24.4% at GM=16 (49 VGPR, 18,688 B, 6/CU) and -15.7% at GM=32 (74 VGPR, 32,768 B, 4/CU).
 template <int GM>
-__global__ void __launch_bounds__(256, 2) k_expert_w1_r2_sdot4_km(
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 2) k_expert_w1_r2_sdot4_km(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ z_q8, const float* __restrict__ z_sc,
@@ -1290,10 +1291,10 @@ __global__ void __launch_bounds__(256, 2) k_expert_w1_r2_sdot4_km(
             // exact integer combine, d / 8 applied once
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
-                const uint2 b0 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][0]);
-                const uint2 b1 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][2]);
-                const uint2 b2 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][4]);
-                const uint2 b3 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][6]);
+                const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                const uint2 b0 = make_uint2(b01.x, b01.y), b1 = make_uint2(b01.z, b01.w);
+                const uint2 b2 = make_uint2(b23.x, b23.y), b3 = make_uint2(b23.z, b23.w);
                 const uint32_t pk = wsc[buf][tn * 4 + j];
                 const int n0 = (int)((pk >> 16) & 0xFFu), n1 = (int)(pk >> 24);
                 const float ds = 0.125f * gguf_iq::fp16_bits_to_f32((uint16_t)(pk & 0xFFFFu));
@@ -1308,17 +1309,17 @@ __global__ void __launch_bounds__(256, 2) k_expert_w1_r2_sdot4_km(
                         ch = __dp4a((int)b2.y, a1[mi].y, ch);
                         ch = __dp4a((int)b3.x, a1[mi].z, ch);
                         ch = __dp4a((int)b3.y, a1[mi].w, ch);
-                        acc[mi][j] = fmaf((float)(cl * n0 + ch * n1), xl[mi] * ds, acc[mi][j]);
+                        acc[mi][j] = fmaf((float)(__mul24(cl, n0) + __mul24(ch, n1)), xl[mi] * ds, acc[mi][j]);
                     }
                 }
             }
         } else {
             #pragma unroll
             for (int j = 0; j < 4; ++j) {
-                const uint2 b0 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][0]);
-                const uint2 b1 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][2]);
-                const uint2 b2 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][4]);
-                const uint2 b3 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][6]);
+                const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                const uint2 b0 = make_uint2(b01.x, b01.y), b1 = make_uint2(b01.z, b01.w);
+                const uint2 b2 = make_uint2(b23.x, b23.y), b3 = make_uint2(b23.z, b23.w);
                 const float wsj = __uint_as_float(wsc[buf][tn * 4 + j]);
                 #pragma unroll
                 for (int mi = 0; mi < TM_IT; ++mi) {
@@ -1350,8 +1351,10 @@ __global__ void __launch_bounds__(256, 2) k_expert_w1_r2_sdot4_km(
 #endif
 }
 
+// Verified on gfx1030: CU mode -4.6% at GM=16 (60 VGPR, 14,336 B, 8/CU) and -6.7% at GM=32 (84 VGPR, 23,040 B, 4/CU vs 5/WGP).
+// Note: 21 KiB xs-XOR + xw[8] compaction regressed both modes and was rejected.
 template <int GM>
-__global__ void __launch_bounds__(256, 2) k_expert_w2_r2_sdot4_km(
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 2) k_expert_w2_r2_sdot4_km(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ aq, const float* __restrict__ asc, const uint8_t* __restrict__ e8p,
@@ -1362,7 +1365,7 @@ __global__ void __launch_bounds__(256, 2) k_expert_w2_r2_sdot4_km(
     if (it >= *ng) return;
     alignas(16) __shared__ int8_t xs[GM][XLD];     // 8.4 KiB (GM=16) / 16.9 KiB (GM=32)
     __shared__ float xsc[GM][KT / 128];            // 256 B (GM=16) / 512 B (GM=32)
-    alignas(16) __shared__ uint32_t xw[2][64][10]; // 5.0 KiB double-buffered (23 KiB total at GM=32 -> 2 blk/CU!)
+    alignas(16) __shared__ uint32_t xw[2][64][12]; // 6.0 KiB double-buffered, 16B-aligned rows for ds_read_b128 (24 KiB total at GM=32 -> 2 blk/CU!)
     __shared__ uint32_t wsc[2][64];                // 512 B double-buffered (float bits / GGUF dual-scale word, see w1)
     const int cnt = wl_c[it], s0 = wl_s[it];
     const ExpDesc d = tab[wl_e[it]];
@@ -1461,10 +1464,10 @@ __global__ void __launch_bounds__(256, 2) k_expert_w2_r2_sdot4_km(
                 // IQ2_XS / IQ2_S two section scales (see k_expert_w1_r2_sdot4_km)
                 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    const uint2 b0 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][0]);
-                    const uint2 b1 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][2]);
-                    const uint2 b2 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][4]);
-                    const uint2 b3 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][6]);
+                    const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                    const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                    const uint2 b0 = make_uint2(b01.x, b01.y), b1 = make_uint2(b01.z, b01.w);
+                    const uint2 b2 = make_uint2(b23.x, b23.y), b3 = make_uint2(b23.z, b23.w);
                     const uint32_t pk = wsc[buf][tn * 4 + j];
                     const int n0 = (int)((pk >> 16) & 0xFFu), n1 = (int)(pk >> 24);
                     const float ds = 0.125f * gguf_iq::fp16_bits_to_f32((uint16_t)(pk & 0xFFFFu));
@@ -1479,17 +1482,17 @@ __global__ void __launch_bounds__(256, 2) k_expert_w2_r2_sdot4_km(
                             ch = __dp4a((int)b2.y, a1[mi].y, ch);
                             ch = __dp4a((int)b3.x, a1[mi].z, ch);
                             ch = __dp4a((int)b3.y, a1[mi].w, ch);
-                            acc[mi][j] = fmaf((float)(cl * n0 + ch * n1), xl[mi] * ds, acc[mi][j]);
+                            acc[mi][j] = fmaf((float)(__mul24(cl, n0) + __mul24(ch, n1)), xl[mi] * ds, acc[mi][j]);
                         }
                     }
                 }
             } else {
                 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
-                    const uint2 b0 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][0]);
-                    const uint2 b1 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][2]);
-                    const uint2 b2 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][4]);
-                    const uint2 b3 = *reinterpret_cast<const uint2*>(&xw[buf][tn * 4 + j][6]);
+                    const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                    const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                    const uint2 b0 = make_uint2(b01.x, b01.y), b1 = make_uint2(b01.z, b01.w);
+                    const uint2 b2 = make_uint2(b23.x, b23.y), b3 = make_uint2(b23.z, b23.w);
                     const float wsj = __uint_as_float(wsc[buf][tn * 4 + j]);
                     #pragma unroll
                     for (int mi = 0; mi < TM_IT; ++mi) {
@@ -1615,8 +1618,323 @@ __global__ void k_group_pairs_r2_mx4b(
     }
 }
 
+// Dedicated software-pipelined GGUF IQ RDNA2 K-major 64x16/64x32 grouped expert sdot4 kernels.
+// Strips DC_MX/DC_E8P/DC_S3 dead paths, hoists superblock base pointer and fp16 scale d (1x per 256 weights),
+// overlaps next-k32 global weight loads with current sdot4 compute, uses 2x ds_read_b128 on xw + __mul24.
+// Bit-exact (bit_diffs == 0) to k_expert_w1/w2_r2_sdot4_km across all 5 GGUF IQ codecs.
+template <int GM>
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 2) k_expert_w1_r2_gguf_km(
+    const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
+    const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
+    const int8_t* __restrict__ z_q8, const float* __restrict__ z_sc,
+    const int8_t* __restrict__ zh_q8, const float* __restrict__ zh_sc,
+    int K10, float* __restrict__ h) {
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
+    constexpr int ROWS = 4096, COLS = 768, TM_IT = GM / 16, XLD = COLS + 16;
+    const int it = (int)blockIdx.y;
+    if (it >= *ng) return;
+    alignas(16) __shared__ int8_t xs[GM][XLD];
+    __shared__ float xsc[GM][COLS / 32];
+    alignas(16) __shared__ uint32_t xw[2][64][8];
+    __shared__ uint32_t wsc[2][64];
+    const int cnt = wl_c[it], s0 = wl_s[it];
+    const ExpDesc d = tab[wl_e[it]];
+    const int tid = (int)threadIdx.x;
+    const int code = d.c1;
+    const bool gguf_dual = gguf_iq::gguf_dual_scale(code);
+    const size_t sbb = (size_t)gguf_iq::gguf_sb_bytes(code);
+
+    const int8_t* __restrict__ zq_src = (d.flags & 1) ? zh_q8 : z_q8;
+    const float* __restrict__ zs_src = (d.flags & 1) ? zh_sc : z_sc;
+    const int n_q16 = cnt * 48;
+    for (int i = tid; i < n_q16; i += 256) {
+        const int q = (int)(((uint32_t)i * 43691u) >> 21);
+        const int c16 = i - q * 48;
+        const int tok = order[s0 + q] / K10;
+        *reinterpret_cast<uint4*>(&xs[q][c16 * 16]) =
+            *reinterpret_cast<const uint4*>(zq_src + (size_t)tok * COLS + c16 * 16);
+    }
+    const int n_qs = cnt * 24;
+    for (int i = tid; i < n_qs; i += 256) {
+        const int q = (int)(((uint32_t)i * 43691u) >> 20);
+        const int c1 = i - q * 24;
+        const int tok = order[s0 + q] / K10;
+        xsc[q][c1] = zs_src[(size_t)tok * 24 + c1];
+    }
+
+    const int r0 = (int)blockIdx.x * 64;
+    const int tm = tid & 15, tn = tid >> 4, lr = tid >> 2, lc = tid & 3;
+    const uint8_t* row_sb = d.base + (size_t)(r0 + lr) * (COLS >> 8) * sbb;
+
+    float acc[TM_IT][4];
+    #pragma unroll
+    for (int mi = 0; mi < TM_IT; ++mi)
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) acc[mi][j] = 0.f;
+
+    // 3 superblocks (768 weights = 24 sections of 32)
+    uint16_t dh_cur = (lc == 0) ? gguf_iq::ld_u16_fast(row_sb) : 0u;
+    float d_cur = (lc == 0) ? gguf_iq::fp16_bits_to_f32(dh_cur) : 0.f;
+    gguf_iq::GgufRawChunk rc_cur = gguf_iq::gguf_load_raw_chunk(code, row_sb, 0, lc);
+    {
+        uint32_t w0, w1, wsb;
+        gguf_iq::gguf_decode_raw_chunk(code, rc_cur, dh_cur, d_cur, 0, lc, w0, w1, wsb);
+        xw[0][lr][lc * 2 + 0] = w0;
+        xw[0][lr][lc * 2 + 1] = w1;
+        if (lc == 0) wsc[0][lr] = wsb;
+    }
+    __syncthreads();
+
+    #pragma unroll 1
+    for (int step = 0; step < 24; ++step) {
+        const int buf = step & 1;
+        const int k32 = step * 32;
+        uint16_t dh_nxt = dh_cur;
+        float d_nxt = d_cur;
+        gguf_iq::GgufRawChunk rc_nxt{0u, 0u};
+        if (step + 1 < 24) {
+            const int ns = step + 1;
+            const uint8_t* nsb = row_sb + (size_t)(ns >> 3) * sbb;
+            const int nib = ns & 7;
+            if (nib == 0 && lc == 0) {
+                dh_nxt = gguf_iq::ld_u16_fast(nsb);
+                d_nxt = gguf_iq::fp16_bits_to_f32(dh_nxt);
+            }
+            rc_nxt = gguf_iq::gguf_load_raw_chunk(code, nsb, nib, lc);
+        }
+
+        float xl[TM_IT];
+        int4 a0[TM_IT], a1[TM_IT];
+        #pragma unroll
+        for (int mi = 0; mi < TM_IT; ++mi) {
+            const int m = mi * 16 + tm;
+            if (m < cnt) {
+                xl[mi] = xsc[m][step];
+                a0[mi] = *reinterpret_cast<const int4*>(&xs[m][k32 + 0]);
+                a1[mi] = *reinterpret_cast<const int4*>(&xs[m][k32 + 16]);
+            }
+        }
+        if (gguf_dual) {
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                const uint32_t pk = wsc[buf][tn * 4 + j];
+                const int n0 = (int)((pk >> 16) & 0xFFu), n1 = (int)(pk >> 24);
+                const float ds = 0.125f * gguf_iq::fp16_bits_to_f32((uint16_t)(pk & 0xFFFFu));
+                #pragma unroll
+                for (int mi = 0; mi < TM_IT; ++mi) {
+                    if (mi * 16 + tm < cnt) {
+                        int cl = __dp4a((int)b01.x, a0[mi].x, 0);
+                        cl = __dp4a((int)b01.y, a0[mi].y, cl);
+                        cl = __dp4a((int)b01.z, a0[mi].z, cl);
+                        cl = __dp4a((int)b01.w, a0[mi].w, cl);
+                        int ch = __dp4a((int)b23.x, a1[mi].x, 0);
+                        ch = __dp4a((int)b23.y, a1[mi].y, ch);
+                        ch = __dp4a((int)b23.z, a1[mi].z, ch);
+                        ch = __dp4a((int)b23.w, a1[mi].w, ch);
+                        acc[mi][j] = fmaf((float)(__mul24(cl, n0) + __mul24(ch, n1)), xl[mi] * ds, acc[mi][j]);
+                    }
+                }
+            }
+        } else {
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                const float wsj = __uint_as_float(wsc[buf][tn * 4 + j]);
+                #pragma unroll
+                for (int mi = 0; mi < TM_IT; ++mi) {
+                    if (mi * 16 + tm < cnt) {
+                        int ci = __dp4a((int)b01.x, a0[mi].x, 0);
+                        ci = __dp4a((int)b01.y, a0[mi].y, ci);
+                        ci = __dp4a((int)b01.z, a0[mi].z, ci);
+                        ci = __dp4a((int)b01.w, a0[mi].w, ci);
+                        ci = __dp4a((int)b23.x, a1[mi].x, ci);
+                        ci = __dp4a((int)b23.y, a1[mi].y, ci);
+                        ci = __dp4a((int)b23.z, a1[mi].z, ci);
+                        ci = __dp4a((int)b23.w, a1[mi].w, ci);
+                        acc[mi][j] = fmaf((float)ci, xl[mi] * wsj, acc[mi][j]);
+                    }
+                }
+            }
+        }
+        if (step + 1 < 24) {
+            const int nbuf = buf ^ 1;
+            uint32_t w0, w1, wsb;
+            gguf_iq::gguf_decode_raw_chunk(code, rc_nxt, dh_nxt, d_nxt, (step + 1) & 7, lc, w0, w1, wsb);
+            xw[nbuf][lr][lc * 2 + 0] = w0;
+            xw[nbuf][lr][lc * 2 + 1] = w1;
+            if (lc == 0) wsc[nbuf][lr] = wsb;
+            dh_cur = dh_nxt;
+            d_cur = d_nxt;
+            __syncthreads();
+        }
+    }
+
+    #pragma unroll
+    for (int mi = 0; mi < TM_IT; ++mi) {
+        const int m = mi * 16 + tm;
+        if (m < cnt) {
+            const int p = order[s0 + m];
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) h[(size_t)p * ROWS + r0 + tn * 4 + j] = acc[mi][j];
+        }
+    }
+#endif
+}
+
+template <int GM>
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 2) k_expert_w2_r2_gguf_km(
+    const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
+    const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
+    const int8_t* __restrict__ aq, const float* __restrict__ asc, float* __restrict__ y) {
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
+    constexpr int ROWS = 768, COLS = 4096, KT = 512, TM_IT = GM / 16, XLD = KT + 16;
+    const int it = (int)blockIdx.y;
+    if (it >= *ng) return;
+    alignas(16) __shared__ int8_t xs[GM][XLD];
+    __shared__ float xsc[GM][KT / 128];
+    alignas(16) __shared__ uint32_t xw[2][64][12];
+    __shared__ uint32_t wsc[2][64];
+    const int cnt = wl_c[it], s0 = wl_s[it];
+    const ExpDesc d = tab[wl_e[it]];
+    const int tid = (int)threadIdx.x;
+    const int code = d.c2;
+    const bool gguf_dual = gguf_iq::gguf_dual_scale(code);
+    const size_t sbb = (size_t)gguf_iq::gguf_sb_bytes(code);
+    const int r0 = (int)blockIdx.x * 64;
+    const int tm = tid & 15, tn = tid >> 4, lr = tid >> 2, lc = tid & 3;
+    const uint8_t* row_sb = (d.base + d.w2off) + (size_t)(r0 + lr) * (COLS >> 8) * sbb;
+
+    float acc[TM_IT][4];
+    #pragma unroll
+    for (int mi = 0; mi < TM_IT; ++mi)
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) acc[mi][j] = 0.f;
+
+    #pragma unroll 1
+    for (int kt = 0; kt < COLS / KT; ++kt) {
+        for (int i = tid; i < GM * (KT / 16); i += 256) {
+            const int q = i >> 5, c16 = i & 31;
+            uint4 v = make_uint4(0u, 0u, 0u, 0u);
+            if (q < cnt) v = *reinterpret_cast<const uint4*>(aq + (size_t)order[s0 + q] * COLS + kt * KT + c16 * 16);
+            *reinterpret_cast<uint4*>(&xs[q][c16 * 16]) = v;
+        }
+        for (int i = tid; i < GM * (KT / 128); i += 256) {
+            const int q = i >> 2, c4 = i & 3;
+            xsc[q][c4] = (q < cnt) ? asc[(size_t)order[s0 + q] * 32 + kt * 4 + c4] : 0.f;
+        }
+
+        const uint8_t* sb0 = row_sb + (size_t)(kt * 2) * sbb;
+        const uint8_t* sb1 = sb0 + sbb;
+        uint16_t dh0 = (lc == 0) ? gguf_iq::ld_u16_fast(sb0) : 0u;
+        uint16_t dh1 = (lc == 0) ? gguf_iq::ld_u16_fast(sb1) : 0u;
+        float d0 = (lc == 0) ? gguf_iq::fp16_bits_to_f32(dh0) : 0.f;
+        float d1 = (lc == 0) ? gguf_iq::fp16_bits_to_f32(dh1) : 0.f;
+        {
+            const gguf_iq::GgufRawChunk rc0 = gguf_iq::gguf_load_raw_chunk(code, sb0, 0, lc);
+            uint32_t w0, w1, wsb;
+            gguf_iq::gguf_decode_raw_chunk(code, rc0, dh0, d0, 0, lc, w0, w1, wsb);
+            xw[0][lr][lc * 2 + 0] = w0;
+            xw[0][lr][lc * 2 + 1] = w1;
+            if (lc == 0) wsc[0][lr] = wsb;
+        }
+        __syncthreads();
+
+        #pragma unroll 1
+        for (int step = 0; step < 16; ++step) {
+            const int buf = step & 1;
+            const int lk32 = step * 32;
+            gguf_iq::GgufRawChunk rc_nxt{0u, 0u};
+            if (step + 1 < 16) {
+                const int ns = step + 1;
+                rc_nxt = gguf_iq::gguf_load_raw_chunk(code, (ns < 8) ? sb0 : sb1, ns & 7, lc);
+            }
+
+            float xl[TM_IT];
+            int4 a0[TM_IT], a1[TM_IT];
+            #pragma unroll
+            for (int mi = 0; mi < TM_IT; ++mi) {
+                const int m = mi * 16 + tm;
+                if (m < cnt) {
+                    xl[mi] = xsc[m][lk32 >> 7];
+                    a0[mi] = *reinterpret_cast<const int4*>(&xs[m][lk32 + 0]);
+                    a1[mi] = *reinterpret_cast<const int4*>(&xs[m][lk32 + 16]);
+                }
+            }
+            if (gguf_dual) {
+                #pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                    const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                    const uint32_t pk = wsc[buf][tn * 4 + j];
+                    const int n0 = (int)((pk >> 16) & 0xFFu), n1 = (int)(pk >> 24);
+                    const float ds = 0.125f * gguf_iq::fp16_bits_to_f32((uint16_t)(pk & 0xFFFFu));
+                    #pragma unroll
+                    for (int mi = 0; mi < TM_IT; ++mi) {
+                        if (mi * 16 + tm < cnt) {
+                            int cl = __dp4a((int)b01.x, a0[mi].x, 0);
+                            cl = __dp4a((int)b01.y, a0[mi].y, cl);
+                            cl = __dp4a((int)b01.z, a0[mi].z, cl);
+                            cl = __dp4a((int)b01.w, a0[mi].w, cl);
+                            int ch = __dp4a((int)b23.x, a1[mi].x, 0);
+                            ch = __dp4a((int)b23.y, a1[mi].y, ch);
+                            ch = __dp4a((int)b23.z, a1[mi].z, ch);
+                            ch = __dp4a((int)b23.w, a1[mi].w, ch);
+                            acc[mi][j] = fmaf((float)(__mul24(cl, n0) + __mul24(ch, n1)), xl[mi] * ds, acc[mi][j]);
+                        }
+                    }
+                }
+            } else {
+                #pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const uint4 b01 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][0]);
+                    const uint4 b23 = *reinterpret_cast<const uint4*>(&xw[buf][tn * 4 + j][4]);
+                    const float wsj = __uint_as_float(wsc[buf][tn * 4 + j]);
+                    #pragma unroll
+                    for (int mi = 0; mi < TM_IT; ++mi) {
+                        if (mi * 16 + tm < cnt) {
+                            int ci = __dp4a((int)b01.x, a0[mi].x, 0);
+                            ci = __dp4a((int)b01.y, a0[mi].y, ci);
+                            ci = __dp4a((int)b01.z, a0[mi].z, ci);
+                            ci = __dp4a((int)b01.w, a0[mi].w, ci);
+                            ci = __dp4a((int)b23.x, a1[mi].x, ci);
+                            ci = __dp4a((int)b23.y, a1[mi].y, ci);
+                            ci = __dp4a((int)b23.z, a1[mi].z, ci);
+                            ci = __dp4a((int)b23.w, a1[mi].w, ci);
+                            acc[mi][j] = fmaf((float)ci, xl[mi] * wsj, acc[mi][j]);
+                        }
+                    }
+                }
+            }
+            if (step + 1 < 16) {
+                const int ns = step + 1;
+                const int nbuf = buf ^ 1;
+                uint32_t w0, w1, wsb;
+                gguf_iq::gguf_decode_raw_chunk(code, rc_nxt, (ns < 8) ? dh0 : dh1, (ns < 8) ? d0 : d1, ns & 7, lc, w0, w1, wsb);
+                xw[nbuf][lr][lc * 2 + 0] = w0;
+                xw[nbuf][lr][lc * 2 + 1] = w1;
+                if (lc == 0) wsc[nbuf][lr] = wsb;
+            }
+            __syncthreads();
+        }
+    }
+
+    #pragma unroll
+    for (int mi = 0; mi < TM_IT; ++mi) {
+        const int m = mi * 16 + tm;
+        if (m < cnt) {
+            const int p = order[s0 + m];
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) y[(size_t)p * ROWS + r0 + tn * 4 + j] = acc[mi][j];
+        }
+    }
+#endif
+}
+
 template <int ROWS, int COLS, int BM, int BN, int NT_R, int NT_M, int MIN_BLK, bool IS_W2, bool MX_ONLY>
-__global__ void __launch_bounds__(NT_R * NT_M, MIN_BLK) k_expert_r2_sdot4_km2(
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(NT_R * NT_M, MIN_BLK) k_expert_r2_sdot4_km2(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ z_q8, const float* __restrict__ z_sc,
@@ -1823,8 +2141,47 @@ __global__ void __launch_bounds__(NT_R * NT_M, MIN_BLK) k_expert_r2_sdot4_km2(
         }
         __syncthreads();
 
-        // 3) Outer-product compute (#pragma unroll 1 on bk -> zero VGPR spills!)
+        // 3) Outer-product compute: for 256-thr BN=32/64 tiles (NT_R==32, NT_M==8), use compact
+        //    single-step LDS loads + 4-row sub-tiling of ci (<=128 VGPRs, 2 blocks/CU, 0 spills, bit-exact).
         if (MX_ONLY || __builtin_expect(!gguf_dual, 1)) {
+            if constexpr (RM == 4 && (TM == 4 || TM == 8)) {
+                #pragma unroll 1
+                for (int bk = 0; bk < KB; ++bk) {
+                    float ws[4];
+                    #pragma unroll
+                    for (int r = 0; r < 4; ++r) ws[r] = __uint_as_float(wsc[bk][tn * 4 + r]);
+                    constexpr int M_HALVES = (TM == 8) ? 2 : 1;
+                    #pragma unroll 1
+                    for (int mh = 0; mh < M_HALVES; ++mh) {
+                        int ci[4][4];
+                        #pragma unroll
+                        for (int m = 0; m < 4; ++m)
+                            #pragma unroll
+                            for (int r = 0; r < 4; ++r) ci[m][r] = 0;
+                        #pragma unroll 1
+                        for (int kd = 0; kd < 8; ++kd) {
+                            const uint4 av = *reinterpret_cast<const uint4*>(&xw[bk * 8 + kd][tn * 4]);
+                            const uint4 bv = *reinterpret_cast<const uint4*>(&xs[bk * 8 + kd][tm * TM + mh * 4]);
+                            const int a[4] = {(int)av.x, (int)av.y, (int)av.z, (int)av.w};
+                            const int b[4] = {(int)bv.x, (int)bv.y, (int)bv.z, (int)bv.w};
+                            #pragma unroll
+                            for (int m = 0; m < 4; ++m)
+                                #pragma unroll
+                                for (int r = 0; r < 4; ++r) ci[m][r] = __dp4a(a[r], b[m], ci[m][r]);
+                        }
+                        #pragma unroll
+                        for (int m = 0; m < 4; ++m) {
+                            const float xl = xsc[IS_W2 ? 0 : bk][tm * TM + mh * 4 + m];
+                            #pragma unroll
+                            for (int r = 0; r < 4; ++r) {
+                                if constexpr (M_HALVES == 1) acc[m][r] = fmaf((float)ci[m][r], xl * ws[r], acc[m][r]);
+                                else if (mh == 0) acc[m][r] = fmaf((float)ci[m][r], xl * ws[r], acc[m][r]);
+                                else acc[4 + m][r] = fmaf((float)ci[m][r], xl * ws[r], acc[4 + m][r]);
+                            }
+                        }
+                    }
+                }
+            } else {
             #pragma unroll 1
             for (int bk = 0; bk < KB; ++bk) {
                 int ci[TM][RM];
@@ -1878,11 +2235,57 @@ __global__ void __launch_bounds__(NT_R * NT_M, MIN_BLK) k_expert_r2_sdot4_km2(
                     #pragma unroll
                     for (int r = 0; r < RM; ++r) acc[m][r] = fmaf((float)ci[m][r], xl[m] * ws[r], acc[m][r]);
             }
+            }
         }
         if constexpr (!MX_ONLY) {
         if (gguf_dual) {
-            // Dual-scale GGUF (IQ2_XS / IQ2_S): 2-half reuse of single ci[TM][RM] (zero VGPR spill at BN=64!)
+            // Dual-scale GGUF (IQ2_XS / IQ2_S): 2-half reuse + 4-row sub-tiling when TM==8 (<=128 VGPRs, 0 spills!)
             // half=0 -> kd {0,1,4,5} (weights 0..15, scale n0); half=1 -> kd {2,3,6,7} (weights 16..31, scale n1)
+            if constexpr (RM == 4 && TM == 8) {
+                #pragma unroll 1
+                for (int bk = 0; bk < KB; ++bk) {
+                    #pragma unroll 1
+                    for (int hf = 0; hf < 2; ++hf) {
+                        float ws[4];
+                        #pragma unroll
+                        for (int r = 0; r < 4; ++r) {
+                            const uint32_t pk = wsc[bk][tn * 4 + r];
+                            const int nl = (int)(hf == 0 ? ((pk >> 16) & 0xFFu) : (pk >> 24));
+                            ws[r] = (float)nl * (0.125f * gguf_iq::fp16_bits_to_f32((uint16_t)(pk & 0xFFFFu)));
+                        }
+                        #pragma unroll 1
+                        for (int mh = 0; mh < 2; ++mh) {
+                            int ci[4][4];
+                            #pragma unroll
+                            for (int m = 0; m < 4; ++m)
+                                #pragma unroll
+                                for (int r = 0; r < 4; ++r) ci[m][r] = 0;
+                            const int kds[4] = {hf * 2 + 0, hf * 2 + 1, hf * 2 + 4, hf * 2 + 5};
+                            #pragma unroll 1
+                            for (int ki = 0; ki < 4; ++ki) {
+                                const int kd = kds[ki];
+                                const uint4 av = *reinterpret_cast<const uint4*>(&xw[bk * 8 + kd][tn * 4]);
+                                const uint4 bv = *reinterpret_cast<const uint4*>(&xs[bk * 8 + kd][tm * 8 + mh * 4]);
+                                const int a[4] = {(int)av.x, (int)av.y, (int)av.z, (int)av.w};
+                                const int b[4] = {(int)bv.x, (int)bv.y, (int)bv.z, (int)bv.w};
+                                #pragma unroll
+                                for (int m = 0; m < 4; ++m)
+                                    #pragma unroll
+                                    for (int r = 0; r < 4; ++r) ci[m][r] = __dp4a(a[r], b[m], ci[m][r]);
+                            }
+                            #pragma unroll
+                            for (int m = 0; m < 4; ++m) {
+                                const float xl = xsc[IS_W2 ? 0 : bk][tm * 8 + mh * 4 + m];
+                                #pragma unroll
+                                for (int r = 0; r < 4; ++r) {
+                                    if (mh == 0) acc[m][r] = fmaf((float)ci[m][r], xl * ws[r], acc[m][r]);
+                                    else acc[4 + m][r] = fmaf((float)ci[m][r], xl * ws[r], acc[4 + m][r]);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             #pragma unroll 1
             for (int bk = 0; bk < KB; ++bk) {
                 #pragma unroll 1
@@ -1929,6 +2332,7 @@ __global__ void __launch_bounds__(NT_R * NT_M, MIN_BLK) k_expert_r2_sdot4_km2(
                         for (int r = 0; r < RM; ++r)
                             acc[m][r] = fmaf((float)ci[m][r], xl[m] * ws[r], acc[m][r]);
                 }
+            }
             }
         }
         }

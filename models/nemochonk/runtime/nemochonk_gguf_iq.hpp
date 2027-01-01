@@ -553,19 +553,24 @@ NEMOCHONK_IQ_DEV float lane_dot_gguf_sb(int code, const uint8_t* sb, const float
 
 // Unaligned-safe coalesced little-endian loads for device IQ superblock headers/payloads
 // (superblock strides are 2-byte aligned; __builtin_memcpy lowers to global_load_dword/dwordx2 on gfx1030).
+#if defined(__HIP_DEVICE_COMPILE__)
+#define NCX_IQ_GPTR const uint8_t __attribute__((address_space(1)))*
+#else
+#define NCX_IQ_GPTR const uint8_t*
+#endif
 NEMOCHONK_IQ_DEV uint16_t ld_u16_fast(const uint8_t* p) {
     uint16_t v;
-    __builtin_memcpy(&v, p, sizeof(v));
+    __builtin_memcpy(&v, (NCX_IQ_GPTR)p, sizeof(v));
     return v;
 }
 NEMOCHONK_IQ_DEV uint32_t ld_u32_fast(const uint8_t* p) {
     uint32_t v;
-    __builtin_memcpy(&v, p, sizeof(v));
+    __builtin_memcpy(&v, (NCX_IQ_GPTR)p, sizeof(v));
     return v;
 }
 NEMOCHONK_IQ_DEV uint64_t ld_u64_fast(const uint8_t* p) {
     uint64_t v;
-    __builtin_memcpy(&v, p, sizeof(v));
+    __builtin_memcpy(&v, (NCX_IQ_GPTR)p, sizeof(v));
     return v;
 }
 
@@ -588,7 +593,7 @@ NEMOCHONK_IQ_DEV float dot_iq3xxs_sb_q8(const uint8_t* sb, int wsb, const int* x
         sumi = STRATA_DP4A(gh, x8w[2 * l + 1], sumi);
     }
     const int ls = (int)(aux32 >> 28);
-    sumi = (ls * sumi + sumi / 2) / 2;   // d * (0.5 + ls) * 0.5 in exact integers (iq_kernels.cu Split<18>)
+    sumi = (__mul24(ls, sumi) + sumi / 2) / 2;   // d * (0.5 + ls) * 0.5 in exact integers (iq_kernels.cu Split<18>)
     const half dw = __ushort_as_half((unsigned short)dw_bits);
     return strata_scale_mul_f16(dw, ds) * (float)sumi;
 }
@@ -611,7 +616,7 @@ NEMOCHONK_IQ_DEV float dot_iq3s_sb_q8(const uint8_t* sb, int wsb, const int* x8w
         sumi = STRATA_DP4A(gl, x8w[2 * l + 0], sumi);
         sumi = STRATA_DP4A(gh, x8w[2 * l + 1], sumi);
     }
-    sumi *= ls;
+    sumi = __mul24(sumi, ls);
     const half dw = __ushort_as_half((unsigned short)dw_bits);
     return strata_scale_mul_f16(dw, ds) * (float)sumi;
 }
@@ -626,7 +631,7 @@ NEMOCHONK_IQ_DEV float dot_iq2xxs_sb_q8(const uint8_t* sb, int wsb, const int* x
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t idx = (aux0 >> (8 * l)) & 0xFFu;
-        const uint2 grid_pos = make_uint2(lut[2 * idx + 0], lut[2 * idx + 1]);
+        const uint2 grid_pos = reinterpret_cast<const uint2*>(lut)[idx];
         const uint32_t v = (aux1 >> (7 * l)) & 0x7Fu;
         const uint32_t sg = v ^ ((__popc(v) & 1u) << 7);
         const int gl = strata::hip_compat::apply_signs_nib_pos(grid_pos.x, sg);
@@ -635,7 +640,7 @@ NEMOCHONK_IQ_DEV float dot_iq2xxs_sb_q8(const uint8_t* sb, int wsb, const int* x
         sumi = STRATA_DP4A(gh, x8w[2 * l + 1], sumi);
     }
     const int ls = (int)((aux1 >> 27) | 1);   // int first: sumi is signed (iq_kernels.cu Split<16> form)
-    sumi = sumi * ls / 8;
+    sumi = __mul24(sumi, ls) / 8;
     const half dw = __ushort_as_half((unsigned short)dw_bits);
     return strata_scale_mul_f16(dw, ds) * (float)sumi;
 }
@@ -652,7 +657,7 @@ NEMOCHONK_IQ_DEV float dot_iq2xs_sb_q8(const uint8_t* sb, int wsb, const int* x8
     for (int l = 0; l < 4; ++l) {
         const uint32_t qv = (uint32_t)((qs8 >> (16 * l)) & 0xFFFFu);
         const uint32_t idx = qv & 0x1FFu;
-        const uint2 grid_pos = make_uint2(lut[2 * idx + 0], lut[2 * idx + 1]);
+        const uint2 grid_pos = reinterpret_cast<const uint2*>(lut)[idx];
         const uint32_t v = qv >> 9;
         const uint32_t sg = v ^ ((__popc(v) & 1u) << 7);
         const int gl = strata::hip_compat::apply_signs_nib_pos(grid_pos.x, sg);
@@ -665,7 +670,7 @@ NEMOCHONK_IQ_DEV float dot_iq2xs_sb_q8(const uint8_t* sb, int wsb, const int* x8
             sumi1 = STRATA_DP4A(gh, x8w[2 * l + 1], sumi1);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (__mul24(sumi0, ls0) + __mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const half dw = __ushort_as_half((unsigned short)dw_bits);
     return strata_scale_mul_f16(dw, ds) * (float)sumi;
 }
@@ -682,7 +687,7 @@ NEMOCHONK_IQ_DEV float dot_iq2s_sb_q8(const uint8_t* sb, int wsb, const int* x8w
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t idx = ((qs4 >> (8 * l)) & 0xFFu) | (uint32_t)((qhb << (8 - 2 * l)) & 0x300);
-        const uint2 grid_pos = make_uint2(lut[2 * idx + 0], lut[2 * idx + 1]);
+        const uint2 grid_pos = reinterpret_cast<const uint2*>(lut)[idx];
         const uint32_t sg = (sg4 >> (8 * l)) & 0xFFu;
         const int gl = strata::hip_compat::apply_signs_nib_pos(grid_pos.x, sg);
         const int gh = strata::hip_compat::apply_signs_nib_pos(grid_pos.y, sg >> 4);
@@ -694,7 +699,7 @@ NEMOCHONK_IQ_DEV float dot_iq2s_sb_q8(const uint8_t* sb, int wsb, const int* x8w
             sumi1 = STRATA_DP4A(gh, x8w[2 * l + 1], sumi1);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (__mul24(sumi0, ls0) + __mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const half dw = __ushort_as_half((unsigned short)dw_bits);
     return strata_scale_mul_f16(dw, ds) * (float)sumi;
 }
@@ -861,6 +866,100 @@ NEMOCHONK_IQ_DEV void gguf_chunk_to_i8(int code, const uint8_t* sb, int ib32, in
         default:
             w0 = 0u;
             w1 = 0u;
+            break;
+    }
+}
+
+// Split load + decode helpers for software-pipelined RDNA2 K-major grouped sdot4 (bit-exact to gguf_chunk_to_i8 / gguf_section_scale).
+struct GgufRawChunk { uint32_t r0, r1; };
+
+NEMOCHONK_IQ_DEV GgufRawChunk gguf_load_raw_chunk(int code, const uint8_t* sb, int ib32, int lc) {
+    NCX_IQ_GPTR gsb = (NCX_IQ_GPTR)sb;
+    GgufRawChunk rc{0u, 0u};
+    switch (code) {
+        case CODE_IQ3_XXS:
+            rc.r0 = ld_u32_fast(sb + 66 + 4 * ib32);
+            rc.r1 = (uint32_t)ld_u16_fast(sb + 2 + 8 * ib32 + 2 * lc);
+            break;
+        case CODE_IQ3_S:
+            rc.r0 = (uint32_t)gsb[66 + ib32] | ((uint32_t)gsb[74 + 4 * ib32 + lc] << 8) | ((uint32_t)gsb[106 + (ib32 >> 1)] << 16);
+            rc.r1 = (uint32_t)ld_u16_fast(sb + 2 + 8 * ib32 + 2 * lc);
+            break;
+        case CODE_IQ2_XXS:
+            rc.r0 = ld_u32_fast(sb + 2 + 8 * ib32);
+            rc.r1 = ld_u32_fast(sb + 2 + 8 * ib32 + 4);
+            break;
+        case CODE_IQ2_XS:
+            rc.r0 = (uint32_t)ld_u16_fast(sb + 2 + 8 * ib32 + 2 * lc);
+            rc.r1 = (lc == 0) ? (uint32_t)gsb[66 + ib32] : 0u;
+            break;
+        case CODE_IQ2_S:
+            rc.r0 = (uint32_t)gsb[2 + 4 * ib32 + lc] | ((uint32_t)gsb[66 + ib32] << 8) | ((uint32_t)gsb[34 + 4 * ib32 + lc] << 16);
+            rc.r1 = (lc == 0) ? (uint32_t)gsb[74 + ib32] : 0u;
+            break;
+        default: break;
+    }
+    return rc;
+}
+
+NEMOCHONK_IQ_DEV void gguf_decode_raw_chunk(int code, GgufRawChunk rc, uint16_t dh, float d, int ib32, int lc,
+                                            uint32_t& w0, uint32_t& w1, uint32_t& ws_bits) {
+    ws_bits = 0u;
+    switch (code) {
+        case CODE_IQ3_XXS: {
+            const uint32_t sg = iq_ksigns((rc.r0 >> (7 * lc)) & 0x7Fu);
+            w0 = iq_sign4(::strata::quant::iq3xxs_grid[rc.r1 & 0xFFu], sg & 0xFu);
+            w1 = iq_sign4(::strata::quant::iq3xxs_grid[rc.r1 >> 8], sg >> 4);
+            if (lc == 0) ws_bits = __float_as_uint(d * (0.5f + (float)(rc.r0 >> 28)) * 0.5f);
+            break;
+        }
+        case CODE_IQ3_S: {
+            const uint32_t qhb = rc.r0 & 0xFFu;
+            const uint32_t sg  = (rc.r0 >> 8) & 0xFFu;
+            const int i1 = (int)(rc.r1 & 0xFFu) | (((int)qhb << (8 - 2 * lc)) & 0x100);
+            const int i2 = (int)(rc.r1 >> 8)    | (((int)qhb << (7 - 2 * lc)) & 0x100);
+            w0 = iq_sign4(::strata::quant::iq3s_grid[i1], sg & 0xFu);
+            w1 = iq_sign4(::strata::quant::iq3s_grid[i2], sg >> 4);
+            if (lc == 0) {
+                const uint32_t scb = rc.r0 >> 16;
+                ws_bits = __float_as_uint(d * (float)(1 + 2 * ((ib32 & 1) ? (scb >> 4) : (scb & 0xFu))));
+            }
+            break;
+        }
+        case CODE_IQ2_XXS: {
+            const uint64_t g64 = ::strata::quant::iq2xxs_grid[(rc.r0 >> (8 * lc)) & 0xFFu];
+            const uint32_t sg = iq_ksigns((rc.r1 >> (7 * lc)) & 0x7Fu);
+            w0 = iq_sign4((uint32_t)g64, sg & 0xFu);
+            w1 = iq_sign4((uint32_t)(g64 >> 32), sg >> 4);
+            if (lc == 0) ws_bits = __float_as_uint(d * (0.5f + (float)(rc.r1 >> 28)) * 0.25f);
+            break;
+        }
+        case CODE_IQ2_XS: {
+            const uint64_t g64 = ::strata::quant::iq2xs_grid[rc.r0 & 0x1FFu];
+            const uint32_t sg = iq_ksigns(rc.r0 >> 9);
+            w0 = iq_sign4((uint32_t)g64, sg & 0xFu);
+            w1 = iq_sign4((uint32_t)(g64 >> 32), sg >> 4);
+            if (lc == 0) {
+                const uint32_t scb = rc.r1;
+                ws_bits = (uint32_t)dh | ((uint32_t)(1 + 2 * (scb & 0xFu)) << 16) | ((uint32_t)(1 + 2 * (scb >> 4)) << 24);
+            }
+            break;
+        }
+        case CODE_IQ2_S: {
+            const uint32_t qhb = (rc.r0 >> 8) & 0xFFu;
+            const uint32_t sg  = rc.r0 >> 16;
+            const int idx = (int)(rc.r0 & 0xFFu) | (((int)qhb << (8 - 2 * lc)) & 0x300);
+            const uint64_t g64 = ::strata::quant::iq2s_grid[idx];
+            w0 = iq_sign4((uint32_t)g64, sg & 0xFu);
+            w1 = iq_sign4((uint32_t)(g64 >> 32), sg >> 4);
+            if (lc == 0) {
+                const uint32_t scb = rc.r1;
+                ws_bits = (uint32_t)dh | ((uint32_t)(1 + 2 * (scb & 0xFu)) << 16) | ((uint32_t)(1 + 2 * (scb >> 4)) << 24);
+            }
+            break;
+        }
+        default:
+            w0 = 0u; w1 = 0u;
             break;
     }
 }

@@ -226,9 +226,26 @@ void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream) 
     check_launch("doorbell_wait");
 }
 
+// Read 16 B from mapped host memory without stripping volatile qualifiers: const_cast<const float4*>
+// lets Clang emit plain cached global_load_dwordx4 on gfx1030 (no glc/dlc), which can serve stale GL0/GL1 lines.
+__device__ __forceinline__ float4 load_mapped_f4(const volatile float4* p) {
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__scoped_atomic_load_n)
+    const uint64_t* u = const_cast<const uint64_t*>(reinterpret_cast<const volatile uint64_t*>(p));
+    const uint64_t lo = __scoped_atomic_load_n(u, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    const uint64_t hi = __scoped_atomic_load_n(u + 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    float4 v;
+    __builtin_memcpy(&v, &lo, 8);
+    __builtin_memcpy(reinterpret_cast<char*>(&v) + 8, &hi, 8);
+    return v;
+#else
+    const volatile float* f = reinterpret_cast<const volatile float*>(p);
+    return make_float4(f[0], f[1], f[2], f[3]);
+#endif
+}
+
 __global__ void copy_from_mapped_kernel(float4* __restrict__ dst, const volatile float4* src, int64_t n4) {
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (int64_t) gridDim.x * blockDim.x) {
-        const float4 v = const_cast<const float4*>(src)[i];
+        const float4 v = load_mapped_f4(src + i);
         dst[i] = v;
     }
 }
@@ -256,7 +273,7 @@ __global__ void copy_rows_from_mapped_kernel(float4* __restrict__ dst, const vol
         for (int64_t i = threadIdx.x; i < row4; i += blockDim.x) d[i] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     } else {
         const volatile float4* sr = src + (int64_t) row * row4;
-        for (int64_t i = threadIdx.x; i < row4; i += blockDim.x) d[i] = const_cast<const float4*>(sr)[i];
+        for (int64_t i = threadIdx.x; i < row4; i += blockDim.x) d[i] = load_mapped_f4(sr + i);
     }
 }
 namespace {
@@ -406,7 +423,7 @@ __global__ void copy_from_mapped_multi_kernel(MappedCopies a) {
     const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x, st = (int64_t) gridDim.x * blockDim.x;
     if ((c.words & 3) == 0 && ((uintptr_t) c.dst & 15) == 0 && ((uintptr_t) c.src & 15) == 0) {
         const volatile float4* s = (const volatile float4*) c.src;
-        for (int64_t i = i0; i < c.words / 4; i += st) ((float4*) c.dst)[i] = const_cast<const float4*>(s)[i];
+        for (int64_t i = i0; i < c.words / 4; i += st) ((float4*) c.dst)[i] = load_mapped_f4(s + i);
     } else {
         const volatile int32_t* s = (const volatile int32_t*) c.src;
         for (int64_t i = i0; i < c.words; i += st) ((int32_t*) c.dst)[i] = s[i];
@@ -419,7 +436,7 @@ __global__ void copy_from_mapped_fused1_kernel(MappedCopies a) {
     const MappedCopy c = a.c[blockIdx.x];
     if ((c.words & 3) == 0 && ((uintptr_t) c.dst & 15) == 0 && ((uintptr_t) c.src & 15) == 0) {
         const volatile float4* s = (const volatile float4*) c.src;
-        for (int64_t i = threadIdx.x; i < c.words / 4; i += blockDim.x) ((float4*) c.dst)[i] = const_cast<const float4*>(s)[i];
+        for (int64_t i = threadIdx.x; i < c.words / 4; i += blockDim.x) ((float4*) c.dst)[i] = load_mapped_f4(s + i);
     } else {
         const volatile int32_t* s = (const volatile int32_t*) c.src;
         for (int64_t i = threadIdx.x; i < c.words; i += blockDim.x) ((int32_t*) c.dst)[i] = s[i];

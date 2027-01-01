@@ -27,6 +27,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_GDN_CONVL2", "1"},
         {"STRATA_GDN_NOY", "1"},
         {"STRATA_CVEC_FUSE", "1"},
+        {"STRATA_HC_UPMIX", "1"},    // Fused RDNA2 fdot2 HC up projection + gr_mix_r (FP32 gated, 1.29-1.62x faster, 0 spills)
         {"STRATA_FUSE_HITS", "1"},   // Step C promotion: VRAM-only hit fusion, 0 collapse in 30 turns, +7.5% decode
         {"STRATA_HC_PERSIST", "1"},  // Step C promotion: Single-Pass 4-stream mHC (VRAM-only, never crosses PCIe)
         {"STRATA_ROUTE_WIN", "1"},   // Batch NE=256, K=8 router per window (bitwise exact, eliminates 480 small launches/win)
@@ -34,6 +35,7 @@ std::vector<std::pair<std::string, std::string>> arch_default_env(const char* gc
         {"STRATA_GDN_SPLIT", "1"},   // GDN step split over 4 blocks per head (bitwise exact, 128 blocks vs 32)
         {"STRATA_RDNA_KQ_ALL", "1"}, // Enable RDNA KQ across all NCOLS shapes
         {"STRATA_PLE_BATCH", "1"},   // S25 batched PLE verify (+2.85 tok/s, bitwise exact on RX 6800)
+        {"STRATA_EXPDEC", "1"},      // WGP-mode EXPDEC gate/up + down16 (+5.4..6.5% decode, 1.43x MoE, 0 spills, bitwise exact)
 #if defined(_WIN32)
         // Explicit off on Windows RDNA2 (verify.cpp already defaults HIP off; prevents accidental fork overhead & graph bloat)
         {"STRATA_SH_STREAM", "0"},
@@ -424,8 +426,8 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
     }
     if (!set.empty()) {
         std::fprintf(stderr,
-            "strata: %s: %zu arch defaults active [prompt: GDN_HEAD GDN_PP=2 GDN_CONVL2 GDN_NOY CVEC_FUSE | "
-            "decode: FUSE_HITS HC_PERSIST PLE_BATCH] (STRATA_GFX1030_DEFAULTS=0 disables; active:",
+            "strata: %s: %zu arch defaults active [prompt: GDN_HEAD GDN_PP=2 GDN_CONVL2 GDN_NOY CVEC_FUSE HC_UPMIX | "
+            "decode: FUSE_HITS HC_PERSIST PLE_BATCH EXPDEC] (STRATA_GFX1030_DEFAULTS=0 disables; active:",
             gcn_arch != nullptr ? gcn_arch : "gfx103x", set.size());
         for (size_t i = 0; i < set.size(); ++i) {
             std::fprintf(stderr, " %s", set[i].c_str() + 7);

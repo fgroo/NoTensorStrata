@@ -122,6 +122,16 @@
       "status": "stable"
     },
     {
+      "name": "STRATA_GEMM_RDNA2_FDOT2",
+      "scope": "primitives/gemm",
+      "type": "bool",
+      "default": true,
+      "one_job": "Use custom bit-exact RDNA2 v_dot2c_f32_f16 (128x128/128x64) FP16->FP32/FP16 GEMM kernel on discrete gfx1030/1031/1032 instead of rocBLAS.",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "stable"
+    },
+    {
       "name": "STRATA_GEMM_ROCBLAS_TUNING",
       "scope": "primitives/gemm",
       "type": "path",
@@ -5732,6 +5742,16 @@
       "status": "opt-in"
     },
     {
+      "name": "STRATA_NEMOCHONK_WIN_PIN_CAP_GIB",
+      "scope": "models/nemochonk",
+      "type": "float",
+      "default": 0.0,
+      "one_job": "Cap Windows pinned expert-transfer memory in GiB; 0 keeps the tiered auto default (42/22/14 by available RAM).",
+      "affects": "memory",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
       "name": "STRATA_NEMOCHONK_WMMA_GEMM",
       "scope": "models/nemochonk",
       "type": "bool",
@@ -7358,6 +7378,126 @@
       "default": false,
       "one_job": "Report RDNA1/2 devices as sm 75, not their true compute version (opt-in: redirects sm >= 80 branches; changes rounding).",
       "affects": "numerics",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_PREFILL_WARM",
+      "scope": "runtime",
+      "type": "bool",
+      "default": true,
+      "one_job": "Warm BF16/FP16 GEMM libraries at init (default off on mixed-arch HIP, Windows gfx1031; fail-soft on Windows; =1 forces, =0 skips).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "stable"
+    },
+    {
+      "name": "STRATA_HEAD_SAMPLE",
+      "scope": "runtime",
+      "type": "bool",
+      "default": false,
+      "one_job": "Run a sampled request's draws as nodes inside the verify window graph (opt-in, default off).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_IDX_PAIR",
+      "scope": "runtime",
+      "type": "bool",
+      "default": false,
+      "one_job": "Run two FP32-activation BF16 MMVF projections sharing x in one launch on RDNA1+2 HIP (opt-in, default off).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_NODE_FUSE",
+      "scope": "runtime",
+      "type": "bool",
+      "default": false,
+      "one_job": "Fuse up to three native_qsa_rms_norm_rope calls into one launch on RDNA1+2 HIP (opt-in, default off).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_QSA_GATE_Q8",
+      "scope": "primitives/attn",
+      "type": "bool",
+      "default": false,
+      "one_job": "Fuse QSA output gate with Q8_1 quantization in one launch on RDNA1+2 HIP (opt-in, default off).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_MODEL_SOURCE",
+      "scope": "artifact",
+      "type": "string",
+      "default": "gguf",
+      "one_job": "Select model container reader backend ('gguf' default, or opt-in 'rad' for Radiance .rad packs with external BF16 NVMe engram).",
+      "affects": "behavior",
+      "legacy_alias": null,
+      "status": "opt-in"
+    },
+    {
+      "name": "STRATA_NEMOCHONK_HIP_MXH",
+      "scope": "models/nemochonk",
+      "type": "bool",
+      "default": true,
+      "one_job": "Enable single-launch LDS + buffer_load_x4<Slc> MXFP4 M=1 trunk decode GEMV (k_gemv_mxh, N<=32768) on AMD HIP (rollback: 0).",
+      "affects": "speed",
+      "legacy_alias": "NCX_HIP_MXH",
+      "status": "rollback"
+    },
+    {
+      "name": "STRATA_NEMOCHONK_R2_MQA_Q8_F32",
+      "scope": "models/nemochonk",
+      "type": "bool",
+      "default": true,
+      "one_job": "Enable exact FP32 Q8_0 MQA prefill kernel (k_mqa_attn_mqa16_q8_f32_r2) on discrete RDNA2 (rollback: 0).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "rollback"
+    },
+    {
+      "name": "STRATA_RAD_GROUPED_WIDE",
+      "scope": "kernels/rad",
+      "type": "bool",
+      "default": true,
+      "one_job": "Enable zero-WMMA RDNA2 128x64 XOR-swizzled grouped MAD-IQR u4 MoE prefill GEMM (k_rad_trellis_grouped_128x64, rollback: 0).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "rollback"
+    },
+    {
+      "name": "STRATA_RAD_PIN_ARENA",
+      "scope": "core/rad",
+      "type": "bool",
+      "default": true,
+      "one_job": "Allocate RadExpertSource routed-expert arena via PinnedArena for zero-copy async prefill DMA (rollback: 0).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "rollback"
+    },
+    {
+      "name": "STRATA_RAD_PREPACK",
+      "scope": "core/rad",
+      "type": "bool",
+      "default": true,
+      "one_job": "Parallel multi-threaded pre-repack of all .rad routed experts during open() to eliminate chunk-1 host setup stall (rollback: 0).",
+      "affects": "speed",
+      "legacy_alias": null,
+      "status": "rollback"
+    },
+    {
+      "name": "STRATA_RAD_PCIE_ALIAS",
+      "scope": "core/rad",
+      "type": "bool",
+      "default": false,
+      "one_job": "Expose mapped device_alias pointers on RadExpertSource for GPU PCIe decode misses (default off: AVX2 CPU pool is faster than uncached PCIe trellis reads).",
+      "affects": "speed",
       "legacy_alias": null,
       "status": "opt-in"
     }

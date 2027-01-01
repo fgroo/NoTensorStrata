@@ -371,6 +371,7 @@ bool i8_wants_identity() {
             if (strata::kernels::native_expert_i8_prompt(L, (int64_t) 1 << 20)) return true;
             // BRIEF-45: the few-rows route runs the int8 groups on the GROUPED kernels, whose formats are not the tile
             // kernel's (IQ3_S = 21 as down); the route needs this row table as much as the tile kernel does.
+            if (f.gu_type == 200 && f.d_type == 200) return true;
             if (strata::kernels::native_expert_i8_few_rows_limit() > 0 &&
                 strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) return true;
         }

@@ -2,6 +2,8 @@
 // Default keeps the existing dispatch. WindowInvariant preserves that dispatch's single-token arithmetic
 // while retaining shared weight decoding where the grouped kernel gives the same result.
 #include "strata/kernels/cpu/native_expert.hpp"
+#include "strata/kernels/rad_native_types.hpp"
+#include "../../../../quant/codecs/iqr_mad_dispatch.cuh"
 #include "strata/quant/dot_x4_policy.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
@@ -22,6 +24,9 @@
 
 #include <algorithm>
 #include <cmath>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -401,6 +406,29 @@ bool native_fmt(int gu_type, int up_type, int d_type, int64_t n_embd, int64_t n_
 
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err) {
     init_once();
+    if (gu_type == strata::kernels::kNativeTypeRadTrellis && d_type == strata::kernels::kNativeTypeRadTrellis) {
+        if (n_embd <= 0 || n_ff <= 0 || (n_embd % 128) != 0 || (n_ff % 128) != 0) {
+            err = "native experts (rad): geometry must be a multiple of 128";
+            return false;
+        }
+        f = NativeFmt{};
+        f.gu_type = strata::kernels::kNativeTypeRadTrellis;
+        f.up_type = strata::kernels::kNativeTypeRadTrellis;
+        f.d_type = strata::kernels::kNativeTypeRadTrellis;
+        f.gu_act = (int) kTQ8_0;
+        f.d_act = (int) kTQ8_0;
+        f.n_embd = n_embd;
+        f.n_ff = n_ff;
+        f.up_off = 0;
+        f.down_off = strata::kernels::rad_expert_gu_bytes(n_embd, n_ff);
+        f.bytes = strata::kernels::rad_expert_slab_bytes(n_embd, n_ff);
+        f.gu_row = f.down_off / (size_t)(2 * n_ff);
+        f.up_row = f.gu_row;
+        f.d_row = (f.bytes - f.down_off) / (size_t)n_embd;
+        f.act_bytes = row_size_of(kTQ8_0, n_embd);
+        f.h_bytes = row_size_of(kTQ8_0, n_ff);
+        return true;
+    }
     // The trellis types (Gyro, ggml types 144-146) are not in a ggml built from upstream (and an upstream ggml indexes its
     // type table by the id, so asking it about 144 reads past the table): their geometry and activation format (Q8_0)
     // are known here, and their rows run on tq_cpu.hpp.
@@ -980,13 +1008,222 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
 
 // Keep one dispatch implementation: only width-sensitive IQ kernels need a different arithmetic path.
 // Already invariant kernels (including NVFP4) retain their shared decoding and scale handling.
+
+namespace {
+float rad_fp16_to_f32(uint16_t h) {
+    const uint32_t s = (uint32_t)(h >> 15) << 31;
+    const uint32_t e = (h >> 10) & 31u;
+    const uint32_t m = h & 1023u;
+    uint32_t u = 0;
+    if (e == 0u) {
+        if (m == 0u) u = s;
+        else {
+            float v = (float)m * (1.0f / (float)(1u << 24));
+            return (h & 0x8000u) ? -v : v;
+        }
+    } else if (e == 31u) {
+        u = s | 0x7F800000u | (m << 13);
+    } else {
+        u = s | ((e + 112u) << 23) | (m << 13);
+    }
+    float out;
+    std::memcpy(&out, &u, 4);
+    return out;
+}
+
+void rad_dequant_q8_0(const uint8_t* src, int n, float* dst) {
+    const int nb = n / 32;
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t* p = src + (size_t)b * 34u;
+        uint16_t dh = 0;
+        std::memcpy(&dh, p, 2);
+        const float d = rad_fp16_to_f32(dh);
+        const int8_t* qs = reinterpret_cast<const int8_t*>(p + 2);
+        float* o = dst + b * 32;
+        for (int i = 0; i < 32; ++i) o[i] = (float)qs[i] * d;
+    }
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx2")))
+static inline int32_t rad_hsum_epi32_avx2(__m256i v) {
+    __m128i lo = _mm256_castsi256_si128(v);
+    __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i s = _mm_add_epi32(lo, hi);
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
+    return _mm_cvtsi128_si32(s);
+}
+#endif
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx2")))
+void rad_trellis_u4_rows_avx2(const uint8_t* mbase, const uint32_t* act_q8x4, const float* act_scale,
+                              int r0, int r1, float* out) {
+    using namespace strata::quant::iqr_mad;
+    using G = Geometry<4u>;
+    const auto& hdr = *reinterpret_cast<const strata::kernels::RadExpertMatrixHdr*>(mbase);
+    const uint32_t* units = reinterpret_cast<const uint32_t*>(mbase + hdr.units_off);
+    const float* row_scale = reinterpret_cast<const float*>(mbase + hdr.scale_off);
+    const float* col_scale = reinterpret_cast<const float*>(mbase + hdr.col_scale_off);
+    const uint32_t nkb = hdr.cols / 128u;
+    const uint32_t rt_beg = (uint32_t)(r0 / 16);
+    const uint32_t rt_end = (uint32_t)((r1 + 15) / 16);
+    const __m256i va = _mm256_set1_epi32((int32_t)(hdr.mad_a & 0xFFFFFFu));
+    const __m256i vb = _mm256_set1_epi32((int32_t)hdr.mad_b);
+    const __m256i vmask = _mm256_set1_epi32(0x3F3F3F3F);
+    const __m256i vstmask = _mm256_set1_epi32(0xFFFF);
+    const __m256i vones = _mm256_set1_epi8(1);
+    const __m256i vones16 = _mm256_set1_epi16(1);
+    const __m256i v126 = _mm256_set1_epi32(126);
+    const __m256i vsh24 = _mm256_set1_epi32(24);
+    for (uint32_t rt = rt_beg; rt < rt_end; ++rt) {
+        const uint32_t rp = prev_tile_in_run(rt, hdr.run_tiles);
+        float fsum[16] = {};
+        for (uint32_t kb = 0; kb < nkb; ++kb) {
+            const uint32_t* u_cur = units + (size_t)(rt * nkb + kb) * G::kUnitDwords;
+            const uint32_t* u_prv = units + (size_t)(rp * nkb + kb) * G::kUnitDwords;
+            const uint32_t* xkb = act_q8x4 + (size_t)kb * 32u;
+            __m256i vacc[16];
+            for (int r = 0; r < 16; ++r) vacc[r] = _mm256_setzero_si256();
+            for (uint32_t l0 = 0; l0 < 32u; l0 += 8u) {
+                const __m256i xpk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xkb + l0));
+                for (uint32_t e = 0; e < 4u; ++e) {
+                    // Sign-extend byte e of xpk to int32 (8 lanes in parallel)
+                    const __m256i xe = _mm256_srai_epi32(_mm256_slli_epi32(xpk, (int)(24u - 8u * e)), 24);
+                    const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(u_cur + (2u * e) * 32u + l0));
+                    const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(u_cur + (2u * e + 1u) * 32u + l0));
+                    const __m256i vp = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(u_prv + (2u * e) * 32u + l0));
+                    #define acc_qr(qr, st_expr) do { \
+                        const __m256i _st = (st_expr); \
+                        const __m256i _h = _mm256_and_si256(_mm256_add_epi32(_mm256_mullo_epi32(_st, va), vb), vmask); \
+                        const __m256i _s16 = _mm256_maddubs_epi16(_h, vones); \
+                        const __m256i _w32 = _mm256_sub_epi32(_mm256_madd_epi16(_s16, vones16), v126); \
+                        vacc[15 - (qr)] = _mm256_add_epi32(vacc[15 - (qr)], _mm256_mullo_epi32(_w32, xe)); \
+                    } while (0)
+                    acc_qr(0,  _mm256_and_si256(v0, vstmask));
+                    acc_qr(1,  _mm256_and_si256(_mm256_srli_epi32(v0, 4), vstmask));
+                    acc_qr(2,  _mm256_and_si256(_mm256_srli_epi32(v0, 8), vstmask));
+                    acc_qr(3,  _mm256_and_si256(_mm256_srli_epi32(v0, 12), vstmask));
+                    acc_qr(4,  _mm256_srli_epi32(v0, 16));
+                    acc_qr(5,  _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v0, 20), _mm256_slli_epi32(v1, 12)), vstmask));
+                    acc_qr(6,  _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v0, 24), _mm256_slli_epi32(v1, 8)), vstmask));
+                    acc_qr(7,  _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v0, 28), _mm256_slli_epi32(v1, 4)), vstmask));
+                    acc_qr(8,  _mm256_and_si256(v1, vstmask));
+                    acc_qr(9,  _mm256_and_si256(_mm256_srli_epi32(v1, 4), vstmask));
+                    acc_qr(10, _mm256_and_si256(_mm256_srli_epi32(v1, 8), vstmask));
+                    acc_qr(11, _mm256_and_si256(_mm256_srli_epi32(v1, 12), vstmask));
+                    acc_qr(12, _mm256_srli_epi32(v1, 16));
+                    acc_qr(13, _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v1, 20), _mm256_slli_epi32(vp, 12)), vstmask));
+                    acc_qr(14, _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v1, 24), _mm256_slli_epi32(vp, 8)), vstmask));
+                    acc_qr(15, _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi32(v1, 28), _mm256_slli_epi32(vp, 4)), vstmask));
+                    #undef acc_qr
+                }
+            }
+            (void)vsh24;
+            const float ks = act_scale[kb] * col_scale[kb];
+            for (int r = 0; r < 16; ++r) fsum[r] += (float)rad_hsum_epi32_avx2(vacc[r]) * ks;
+        }
+        for (uint32_t r = 0; r < 16u; ++r) {
+            const int row = (int)(rt * 16u + r);
+            if (row >= r0 && row < r1) out[row - r0] = fsum[r] * row_scale[row];
+        }
+    }
+}
+#endif
+
+void rad_trellis_u4_rows_host(const uint8_t* mbase, const uint32_t* act_q8x4, const float* act_scale,
+                              int r0, int r1, float* out) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (cpu_avx2_ok()) {
+        rad_trellis_u4_rows_avx2(mbase, act_q8x4, act_scale, r0, r1, out);
+        return;
+    }
+#endif
+    using namespace strata::quant::iqr_mad;
+    using G = Geometry<4u>;
+    const auto& hdr = *reinterpret_cast<const strata::kernels::RadExpertMatrixHdr*>(mbase);
+    const uint32_t* units = reinterpret_cast<const uint32_t*>(mbase + hdr.units_off);
+    const float* row_scale = reinterpret_cast<const float*>(mbase + hdr.scale_off);
+    const float* col_scale = reinterpret_cast<const float*>(mbase + hdr.col_scale_off);
+    const uint32_t nkb = hdr.cols / 128u;
+    const uint32_t rt_beg = (uint32_t)(r0 / 16);
+    const uint32_t rt_end = (uint32_t)((r1 + 15) / 16);
+    for (uint32_t rt = rt_beg; rt < rt_end; ++rt) {
+        const uint32_t rp = prev_tile_in_run(rt, hdr.run_tiles);
+        float fsum[16] = {};
+        for (uint32_t kb = 0; kb < nkb; ++kb) {
+            const uint32_t* u_cur = units + (size_t)(rt * nkb + kb) * G::kUnitDwords;
+            const uint32_t* u_prv = units + (size_t)(rp * nkb + kb) * G::kUnitDwords;
+            const float ks = act_scale[kb] * col_scale[kb];
+            int32_t acc[16] = {};
+            for (uint32_t lane = 0; lane < 32u; ++lane) {
+                unit_dot16_i8_stream<4u>(u_cur, u_prv, lane, act_q8x4[(size_t)kb * 32u + lane],
+                                         hdr.mad_a, hdr.mad_b, acc);
+            }
+            for (uint32_t r = 0; r < 16u; ++r) fsum[r] += (float)acc[r] * ks;
+        }
+        for (uint32_t r = 0; r < 16u; ++r) {
+            const int row = (int)(rt * 16u + r);
+            if (row >= r0 && row < r1) out[row - r0] = fsum[r] * row_scale[row];
+        }
+    }
+}
+
+void rad_cpu_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt,
+                     float* const* ff, int r0, int r1) {
+    const int n_embd = (int)f.n_embd;
+    const int n_ff = (int)f.n_ff;
+    const uint32_t nkb = (uint32_t)(n_embd / 128);
+    alignas(32) float xf[4096];
+    alignas(32) uint32_t xq[1024];
+    alignas(32) float xs[32];
+    alignas(32) float gbuf[1024];
+    alignas(32) float ubuf[1024];
+    const int nr = r1 - r0;
+    for (int t = 0; t < nt; ++t) {
+        rad_dequant_q8_0(static_cast<const uint8_t*>(act[t]), n_embd, xf);
+        strata::quant::iqr_mad::fwht128_to_q8_host(xf, 1u, nkb, xq, xs);
+        rad_trellis_u4_rows_host(blob, xq, xs, r0, r1, gbuf);
+        rad_trellis_u4_rows_host(blob, xq, xs, n_ff + r0, n_ff + r1, ubuf);
+        float* dst = ff[t] + r0;
+        for (int i = 0; i < nr; ++i) {
+            const float gv = gbuf[i];
+            dst[i] = (gv / (1.0f + std::exp(-gv))) * ubuf[i];
+        }
+    }
+}
+
+void rad_cpu_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt,
+                       float* const* out, int r0, int r1) {
+    const int n_ff = (int)f.n_ff;
+    const uint32_t nkb = (uint32_t)(n_ff / 128);
+    alignas(32) float hf[1024];
+    alignas(32) uint32_t hq_rad[256];
+    alignas(32) float hs_rad[8];
+    for (int t = 0; t < nt; ++t) {
+        rad_dequant_q8_0(static_cast<const uint8_t*>(hq[t]), n_ff, hf);
+        strata::quant::iqr_mad::fwht128_to_q8_host(hf, 1u, nkb, hq_rad, hs_rad);
+        rad_trellis_u4_rows_host(blob + f.down_off, hq_rad, hs_rad, r0, r1, out[t] + r0);
+    }
+}
+}  // namespace
+
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt,
                     float* const* ff, int r0, int r1) {
+    if (f.gu_type == strata::kernels::kNativeTypeRadTrellis) {
+        rad_cpu_gu_rows(f, blob, act, nt, ff, r0, r1);
+        return;
+    }
     native_gu_rows_impl<NativeArithmetic::Default>(f, blob, act, nt, ff, r0, r1);
 }
 
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt,
                       float* const* out, int r0, int r1) {
+    if (f.d_type == strata::kernels::kNativeTypeRadTrellis) {
+        rad_cpu_down_rows(f, blob, hq, nt, out, r0, r1);
+        return;
+    }
     native_down_rows_impl<NativeArithmetic::Default>(f, blob, hq, nt, out, r0, r1);
 }
 

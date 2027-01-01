@@ -3538,7 +3538,7 @@ inline bool launch_moe_direct_w13_situ_gguf(
     const dim3 grid((inter + 3) / 4, B * top_k);
     switch (gt) {
 #define CASE_W13(T) case (T): k_moe_direct_w13_situ_gguf<(T)><<<grid, 256, 0, stream>>>(exps, topk_ids, X_f16, act_out, B, top_k, D, inter, beta, lb); return true
-        CASE_W13(19u); CASE_W13(21u); CASE_W13(16u); CASE_W13(17u); CASE_W13(22u);
+        CASE_W13(19u); CASE_W13(21u); CASE_W13(18u); CASE_W13(16u); CASE_W13(17u); CASE_W13(22u);
         CASE_W13(42u); CASE_W13(23u); CASE_W13(12u); CASE_W13(13u); CASE_W13(14u);
         CASE_W13(20u); CASE_W13(2u);  CASE_W13(8u);
 #undef CASE_W13
@@ -3553,7 +3553,7 @@ inline bool launch_moe_direct_w2_par_gguf(
     const dim3 grid((D + 7) / 8, B * top_k);
     switch (dt) {
 #define CASE_W2(T) case (T): k_moe_direct_w2_par_gguf<(T)><<<grid, 256, 0, stream>>>(exps, topk_ids, act_in, y_part, B, top_k, D, inter); return true
-        CASE_W2(19u); CASE_W2(21u); CASE_W2(16u); CASE_W2(17u); CASE_W2(22u);
+        CASE_W2(19u); CASE_W2(21u); CASE_W2(18u); CASE_W2(16u); CASE_W2(17u); CASE_W2(22u);
         CASE_W2(42u); CASE_W2(23u); CASE_W2(12u); CASE_W2(13u); CASE_W2(14u);
         CASE_W2(20u); CASE_W2(2u);  CASE_W2(8u);
 #undef CASE_W2

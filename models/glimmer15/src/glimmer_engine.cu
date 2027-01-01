@@ -23,6 +23,9 @@
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/rdna2_sdot4_dense.hpp"
+#if defined(STRATA_GLIMMER_HIP)
+#include "strata/kernels/rdna2_fdot2_gemm.cuh"
+#endif
 #include "../../../engine/src/prefill/rocblas_tuning.hpp"
 #define ROCBLAS_BETA_FEATURES_API
 #include <rocblas/rocblas.h>
@@ -465,7 +468,7 @@ private:
 };
 
 inline bool is_iq_type(int gt) {
-    return gt == 16 || gt == 17 || gt == 18 || gt == 19 || gt == 21 || gt == 22 || gt == 23;
+    return gt == 16 || gt == 17 || gt == 18 || gt == 19 || gt == 21 || gt == 22 || gt == 23 || gt == 29;
 }
 
 inline cudaDataType_t ggml_to_cuda_dtype(int gt) {
@@ -920,6 +923,12 @@ struct GlimmerEngine::Impl {
                 } else {
                     a_f16 = static_cast<const __half*>(mat.d_ptr) + static_cast<size_t>(n0) * K;
                 }
+                if (strata::kernels::rdna2_fdot2::launch<float>(
+                        reinterpret_cast<const uint16_t*>(w.x_f16),
+                        reinterpret_cast<const uint16_t*>(a_f16),
+                        y_f32 + n0, T, nb, K, N, 0.0f, w.stream)) {
+                    continue;
+                }
                 const auto* row = w.rb_hhs_tuned ? w.rb_hhs_table.closest(nb, K, nb, T) : nullptr;
                 const int sol = (row && row->tuned) ? row->solution : 0;
                 cublasStatus_t st;
@@ -1163,6 +1172,12 @@ struct GlimmerEngine::Impl {
                 w.x_f16_valid = true;
             }
             fq4::launch_fq4_dequant_f16(mat.d_ptr, reinterpret_cast<__half*>(w.deq_f16), N, K, w.stream);
+            if (strata::kernels::rdna2_fdot2::launch<float>(
+                    reinterpret_cast<const uint16_t*>(w.x_f16),
+                    reinterpret_cast<const uint16_t*>(w.deq_f16),
+                    y_f32, T, N, K, N, 0.0f, w.stream)) {
+                return;
+            }
             const float alpha = 1.0f, beta = 0.0f;
             const bool use_f16o = glimmer_prefill_f16o_enabled() &&
                                   static_cast<size_t>(N) * T <= w.y_f16_elems;
@@ -1238,6 +1253,12 @@ struct GlimmerEngine::Impl {
                 w.x_f16_valid = true;
             }
             strata::kernels::dequant_f16(mat.ggml_type, mat.d_ptr, 0, N, K, w.deq_f16, w.stream);
+            if (strata::kernels::rdna2_fdot2::launch<float>(
+                    reinterpret_cast<const uint16_t*>(w.x_f16),
+                    reinterpret_cast<const uint16_t*>(w.deq_f16),
+                    y_f32, T, N, K, N, 0.0f, w.stream)) {
+                return;
+            }
             const float alpha = 1.0f, beta = 0.0f;
             const bool use_f16o = glimmer_prefill_f16o_enabled() &&
                                   static_cast<size_t>(N) * T <= w.y_f16_elems;
@@ -1319,7 +1340,8 @@ struct GlimmerEngine::Impl {
                 return;
             }
         }
-        if (T >= 1 && T <= 16 && expdec::glimmer_expdec_enabled() &&
+        // Use Wave32 EXPDEC for T=1..8; let single-pass multi-row glimmer_t16_rdna2 handle T=9..16 (1.41-1.83x faster).
+        if (T >= 1 && T <= 8 && expdec::glimmer_expdec_enabled() &&
             glimmer_expdec_fast_type(mat.ggml_type) && (K & 255) == 0) {
             if (!w.q8_1_valid) {
                 quantize_q8_chunks(T);
@@ -1601,9 +1623,15 @@ struct GlimmerEngine::Impl {
 
                 if (T > 16 && cfg.n_head == 32 && cfg.n_kv == 2 && cfg.head_dim == 128) {
 #if defined(STRATA_GLIMMER_HIP)
-                    kernels::k_gqa_flash_prefill<<<dim3((T + 3) / 4, 2 * cfg.n_kv), 256, 0, w.stream>>>(
-                        w.q, w.cache_k[l], w.cache_v[l], w.attn_out,
-                        w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, attn_scale);
+                    if (glimmer_t16_enabled()) {
+                        kernels::k_gqa_flash_prefill_w32<<<dim3((T + 3) / 4, 4 * cfg.n_kv), 256, 0, w.stream>>>(
+                            w.q, w.cache_k[l], w.cache_v[l], w.attn_out,
+                            w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, attn_scale);
+                    } else {
+                        kernels::k_gqa_flash_prefill<<<dim3((T + 3) / 4, 2 * cfg.n_kv), 256, 0, w.stream>>>(
+                            w.q, w.cache_k[l], w.cache_v[l], w.attn_out,
+                            w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, attn_scale);
+                    }
 #else
                     static const bool pf_q8tile = [] {
                         const char* v = GLIMMER15_GETENV("STRATA_GLIMMER15_PF_Q8TILE", "GLIMMER_PF_Q8TILE");
@@ -1630,15 +1658,30 @@ struct GlimmerEngine::Impl {
                 } else if (use_kv_split && w.kv_part_o != nullptr &&
                            T >= 1 && T <= kMaxDraft &&
                            cfg.n_head == 32 && cfg.n_kv == 2 && cfg.head_dim == 128) {
-                    const int splits = (T == 1) ? 64 : 32;
-                    const dim3 g1(2 * cfg.n_kv, (T + 3) / 4, splits);
-                    kernels::k_gqa_attention_fp16_split_s1<<<g1, 256, 0, w.stream>>>(
-                        w.q, w.cache_k[l], w.cache_v[l],
-                        w.kv_part_o, w.kv_part_m, w.kv_part_l,
-                        w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, true, attn_scale, splits);
-                    kernels::k_gqa_attention_q8_split_s2<<<dim3(cfg.n_head, T), 128, 0, w.stream>>>(
-                        w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out,
-                        cfg.n_head, cfg.head_dim, splits);
+#if defined(STRATA_GLIMMER_HIP)
+                    if (glimmer_t16_enabled()) {
+                        const int splits = (T == 1) ? 16 : (T <= 4 ? 8 : 4);
+                        const dim3 g1(2 * cfg.n_kv, T, splits);
+                        kernels::k_gqa_attention_fp16_split_s1_w32<8, 32><<<g1, 256, 0, w.stream>>>(
+                            w.q, w.cache_k[l], w.cache_v[l],
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l,
+                            w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, true, attn_scale, splits);
+                        kernels::k_gqa_attention_q8_split_s2<<<dim3(cfg.n_head, T), 128, 0, w.stream>>>(
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out,
+                            cfg.n_head, cfg.head_dim, splits);
+                    } else
+#endif
+                    {
+                        const int splits = (T == 1) ? 64 : 32;
+                        const dim3 g1(2 * cfg.n_kv, (T + 3) / 4, splits);
+                        kernels::k_gqa_attention_fp16_split_s1<<<g1, 256, 0, w.stream>>>(
+                            w.q, w.cache_k[l], w.cache_v[l],
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l,
+                            w.d_pos, T, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, true, attn_scale, splits);
+                        kernels::k_gqa_attention_q8_split_s2<<<dim3(cfg.n_head, T), 128, 0, w.stream>>>(
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out,
+                            cfg.n_head, cfg.head_dim, splits);
+                    }
                 } else {
                     kernels::k_gqa_attention_fp16_w<<<dim3(cfg.n_head, T), 256, 0, w.stream>>>(
                         w.q, w.cache_k[l], w.cache_v[l], w.attn_out,
@@ -2127,9 +2170,37 @@ struct GlimmerEngine::Impl {
                     w.df_cache_k[l], w.df_cache_v[l], w.d_pos, max_ctx,
                     dc.n_head, dc.n_kv, dc.head_dim, dc.rms_eps, dc.rope_base, true, dsw, dc.interleaved_rope);
 
-                kernels::k_gqa_attention_fp16_w<<<dim3(dc.n_head, M), 256, 0, w.stream>>>(
-                    w.q, w.df_cache_k[l], w.df_cache_v[l], w.attn_out,
-                    w.df_d_kv_len, dc.n_head, dc.n_kv, dc.head_dim, dsw, false, attn_scale);
+#if defined(STRATA_GLIMMER_HIP)
+                if (glimmer_t16_enabled() && w.kv_part_o != nullptr &&
+                    M >= 1 && M <= kMaxDraft &&
+                    dc.n_head == 32 && dc.head_dim == 128 &&
+                    (dc.n_kv == 2 || dc.n_kv == 8)) {
+                    if (dc.n_kv == 8) {
+                        const int splits = (M == 1) ? 8 : (M <= 4 ? 4 : 2);
+                        kernels::k_gqa_attention_fp16_split_s1_w32<4, 16><<<dim3(dc.n_head / 4, M, splits), 128, 0, w.stream>>>(
+                            w.q, w.df_cache_k[l], w.df_cache_v[l],
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l,
+                            w.df_d_kv_len, M, dc.n_head, dc.n_kv, dc.head_dim, dsw, false, attn_scale, splits);
+                        kernels::k_gqa_attention_q8_split_s2<<<dim3(dc.n_head, M), 128, 0, w.stream>>>(
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out,
+                            dc.n_head, dc.head_dim, splits);
+                    } else {
+                        const int splits = (M == 1) ? 16 : (M <= 4 ? 8 : 4);
+                        kernels::k_gqa_attention_fp16_split_s1_w32<8, 32><<<dim3(dc.n_head / 8, M, splits), 256, 0, w.stream>>>(
+                            w.q, w.df_cache_k[l], w.df_cache_v[l],
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l,
+                            w.df_d_kv_len, M, dc.n_head, dc.n_kv, dc.head_dim, dsw, false, attn_scale, splits);
+                        kernels::k_gqa_attention_q8_split_s2<<<dim3(dc.n_head, M), 128, 0, w.stream>>>(
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l, w.attn_out,
+                            dc.n_head, dc.head_dim, splits);
+                    }
+                } else
+#endif
+                {
+                    kernels::k_gqa_attention_fp16_w<<<dim3(dc.n_head, M), 256, 0, w.stream>>>(
+                        w.q, w.df_cache_k[l], w.df_cache_v[l], w.attn_out,
+                        w.df_d_kv_len, dc.n_head, dc.n_kv, dc.head_dim, dsw, false, attn_scale);
+                }
 
                 project(w, dl.wo, w.attn_out, w.branch, M, false);
                 kernels::k_dflash_conv<<<(M * H + 255) / 256, 256, 0, w.stream>>>(

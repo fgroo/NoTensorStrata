@@ -55,7 +55,17 @@
       "STRATA_QUANT_RDNA_KQ_GFX1030": "1"
     },
     "windows/gfx1030": {
-      "STRATA_MOE_SH_STREAM": "0"
+      "STRATA_MOE_SH_STREAM": "0",
+      "STRATA_VERIFY_ASYNC_LAUNCH": "0"
+    },
+    "windows/gfx1031": {
+      "STRATA_MOE_SH_STREAM": "0",
+      "STRATA_PREFILL_WARM": "0",
+      "STRATA_VERIFY_ASYNC_LAUNCH": "0"
+    },
+    "windows/gfx1032": {
+      "STRATA_MOE_SH_STREAM": "0",
+      "STRATA_VERIFY_ASYNC_LAUNCH": "0"
     }
   }
 }

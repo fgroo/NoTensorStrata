@@ -73,6 +73,11 @@ __device__ __forceinline__ void unpack_q2_0_pair(const uint16_t q16, int& qx, in
 }
 
 // ---------------------------------------------------------------- the dot products (vecdotq.cuh)
+#if defined(__HIP_PLATFORM_AMD__)
+__device__ __forceinline__ int strata_mul24(int a, int b) { return __mul24(a, b); }
+#else
+__device__ __forceinline__ int strata_mul24(int a, int b) { return a * b; }
+#endif
 __device__ __forceinline__ float vec_dot_q2_0_q8_1(const void* __restrict__ vbq, const block_q8_1* __restrict__ bq8_1,
                                                    const int& kbx, const int& iqs) {
     const block_q2_0* bq2_0 = (const block_q2_0*) vbq + kbx;
@@ -112,7 +117,7 @@ __device__ __forceinline__ float vec_dot_iq2_xxs_q8_1(const void* __restrict__ v
         sumi = ggml_cuda_dp4a(grid1, u1, sumi);
     }
     const int ls = aux32 >> 27 | 1;
-    sumi = sumi * ls / 8;
+    sumi = strata_mul24(sumi, ls) / 8;
     const float d = strata_scale_mul_f16(bq2->d, bq8_1[iqs / 2].ds);
     return d * sumi;
 }
@@ -142,7 +147,7 @@ __device__ __forceinline__ float vec_dot_iq2_xs_q8_1(const void* __restrict__ vb
             sumi1 = ggml_cuda_dp4a(grid_h, u1, sumi1);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (strata_mul24(sumi0, ls0) + strata_mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const float d = strata_scale_mul_f16(bq2->d, bq8_1[iqs / 2].ds);
     return d * sumi;
 }
@@ -172,7 +177,7 @@ __device__ __forceinline__ float vec_dot_iq2_s_q8_1(const void* __restrict__ vbq
             sumi1 = ggml_cuda_dp4a(grid_h, u1, sumi1);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (strata_mul24(sumi0, ls0) + strata_mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const float d = strata_scale_mul_f16(bq2->d, bq8_1[iqs / 2].ds);
     return d * sumi;
 }
@@ -198,7 +203,7 @@ __device__ __forceinline__ float vec_dot_iq3_xxs_q8_1(const void* __restrict__ v
         sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
     }
     const int ls = aux32 >> 28;
-    sumi = (ls * sumi + sumi / 2) / 2;
+    sumi = (strata_mul24(ls, sumi) + sumi / 2) / 2;
     const float d = strata_scale_mul_f16(bq3->d, bq8_1[iqs / 2].ds);
     return d * sumi;
 }
@@ -223,7 +228,7 @@ __device__ __forceinline__ float vec_dot_iq3_s_q8_1(const void* __restrict__ vbq
         sumi = ggml_cuda_dp4a(grid_l, u0, sumi);
         sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
     }
-    sumi *= 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
+    sumi = strata_mul24(sumi, 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F));
     const float d = strata_scale_mul_f16(bq3->d, bq8_1[iqs / 2].ds);
     return d * sumi;
 }
@@ -294,7 +299,7 @@ __device__ __forceinline__ float vec_dot_iq4_xs_q8_1(const void* __restrict__ vb
         sumi = ggml_cuda_dp4a(v.y, u1, sumi);
     }
     const int ls = ((bq4->scales_l[iqs / 8] >> (iqs & 0x04)) & 0x0F) | (((bq4->scales_h >> (iqs / 2)) & 0x03) << 4);
-    sumi *= ls - 32;
+    sumi = strata_mul24(sumi, ls - 32);
     const float d = strata_scale_mul_f16(bq4->d, bq8_1[iqs / 4].ds);
     return d * sumi;
 }
@@ -670,8 +675,8 @@ __device__ __forceinline__ float vec_dot_q2_K_q8_1(const void* __restrict__ vbq,
         sumu1 = ggml_cuda_dp4a(0x01010101, u[k + 4], sumu1);
     }
     const uint8_t sc0 = b->scales[2 * iqs + 0], sc1 = b->scales[2 * iqs + 1];
-    const int sumi = sumi0 * (int) (sc0 & 0x0F) + sumi1 * (int) (sc1 & 0x0F);
-    const int sumu = sumu0 * (int) (sc0 >> 4) + sumu1 * (int) (sc1 >> 4);
+    const int sumi = strata_mul24(sumi0, (int) (sc0 & 0x0F)) + strata_mul24(sumi1, (int) (sc1 & 0x0F));
+    const int sumu = strata_mul24(sumu0, (int) (sc0 >> 4)) + strata_mul24(sumu1, (int) (sc1 >> 4));
     const float2 dm = __half22float2(b->dm);
     const float d8 = __low2float(bq8_1[iqs].ds);
     return d8 * (dm.x * (float) sumi - dm.y * (float) sumu);
@@ -704,7 +709,7 @@ __device__ __forceinline__ float vec_dot_q3_K_q8_1(const void* __restrict__ vbq,
     }
     const int s0 = q3_k_scale_at(b->scales, 2 * iqs + 0);
     const int s1 = q3_k_scale_at(b->scales, 2 * iqs + 1);
-    return __half2float(b->d) * __low2float(bq8_1[iqs].ds) * (float) (sumi0 * s0 + sumi1 * s1);
+    return __half2float(b->d) * __low2float(bq8_1[iqs].ds) * (float) (strata_mul24(sumi0, s0) + strata_mul24(sumi1, s1));
 }
 // Unaligned-safe FP32 load for NVFP4 expert tail scales {s_gate, s_up, s_down, 0} on mixed (gu_type, d_type) blobs.
 __device__ __forceinline__ float ld_f32_u(const uint8_t* p) {

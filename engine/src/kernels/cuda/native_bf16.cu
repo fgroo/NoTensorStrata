@@ -92,6 +92,37 @@ __global__ void bf16_f32_mmvf_kernel(const float* __restrict__ x, const uint16_t
             }
             mmvf_chk_note(acc, acc2, (int) blockIdx.x, t, n_in);
         }
+    } else if (BLOCK_SIZE == 256 && fast != 0 && n_in == 2048) {
+        // Qwen4 2048-input fast path: 4 passes of 256 pairs (4096 B/row); static-register staggered weight
+        // issue breaks RDNA2 4 KiB GDDR6 channel camping with 0 spills and strict ascending FMA order (bit_diffs == 0).
+        uint32_t w0, w1, w2, w3;
+        const uint32_t* wp = weights2 + t;
+        const int s0 = (int) blockIdx.x & 3;
+        if (s0 == 0)      { w0 = wp[0];           w1 = wp[BLOCK_SIZE];     w2 = wp[2 * BLOCK_SIZE]; w3 = wp[3 * BLOCK_SIZE]; }
+        else if (s0 == 1) { w1 = wp[BLOCK_SIZE];  w2 = wp[2 * BLOCK_SIZE]; w3 = wp[3 * BLOCK_SIZE]; w0 = wp[0]; }
+        else if (s0 == 2) { w2 = wp[2 * BLOCK_SIZE]; w3 = wp[3 * BLOCK_SIZE]; w0 = wp[0];          w1 = wp[BLOCK_SIZE]; }
+        else              { w3 = wp[3 * BLOCK_SIZE]; w0 = wp[0];           w1 = wp[BLOCK_SIZE];     w2 = wp[2 * BLOCK_SIZE]; }
+        const float2* xp = inputs2 + t;
+        const float2 x0 = xp[0], x1 = xp[BLOCK_SIZE], x2 = xp[2 * BLOCK_SIZE], x3 = xp[3 * BLOCK_SIZE];
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) w0), x0.x, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) (w0 >> 16)), x0.y, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) w1), x1.x, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) (w1 >> 16)), x1.y, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) w2), x2.x, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) (w2 >> 16)), x2.y, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) w3), x3.x, acc);
+        acc = __fmaf_rn(f32_from_bf16((uint16_t) (w3 >> 16)), x3.y, acc);
+        if (fast == 2) {
+            float acc2 = 0.0f;
+            for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
+                const uint32_t weight = *(const volatile uint32_t*) (weights2 + pair);
+                const volatile float* ip = reinterpret_cast<const volatile float*>(inputs2 + pair);
+                const float2 input = make_float2(ip[0], ip[1]);
+                acc2 = __fmaf_rn(f32_from_bf16((uint16_t) weight), input.x, acc2);
+                acc2 = __fmaf_rn(f32_from_bf16((uint16_t) (weight >> 16)), input.y, acc2);
+            }
+            mmvf_chk_note(acc, acc2, (int) blockIdx.x, t, n_in);
+        }
     } else
     for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
         const uint32_t weight = weights2[pair];
@@ -161,6 +192,59 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* x_, int64_t ldx, const u
                     acc[k] = __fmaf_rn(w0, xin[k][qq].x, acc[k]);
                     acc[k] = __fmaf_rn(w1, xin[k][qq].y, acc[k]);
                 }
+            }
+        }
+        if (fast == 2) {
+#pragma unroll
+            for (int k = 0; k < NT; ++k) {
+                if (EXACT_T || k < n_tok) {
+                    float acc2 = 0.0f;
+                    for (int pair = t; pair < n_in / 2; pair += BLOCK_SIZE) {
+                        const uint32_t weight = *(const volatile uint32_t*) (weights2 + pair);
+                        const volatile float* ip = reinterpret_cast<const volatile float*>(reinterpret_cast<const float2*>(x + (size_t) k * ldx) + pair);
+                        const float2 input = make_float2(ip[0], ip[1]);
+                        acc2 = __fmaf_rn(f32_from_bf16((uint16_t) weight), input.x, acc2);
+                        acc2 = __fmaf_rn(f32_from_bf16((uint16_t) (weight >> 16)), input.y, acc2);
+                    }
+                    mmvf_chk_note(acc[k], acc2, (int) blockIdx.x, t, n_in);
+                }
+            }
+        }
+    } else if (BLOCK_SIZE == 256 && fast != 0 && n_in == 2048) {
+        // Qwen4 2048-input multi-row fast path: static-register staggered GDDR6 weight loads (0 spills!)
+        // + k-outer 4-pass L2 activation loads (8 VGPRs total for x) with strict ascending FMA order (bit_diffs == 0).
+        uint32_t w0, w1, w2, w3;
+        if constexpr (PRE >= 4) {
+            w0 = wpre[0]; w1 = wpre[1]; w2 = wpre[2]; w3 = wpre[3];
+        } else {
+            const uint32_t* wp = weights2 + t;
+            const int s0 = (int) blockIdx.x & 3;
+            if (s0 == 0)      { w0 = __ldg(wp + 0);           w1 = __ldg(wp + BLOCK_SIZE);     w2 = __ldg(wp + 2 * BLOCK_SIZE); w3 = __ldg(wp + 3 * BLOCK_SIZE); }
+            else if (s0 == 1) { w1 = __ldg(wp + BLOCK_SIZE);  w2 = __ldg(wp + 2 * BLOCK_SIZE); w3 = __ldg(wp + 3 * BLOCK_SIZE); w0 = __ldg(wp + 0); }
+            else if (s0 == 2) { w2 = __ldg(wp + 2 * BLOCK_SIZE); w3 = __ldg(wp + 3 * BLOCK_SIZE); w0 = __ldg(wp + 0);          w1 = __ldg(wp + BLOCK_SIZE); }
+            else              { w3 = __ldg(wp + 3 * BLOCK_SIZE); w0 = __ldg(wp + 0);           w1 = __ldg(wp + BLOCK_SIZE);     w2 = __ldg(wp + 2 * BLOCK_SIZE); }
+        }
+        const float fw0_0 = f32_from_bf16((uint16_t) w0), fw1_0 = f32_from_bf16((uint16_t) (w0 >> 16));
+        const float fw0_1 = f32_from_bf16((uint16_t) w1), fw1_1 = f32_from_bf16((uint16_t) (w1 >> 16));
+        const float fw0_2 = f32_from_bf16((uint16_t) w2), fw1_2 = f32_from_bf16((uint16_t) (w2 >> 16));
+        const float fw0_3 = f32_from_bf16((uint16_t) w3), fw1_3 = f32_from_bf16((uint16_t) (w3 >> 16));
+#pragma unroll
+        for (int k = 0; k < NT; ++k) {
+            if (EXACT_T || k < n_tok) {
+                const float2* xp = reinterpret_cast<const float2*>(x + (size_t) k * ldx) + t;
+                const float2 x0 = __ldg(xp + 0);
+                const float2 x1 = __ldg(xp + BLOCK_SIZE);
+                const float2 x2 = __ldg(xp + 2 * BLOCK_SIZE);
+                const float2 x3 = __ldg(xp + 3 * BLOCK_SIZE);
+                float a = __fmaf_rn(fw0_0, x0.x, 0.0f);
+                a = __fmaf_rn(fw1_0, x0.y, a);
+                a = __fmaf_rn(fw0_1, x1.x, a);
+                a = __fmaf_rn(fw1_1, x1.y, a);
+                a = __fmaf_rn(fw0_2, x2.x, a);
+                a = __fmaf_rn(fw1_2, x2.y, a);
+                a = __fmaf_rn(fw0_3, x3.x, a);
+                a = __fmaf_rn(fw1_3, x3.y, a);
+                acc[k] = a;
             }
         }
         if (fast == 2) {

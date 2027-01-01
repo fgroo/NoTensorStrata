@@ -145,6 +145,228 @@ static void launch_h(int rw, bool x16, const int8_t* q, const float* sc, const _
     }
 }
 
+
+// ------------------------------------------------------------------------------------------------
+// Single-launch RDNA2 MXFP4 (DC_MX) M=1 trunk decode GEMV (fused LDS x quantize + 2-stage
+// software-pipelined buffer_load_x4<Slc> / ldcs_u2 + RW=2 rows/warp + CU_MODE).
+// Eliminates ~150 separate k_dm_prep launches/token and global xh/xl L2 traffic; each lane owns
+// a full 32-weight MXFP4 block (16 B uint4 + 1 UE8M0 scale byte, zero duplicate scale reads) for
+// K % 1024 == 0 (3072, 4096, 6144, 12288), or 16 weights/lane (uint2) for K == 1536.
+// ------------------------------------------------------------------------------------------------
+template <int KT, int RW, bool X16, bool ACT, typename OutT>
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(256, 4) k_gemv_mxh(
+    const uint8_t* __restrict__ raw, const uint8_t* __restrict__ hi,
+    const __nv_bfloat16* __restrict__ x, int N, int fwht, float clamp_scale, OutT* __restrict__ y) {
+    constexpr int K = KT;
+    constexpr int NCH = K / 128;
+    constexpr bool WIDE32 = ((K % 1024) == 0);
+    constexpr int STEP_W = WIDE32 ? 1024 : 512;
+    constexpr int NC = K / STEP_W;
+    __shared__ __align__(16) int8_t xh[K];
+    __shared__ __align__(16) int8_t xl[X16 ? K : 16];
+    __shared__ float xsc[NCH];
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+#if defined(STRATA_USE_HIP) && STRATA_L3_GFX10
+    const int row0 = __builtin_amdgcn_readfirstlane((int)(blockIdx.x * 8 + warp) * RW);
+    strata::quant::buf_rsrc_t w_desc[RW];
+#else
+    const int row0 = (blockIdx.x * 8 + warp) * RW;
+#endif
+    const uint8_t* rr_raw[RW];
+    const uint8_t* rr_hi[RW];
+    uint4 q4_w[2][WIDE32 ? RW : 1];
+    uint2 q2_w[2][WIDE32 ? 1 : RW];
+    float e[2][RW];
+
+    const uint32_t lane_b = WIDE32 ? (uint32_t)(lane * 16) : (uint32_t)(lane * 8);
+    const uint32_t lane_s = WIDE32 ? (uint32_t)lane : (uint32_t)(lane >> 1);
+    #pragma unroll
+    for (int r = 0; r < RW; ++r) {
+#if defined(STRATA_USE_HIP) && STRATA_L3_GFX10
+        const int row = __builtin_amdgcn_readfirstlane(min(row0 + r, N - 1));
+        rr_raw[r] = raw + (size_t)row * (K >> 1);
+        rr_hi[r] = hi + (size_t)row * (K >> 5);
+        w_desc[r] = strata::quant::make_mubuf_desc(rr_raw[r], (uint32_t)(K >> 1));
+        if constexpr (WIDE32) {
+            q4_w[0][r] = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc[r], lane_b);
+        } else {
+            q2_w[0][r] = qsub::ldcs_u2(reinterpret_cast<const uint2*>(rr_raw[r] + lane_b));
+        }
+#else
+        const int row = min(row0 + r, N - 1);
+        rr_raw[r] = raw + (size_t)row * (K >> 1);
+        rr_hi[r] = hi + (size_t)row * (K >> 5);
+        if constexpr (WIDE32) {
+            q4_w[0][r] = nemochonk_ldcs_u4(reinterpret_cast<const uint4*>(rr_raw[r] + lane_b));
+        } else {
+            q2_w[0][r] = qsub::ldcs_u2(reinterpret_cast<const uint2*>(rr_raw[r] + lane_b));
+        }
+#endif
+        e[0][r] = qsub::ue8m0_half_f((int)rr_hi[r][lane_s]);
+    }
+
+    for (int ch = warp; ch < NCH; ch += 8) {
+        float v[4];
+        const __nv_bfloat16* xr = x + ch * 128 + lane * 4;
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const float f = __bfloat162float(xr[i]);
+            v[i] = ACT ? act_relu2(f, clamp_scale) : f;
+        }
+        if (fwht) warp_fwht128(v, lane);
+        float s;
+        uint32_t wh, wl;
+        sm86q::quant128<X16>(v, s, wh, wl);
+        *reinterpret_cast<uint32_t*>(xh + ch * 128 + lane * 4) = wh;
+        if constexpr (X16) *reinterpret_cast<uint32_t*>(xl + ch * 128 + lane * 4) = wl;
+        if (lane == 0) xsc[ch] = s;
+    }
+    __syncthreads();
+
+    float acc[RW];
+    #pragma unroll
+    for (int r = 0; r < RW; ++r) acc[r] = 0.f;
+
+    #pragma unroll 1
+    for (int c = 0; c < NC; ++c) {
+        const int cur = c & 1;
+        const int nxt = cur ^ 1;
+        if (c + 1 < NC) {
+            const uint32_t nb = (uint32_t)((c + 1) * (STEP_W >> 1)) + lane_b;
+            const uint32_t ns = (uint32_t)((c + 1) * (STEP_W >> 5)) + lane_s;
+            #pragma unroll
+            for (int r = 0; r < RW; ++r) {
+                if constexpr (WIDE32) {
+#if defined(STRATA_USE_HIP) && STRATA_L3_GFX10
+                    q4_w[nxt][r] = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc[r], nb);
+#else
+                    q4_w[nxt][r] = nemochonk_ldcs_u4(reinterpret_cast<const uint4*>(rr_raw[r] + nb));
+#endif
+                } else {
+                    q2_w[nxt][r] = qsub::ldcs_u2(reinterpret_cast<const uint2*>(rr_raw[r] + nb));
+                }
+                e[nxt][r] = qsub::ue8m0_half_f((int)rr_hi[r][ns]);
+            }
+        }
+        if constexpr (WIDE32) {
+            const int base = c * 1024 + lane * 32;
+            const uint4 h0 = *reinterpret_cast<const uint4*>(xh + base);
+            const uint4 h1 = *reinterpret_cast<const uint4*>(xh + base + 16);
+            uint4 l0 = make_uint4(0, 0, 0, 0), l1 = make_uint4(0, 0, 0, 0);
+            if constexpr (X16) {
+                l0 = *reinterpret_cast<const uint4*>(xl + base);
+                l1 = *reinterpret_cast<const uint4*>(xl + base + 16);
+            }
+            const float s = xsc[base >> 7];
+            #pragma unroll
+            for (int r = 0; r < RW; ++r) {
+                const uint4 qv = q4_w[cur][r];
+                const int w0 = qsub::mx4_i8_half(qv.x, false);
+                const int w1 = qsub::mx4_i8_half(qv.x, true);
+                const int w2 = qsub::mx4_i8_half(qv.y, false);
+                const int w3 = qsub::mx4_i8_half(qv.y, true);
+                const int w4 = qsub::mx4_i8_half(qv.z, false);
+                const int w5 = qsub::mx4_i8_half(qv.z, true);
+                const int w6 = qsub::mx4_i8_half(qv.w, false);
+                const int w7 = qsub::mx4_i8_half(qv.w, true);
+                int sh = __dp4a(w0, (int)h0.x, 0);
+                sh = __dp4a(w1, (int)h0.y, sh);
+                sh = __dp4a(w2, (int)h0.z, sh);
+                sh = __dp4a(w3, (int)h0.w, sh);
+                sh = __dp4a(w4, (int)h1.x, sh);
+                sh = __dp4a(w5, (int)h1.y, sh);
+                sh = __dp4a(w6, (int)h1.z, sh);
+                sh = __dp4a(w7, (int)h1.w, sh);
+                if constexpr (X16) {
+                    int sl = __dp4a(w0, (int)l0.x, 0);
+                    sl = __dp4a(w1, (int)l0.y, sl);
+                    sl = __dp4a(w2, (int)l0.z, sl);
+                    sl = __dp4a(w3, (int)l0.w, sl);
+                    sl = __dp4a(w4, (int)l1.x, sl);
+                    sl = __dp4a(w5, (int)l1.y, sl);
+                    sl = __dp4a(w6, (int)l1.z, sl);
+                    sl = __dp4a(w7, (int)l1.w, sl);
+                    acc[r] = fmaf(e[cur][r] * s, fmaf((float)sh, 256.0f, (float)sl), acc[r]);
+                } else {
+                    acc[r] = fmaf(e[cur][r] * s, (float)sh, acc[r]);
+                }
+            }
+        } else {
+            const int base = c * 512 + lane * 16;
+            const uint4 h4 = *reinterpret_cast<const uint4*>(xh + base);
+            uint4 l4 = make_uint4(0, 0, 0, 0);
+            if constexpr (X16) l4 = *reinterpret_cast<const uint4*>(xl + base);
+            const float s = xsc[base >> 7];
+            #pragma unroll
+            for (int r = 0; r < RW; ++r) {
+                const uint2 qv = q2_w[cur][r];
+                const int w0 = qsub::mx4_i8_half(qv.x, false);
+                const int w1 = qsub::mx4_i8_half(qv.x, true);
+                const int w2 = qsub::mx4_i8_half(qv.y, false);
+                const int w3 = qsub::mx4_i8_half(qv.y, true);
+                int sh = __dp4a(w0, (int)h4.x, 0);
+                sh = __dp4a(w1, (int)h4.y, sh);
+                sh = __dp4a(w2, (int)h4.z, sh);
+                sh = __dp4a(w3, (int)h4.w, sh);
+                if constexpr (X16) {
+                    int sl = __dp4a(w0, (int)l4.x, 0);
+                    sl = __dp4a(w1, (int)l4.y, sl);
+                    sl = __dp4a(w2, (int)l4.z, sl);
+                    sl = __dp4a(w3, (int)l4.w, sl);
+                    acc[r] = fmaf(e[cur][r] * s, fmaf((float)sh, 256.0f, (float)sl), acc[r]);
+                } else {
+                    acc[r] = fmaf(e[cur][r] * s, (float)sh, acc[r]);
+                }
+            }
+        }
+    }
+    #pragma unroll
+    for (int r = 0; r < RW; ++r) {
+        float a = acc[r];
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+        if (lane == 0 && row0 + r < N) y[row0 + r] = cvt_out<OutT>(a);
+    }
+}
+
+template <bool ACT, typename OutT>
+static bool try_launch_mxh(const uint8_t* raw, const uint8_t* hi, const __nv_bfloat16* x,
+                           int M, int N, int K, bool fwht, float cs, OutT* y, cudaStream_t st) {
+    // Skip lm_head (N=262144) where 16K blocks would redundantly quantize x; use single-prep qsub_dg there.
+    if (M != 1 || N > 32768) return false;
+    static const int mxh_on = []() {
+        const char* v = NEMOCHONK_GETENV("STRATA_NEMOCHONK_HIP_MXH", "NCX_HIP_MXH");
+        return v ? std::atoi(v) : 1;
+    }();
+    if (!mxh_on) return false;
+    static const int x16_env = []() {
+        const char* v = NEMOCHONK_GETENV("STRATA_NEMOCHONK_HIP_LDS_X16", "NCX_HIP_LDS_X16");
+        return v ? std::atoi(v) : 1;
+    }();
+    const bool x16 = (x16_env != 0);
+    constexpr int RW = 2;
+    const dim3 grid((N + 8 * RW - 1) / (8 * RW));
+    if (x16) {
+        switch (K) {
+            case 1536:  k_gemv_mxh<1536,  RW, true, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 3072:  k_gemv_mxh<3072,  RW, true, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 4096:  k_gemv_mxh<4096,  RW, true, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 6144:  k_gemv_mxh<6144,  RW, true, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 12288: k_gemv_mxh<12288, RW, true, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            default: return false;
+        }
+    } else {
+        switch (K) {
+            case 1536:  k_gemv_mxh<1536,  RW, false, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 3072:  k_gemv_mxh<3072,  RW, false, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 4096:  k_gemv_mxh<4096,  RW, false, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 6144:  k_gemv_mxh<6144,  RW, false, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            case 12288: k_gemv_mxh<12288, RW, false, ACT, OutT><<<grid, 256, 0, st>>>(raw, hi, x, N, fwht ? 1 : 0, cs, y); return true;
+            default: return false;
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // TB=8 LDS-staged multi-token decode trunk GEMV (S8_K and S4_K, M = 1..8, any K % 512 == 0).
 // Supports both 2-plane (X16=true, bit-exact to k_gemv_q8dg) and 1-plane INT8 (X16=false, halves

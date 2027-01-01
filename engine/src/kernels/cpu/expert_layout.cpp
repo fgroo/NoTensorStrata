@@ -714,4 +714,28 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
 #endif
 }
 
+
+bool expert_layout_set_rad(int64_t n_layers, int64_t n_expert, int64_t n_embd, int64_t n_ff, std::string& err) {
+    NativeFmt f{};
+    if (!native_fmt(200, 200, n_embd, n_ff, f, err)) return false;
+    g_layout = ExpertLayout{};
+    g_layout.native = true;
+    g_layout.n_layers = n_layers;
+    g_layout.n_expert = n_expert;
+    g_layout.version = kExpertLayoutVersion;
+    g_layout.fmt.assign((size_t)n_layers, f);
+    g_layout.bytes.assign((size_t)n_layers, (uint64_t)f.bytes);
+    g_layout.offset.resize((size_t)n_layers);
+    g_layout.gguf_off.assign((size_t)(3 * n_layers), 0ull);
+    g_layout.gguf_file.assign((size_t)(3 * n_layers), std::string());
+    uint64_t off = 0;
+    for (int64_t l = 0; l < n_layers; ++l) {
+        g_layout.offset[(size_t)l] = off;
+        off += (uint64_t)n_expert * (uint64_t)f.bytes;
+    }
+    g_layout.max_blob = (uint64_t)f.bytes;
+    g_layout.total = off;
+    return true;
+}
+
 }  // namespace strata::kernels::cpu

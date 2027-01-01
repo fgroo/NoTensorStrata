@@ -50,7 +50,10 @@ void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pair
 void launch_expert_combine(const float* y, const float* wts, int T, int K10, __nv_bfloat16* z_out, cudaStream_t st);
 void launch_expert_combine_accum(const ExpDesc* tab, const int32_t* ids, const float* y, const float* wts, int T, int K10,
                                  float* z_acc, bool first_group, cudaStream_t st);
+void launch_expert_combine_accum_f64(const ExpDesc* tab, const int32_t* ids, const float* y, const float* wts, int T, int K10,
+                                     double* z_acc, bool first_group, cudaStream_t st);
 void launch_f32_to_bf16(const float* src, __nv_bfloat16* dst, size_t n, cudaStream_t st);
+void launch_f64_to_bf16(const double* src, __nv_bfloat16* dst, size_t n, cudaStream_t st);
 void launch_relayout_s8(const uint8_t* raw, size_t nsb, int8_t* q, float* sc, cudaStream_t st);
 void launch_xprep(const __nv_bfloat16* x, int M, int K, bool fwht, float* xh, cudaStream_t st);
 void launch_xprep_act(const __nv_bfloat16* x, int M, int K, bool fwht, float cs, float* xh, cudaStream_t st);
@@ -85,6 +88,10 @@ void launch_gdp_fused(const __nv_bfloat16* fused_in, int T,
 bool gemv_dm_supported(int K);
 void launch_gemv_dm_bf16(const int8_t* q, const float* sc, const __nv_bfloat16* x, int M, int N, int K, bool fwht, bool act, float cs, __nv_bfloat16* y, cudaStream_t st);
 void launch_gemv_dm_f32(const int8_t* q, const float* sc, const __nv_bfloat16* x, int M, int N, int K, bool fwht, float* y, cudaStream_t st);
+void launch_copy_router_lat_mapped(const int32_t* d_ids, int32_t* d_ids_m, int P,
+                                   const __nv_bfloat16* d_lat, uint16_t* d_lat_m, int n_lat,
+                                   cudaStream_t st);
+void launch_copy_tab_mapped(const ExpDesc* d_src_m, ExpDesc* d_dst, int count, cudaStream_t st);
 void launch_scatter_rows(const float* src, const int* pidx, int n, float* y, cudaStream_t st);
 void launch_stream_slabs(const ExpDesc* tab, const int* ids, int np, const uint32_t* nbytes, unsigned long long* sink, int blocks_x, cudaStream_t st);
 void launch_top8_softmax(const float* lg, int rows, int n, int* top_pos, float* top_val, float* pmax, cudaStream_t st);

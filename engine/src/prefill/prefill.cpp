@@ -2873,11 +2873,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             i8_l = i8_same && strata::kernels::native_expert_i8_prompt(i8_L, i8_fr > 0 ? strata::kernels::kI8MinGroupEntries : i8_rows / i8_groups);
                             // BRIEF-45: the few-rows route runs on native_expert_grouped, whose type coverage is wider than
                             // the int8 tile kernel's (e.g. IQ3_S = 21 down). Under the crossing, grouped support opens the gate.
+                            const bool rad_trellis = i8_same && f.gu_type == 200 && f.d_type == 200;
+                            if (rad_trellis) { i8_l = true; i8_few = true; }
                             if (!i8_l && i8_same && i8_fr > 0 &&
                                 strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff) &&
                                 strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts))
                                 i8_l = true;
-                            if (i8_l && i8_fr > 0 && strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts)) {
+                            if (!rad_trellis && i8_l && i8_fr > 0 && strata::kernels::i8_fewrows_takes(i8_fr, i8_rows, i8_experts)) {
                                 int64_t max_rows = 0;   // the most rows one group of the walk launches with
                                 for (size_t j = 0; j < order.size(); j += (size_t) MMQ_GROUP) {
                                     const size_t je = std::min(order.size(), j + (size_t) MMQ_GROUP) - 1;

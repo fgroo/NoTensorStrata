@@ -4886,6 +4886,15 @@ __device__ __forceinline__ float warp_sum_persist(float v) {
     v = add_xor_persist<1>(v);
     return v;
 }
+#if defined(__HIP_DEVICE_COMPILE__)
+using u32x4_nt = uint32_t __attribute__((ext_vector_type(4)));
+__device__ __forceinline__ uint4 ld_w_stream(const uint4* p) {
+    const u32x4_nt v = __builtin_nontemporal_load(reinterpret_cast<const u32x4_nt*>(p));
+    return make_uint4(v[0], v[1], v[2], v[3]);
+}
+#else
+__device__ __forceinline__ uint4 ld_w_stream(const uint4* p) { return __ldg(p); }
+#endif
 __device__ __forceinline__ float dot8_fma(const uint4 w, const float* x, float acc) {
     const float4* x4 = reinterpret_cast<const float4*>(x);
     const float4 x0 = x4[0], x1 = x4[1];
@@ -4923,7 +4932,7 @@ struct PArgs {
 // Returns false when the read was aborted: a block waited longer than `ticks` (the N / 32 blocks were not all resident - the
 // start-up check finds that out by running every T with a short timeout) or another block aborted.  Then every block
 // leaves the kernel; the outputs are not written completely and bar[48] stays set until the host clears the words.
-__device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned* abort_host, unsigned long long ticks) {
+__device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned* abort_host, unsigned long long ticks, unsigned nblocks = (unsigned) NB) {
 #if defined(__GFX11__) || defined(__GFX12__)
     // gfx11 and gfx12 have no s_memrealtime (clang: "needs target feature s-memrealtime"), so no barrier clock: this read is not
     // offered there (fused_gr_persist_init refuses it; an R9700 measured it neutral to 1% slower in #2226), and a launch that gets
@@ -4945,7 +4954,7 @@ __device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned* abort_host, u
         const unsigned gen = vb[32];
         __threadfence();
         const unsigned arrived = atomicAdd(&bar[0], 1u);
-        if (arrived == NB - 1) {
+        if (arrived == nblocks - 1) {
             atomicExch(&bar[0], 0u);
             __threadfence();
             atomicAdd(&bar[32], 1u);
@@ -4978,7 +4987,7 @@ __device__ __forceinline__ bool grid_sync(unsigned* bar, unsigned* abort_host, u
         const unsigned gen = __hip_atomic_load(&bar[32], __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
         __threadfence();
         const unsigned arrived = __hip_atomic_fetch_add(&bar[0], 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
-        if (arrived == NB - 1) {
+        if (arrived == nblocks - 1) {
             __hip_atomic_store(&bar[0], 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
             __hip_atomic_fetch_add(&bar[32], 1u, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
         } else {
@@ -5013,23 +5022,38 @@ __device__ __forceinline__ double dot8d(const uint4 w, const float* x) {
     }
     return acc;
 }
-template <int T, bool DP = false>
+template <int T, bool DP = false, bool SPLIT2 = false>
 __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     using A = typename std::conditional<DP, double, float>::type;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Coalesced 32-lane/row Phase C: 1 full wave reads 512 B/row coalesced, hoists lo[0..255] into
+    // <=64 VGPRs (zero LDS reads in the w_up loop; drops LDS 3x and VGPRs to 34..90, 1.23-1.33x faster at T=6..8).
+    constexpr bool kCoal32 = !DP && (LR >= 256) && (LR <= 512) && ((LR & 7) == 0) && (((HC * UPC) & 7) == 0);
+#else
+    constexpr bool kCoal32 = false;
+#endif
+    constexpr bool kSplit2 = SPLIT2 && kCoal32 && ((LR % 32) == 0) && ((UPC % 2) == 0) && (((HC * (UPC / 2)) & 7) == 0);
+    constexpr int kNB = kSplit2 ? (2 * NB) : NB;
+    constexpr int kUPC = kSplit2 ? (UPC / 2) : UPC;
+    constexpr int kTailLr = (kCoal32 && LR > 256) ? (LR - 256) : 0;
+    constexpr int kLoCols = kCoal32 ? (kTailLr > 0 ? kTailLr : 1) : LR;
     // xs (phase A) and g (phase C) have disjoint lifetimes separated by two grid barriers.
     __shared__ __align__(16) union {
         float xs[T][SL];
-        float g[T][HC][UPC];
+        float g[T][HC][kUPC];
     } s_xg;
     float (&xs)[T][SL] = s_xg.xs;
-    float (&g)[T][HC][UPC] = s_xg.g;
-    __shared__ __align__(16) float lo[T][LR];
+    float (&g)[T][HC][kUPC] = s_xg.g;
+    __shared__ __align__(16) float lo[T][kLoCols];
     __shared__ float s_rs[T][HC];
     const int tid = threadIdx.x, lane = tid & 31, b = blockIdx.x;
+    const int sl_idx = kSplit2 ? (b >> 1) : b;
+    const int rh = kSplit2 ? (b & 1) : 0;
     const FusedGrArgs& a0 = f.a[0];
-    // (A) block b: columns [128 b, 128 b + 128) of D (one stream): R' * w_norm into LDS, the slice's sum of squares, and
-    // the UNSCALED partial dots of the LR down + HC inject rows (w . xn = sum_c rs[c] (w[:, c] . x'[c]))
-    const int c_b = b / SPS, col0 = b * SL;
+    // (A) slice sl_idx: columns [128*sl_idx, 128*sl_idx + 128) of D: R' * w_norm into LDS, slice sum of squares, and
+    // unscaled partial dots. With kSplit2 (2*NB blocks for T>=5 when resident), rh=0 does rows [0, LR/2) + ssp,
+    // rh=1 does [LR/2, LR) + inject (100% bitwise identical to NB blocks).
+    const int c_b = sl_idx / SPS, col0 = sl_idx * SL;
     if (tid < T * (SL / 4)) {
         const int k = tid / (SL / 4), o4 = tid - k * (SL / 4);
         const FusedGrArgs& a = f.a[k];
@@ -5041,17 +5065,19 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
             r.x = fmaf(bo.x, gw, r.x); r.y = fmaf(bo.y, gw, r.y); r.z = fmaf(bo.z, gw, r.z); r.w = fmaf(bo.w, gw, r.w);
         }
         const float4 gn = *reinterpret_cast<const float4*>(a.w_norm + i);
-        if constexpr (DP) {
-            double ss = (double) r.x * r.x + (double) r.y * r.y + (double) r.z * r.z + (double) r.w * r.w;
-            ss += shfl_xor_persist(ss, 16);
-            ss = add_xor_persist<8>(ss);
-            ss = add_xor_persist<4>(ss);
-            ss = add_xor_persist<2>(ss);
-            ss = add_xor_persist<1>(ss);
-            if (lane == 0) f.sspd[k * NB + b] = ss;
-        } else {
-            const float ss = warp_sum_persist(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);   // warp k = token k
-            if (lane == 0) f.ssp[k * NB + b] = ss;
+        if (!kSplit2 || rh == 0) {
+            if constexpr (DP) {
+                double ss = (double) r.x * r.x + (double) r.y * r.y + (double) r.z * r.z + (double) r.w * r.w;
+                ss += shfl_xor_persist(ss, 16);
+                ss = add_xor_persist<8>(ss);
+                ss = add_xor_persist<4>(ss);
+                ss = add_xor_persist<2>(ss);
+                ss = add_xor_persist<1>(ss);
+                if (lane == 0) f.sspd[k * NB + sl_idx] = ss;
+            } else {
+                const float ss = warp_sum_persist(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);
+                if (lane == 0) f.ssp[k * NB + sl_idx] = ss;
+            }
         }
         *reinterpret_cast<float4*>(&xs[k][o4 * 4]) = make_float4(r.x * gn.x, r.y * gn.y, r.z * gn.z, r.w * gn.w);
     }
@@ -5060,7 +5086,6 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
     const bool inj = a0.w_inject != nullptr;
     const int nrows = inj ? NR : LR;
     auto consume_down = [&](int r, const uint4 w) {
-        // Only lane hl == k retains token k's reduced dot, avoiding an acc[T] live array and T write branches.
         A my_acc = 0;
 #pragma unroll
         for (int k = 0; k < T; ++k) {
@@ -5077,23 +5102,42 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
 #endif
         }
         if (hl < T) {
-            if constexpr (DP) f.partd[((size_t) hl * NR + r) * NB + b] = my_acc;
-            else f.part[((size_t) hl * NR + r) * NB + b] = (float) my_acc;
+            if constexpr (DP) f.partd[((size_t) hl * NR + r) * NB + sl_idx] = my_acc;
+            else f.part[((size_t) hl * NR + r) * NB + sl_idx] = (float) my_acc;
         }
     };
-    if constexpr (DP) {
-#pragma unroll 1
-        for (int r = hw; r < LR; r += 16)
-            consume_down(r, __ldg(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
-    } else {
+    if constexpr (kSplit2) {
+        const int r0 = rh * (LR / 2);
+        constexpr int kSteps = (LR / 2) / 16;
+        const int st0 = ((kSteps & (kSteps - 1)) == 0) ? (sl_idx & (kSteps - 1)) : (sl_idx % kSteps);
 #pragma unroll 2
-        for (int r = hw; r < LR; r += 16)
-            consume_down(r, __ldg(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
+        for (int it = 0; it < kSteps; ++it) {
+            const int s = (it + st0 < kSteps) ? (it + st0) : (it + st0 - kSteps);
+            const int r = r0 + s * 16 + hw;
+            consume_down(r, ld_w_stream(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
+        }
+        if (rh == 1 && inj && hw < HC)
+            consume_down(LR + hw, ld_w_stream(reinterpret_cast<const uint4*>(a0.w_inject + (size_t) hw * D + col0) + hl));
+    } else {
+        if constexpr (DP) {
+#pragma unroll 1
+            for (int r = hw; r < LR; r += 16)
+                consume_down(r, __ldg(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
+        } else {
+            constexpr int kSteps = LR / 16;
+            const int st0 = ((kSteps & (kSteps - 1)) == 0) ? (sl_idx & (kSteps - 1)) : (sl_idx % kSteps);
+#pragma unroll 2
+            for (int it = 0; it < kSteps; ++it) {
+                const int s = (it + st0 < kSteps) ? (it + st0) : (it + st0 - kSteps);
+                const int r = s * 16 + hw;
+                consume_down(r, ld_w_stream(reinterpret_cast<const uint4*>(a0.w_down + (size_t) r * D + col0) + hl));
+            }
+        }
+        if (inj && hw < HC)
+            consume_down(LR + hw, ld_w_stream(reinterpret_cast<const uint4*>(a0.w_inject + (size_t) hw * D + col0) + hl));
     }
-    if (inj && hw < HC)
-        consume_down(LR + hw, __ldg(reinterpret_cast<const uint4*>(a0.w_inject + (size_t) hw * D + col0) + hl));
-    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks)) return;
-    // (B) rs per stream (every block), then rows (k, r) = b + NB j reduced to lo / inject by the blocks in turn
+    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks, (unsigned) kNB)) return;
+    // (B) rs per stream (every block), then rows (k, r) = b + kNB j reduced to lo / inject by the blocks in turn
     if (tid < T * HC) {
         const int k = tid / HC, c = tid - k * HC;
         float rr;
@@ -5110,7 +5154,7 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
         if (b == 0) f.a[k].rs[c] = rr;
     }
     __syncthreads();
-    for (int idx = b + NB * tid; idx < T * nrows; idx += NB * THREADS) {
+    for (int idx = b + kNB * tid; idx < T * nrows; idx += kNB * THREADS) {
         const int k = idx / nrows, r = idx - k * nrows;
         A sum = 0;
         if constexpr (DP) {
@@ -5142,7 +5186,71 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
             f.a[k].inject_out[r - LR] = (float) sum;
         }
     }
-    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks)) return;
+    if (!grid_sync(f.bar, f.abort_host, f.timeout_ticks, (unsigned) kNB)) return;
+    if constexpr (kCoal32) {
+        if constexpr (kTailLr > 0) {
+            for (int idx = tid; idx < T * kTailLr; idx += THREADS) {
+                const int k = idx / kTailLr, r = idx - k * kTailLr;
+                lo[k][r] = f.a[k].lo[256 + r];
+            }
+            __syncthreads();
+        }
+        // (C) 32-lane coalesced wave-per-row up projection: 512 B coalesced loads, lo[0..255] hoisted in <=64 VGPRs.
+        float lreg[T][8];
+#pragma unroll
+        for (int k = 0; k < T; ++k) {
+            const float4 a0_lo = __ldg(reinterpret_cast<const float4*>(f.a[k].lo + lane * 8 + 0));
+            const float4 a1_lo = __ldg(reinterpret_cast<const float4*>(f.a[k].lo + lane * 8 + 4));
+            lreg[k][0] = a0_lo.x; lreg[k][1] = a0_lo.y; lreg[k][2] = a0_lo.z; lreg[k][3] = a0_lo.w;
+            lreg[k][4] = a1_lo.x; lreg[k][5] = a1_lo.y; lreg[k][6] = a1_lo.z; lreg[k][7] = a1_lo.w;
+        }
+        const int warp = tid >> 5;
+        const int d0 = b * kUPC;
+        constexpr int kP = (HC * kUPC) / 8;
+        const int p0 = ((kP & (kP - 1)) == 0) ? (b & (kP - 1)) : (b % kP);
+#pragma unroll 2
+        for (int ip = 0; ip < kP; ++ip) {
+            const int p = (ip + p0 < kP) ? (ip + p0) : (ip + p0 - kP);
+            const int rloc = p * 8 + warp;
+            const int uc = rloc / kUPC, udd = rloc - uc * kUPC, ui = uc * N + d0 + udd;
+            const uint4* wp = reinterpret_cast<const uint4*>(a0.w_up + (size_t) ui * LR);
+            const uint4 w = ld_w_stream(wp + lane);
+            uint4 wt = make_uint4(0u, 0u, 0u, 0u);
+            if constexpr (kTailLr > 0) {
+                if (lane < kTailLr / 8) wt = ld_w_stream(wp + 32 + lane);
+            }
+            float my_acc = 0.0f;
+#pragma unroll
+            for (int k = 0; k < T; ++k) {
+                float v = dot8_fma(w, lreg[k], 0.0f);
+                if constexpr (kTailLr > 0) {
+                    if (lane < kTailLr / 8) v = dot8_fma(wt, &lo[k][lane * 8], v);
+                }
+                v = warp_sum_persist(v);
+                if (lane == k) my_acc = v;
+            }
+            if (lane < T) g[lane][uc][udd] = my_acc;
+        }
+        __syncthreads();
+        // Coalesced epilogue + HC stream reduce across col = 0..kUPC-1
+        for (int idx = tid; idx < T * kUPC; idx += THREADS) {
+            const int k = idx / kUPC, col = idx - k * kUPC;
+            const FusedGrArgs& a = f.a[k];
+            const float bo = a.apply ? a.bo_prev[d0 + col] : 0.0f;
+            float s = 0.0f;
+#pragma unroll
+            for (int c = 0; c < HC; ++c) {
+                const int ui = c * N + d0 + col;
+                float rv = a.R[ui];
+                if (a.apply) {
+                    rv = fmaf(bo, 2.0f * sigmoidf_(a.inj_prev[c] / (float) HC), rv);
+                    a.R_out[ui] = rv;
+                }
+                s += rv * a0.w_norm[ui] * s_rs[k][c] * sigmoidf_(g[k][c][col]);
+            }
+            a.mixed[d0 + col] = s / (float) HC;
+        }
+    } else {
     for (int idx = tid; idx < T * LR; idx += THREADS) {
         const int k = idx / LR, r = idx - k * LR;
         lo[k][r] = f.a[k].lo[r];
@@ -5210,6 +5318,7 @@ __global__ void __launch_bounds__(THREADS) persist_kernel(PArgs f) {
         for (int c = 0; c < HC; ++c) s += g[k][c][col];
         f.a[k].mixed[b * UPC + col] = s / (float) HC;
     }
+    }
 }
 struct DevState {
     float* part = nullptr;
@@ -5220,6 +5329,7 @@ struct DevState {
     unsigned* abort_h = nullptr;   // host-mapped abort mirror (zero-sync host poll)
     unsigned* abort_d = nullptr;   // device pointer to abort_h (written only on timeout)
     int max_t = 0;      // 0: off on this card
+    bool split2_ok[kFusedGrMaxT + 1] = {};   // true when 2*NB persistent blocks fit resident for T>=5
     bool tried = false;
     int poison_events = 0;   // bar[48] poison clears (one default-read tick each, then the persist resumes)
 };
@@ -5228,17 +5338,31 @@ using KFn = void (*)(PArgs);
 template <bool DP>
 KFn kernel_t(int T) {
     switch (T) {
-        case 1: return persist_kernel<1, DP>;
-        case 2: return persist_kernel<2, DP>;
-        case 3: return persist_kernel<3, DP>;
-        case 4: return persist_kernel<4, DP>;
-        case 5: return persist_kernel<5, DP>;
-        case 6: return persist_kernel<6, DP>;
-        case 7: return persist_kernel<7, DP>;
-        case 8: return persist_kernel<8, DP>;
+        case 1: return persist_kernel<1, DP, false>;
+        case 2: return persist_kernel<2, DP, false>;
+        case 3: return persist_kernel<3, DP, false>;
+        case 4: return persist_kernel<4, DP, false>;
+        case 5: return persist_kernel<5, DP, false>;
+        case 6: return persist_kernel<6, DP, false>;
+        case 7: return persist_kernel<7, DP, false>;
+        case 8: return persist_kernel<8, DP, false>;
     }
     return nullptr;
 }
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr bool kSplit2ArchOk = (LR >= 256) && (LR <= 512) && ((LR % 32) == 0) && ((UPC % 2) == 0) && (((HC * (UPC / 2)) & 7) == 0);
+KFn kernel_split2_t(int T) {
+    if constexpr (kSplit2ArchOk) {
+        switch (T) {
+            case 5: return persist_kernel<5, false, true>;
+            case 6: return persist_kernel<6, false, true>;
+            case 7: return persist_kernel<7, false, true>;
+            case 8: return persist_kernel<8, false, true>;
+        }
+    }
+    return nullptr;
+}
+#endif
 bool dp_on() {
     static const bool dp = [] { const char* v = std::getenv("STRATA_HC_PERSIST"); return v != nullptr && std::atoi(v) == 3; }();
     return dp;
@@ -5257,6 +5381,12 @@ void launch(const FusedGrArgs* a, int n_tok, const DevState& st, cudaStream_t s,
     PArgs f;
     for (int t = 0; t < n_tok; ++t) f.a[t] = a[t];
     f.part = st.part; f.ssp = st.ssp; f.bar = st.bar; f.abort_host = st.abort_d; f.partd = st.partd; f.sspd = st.sspd; f.timeout_ticks = ticks;
+#if defined(__HIP_PLATFORM_AMD__)
+    if (!dp_on() && n_tok >= 5 && n_tok <= kFusedGrMaxT && st.split2_ok[n_tok]) {
+        kernel_split2_t(n_tok)<<<2 * NB, THREADS, 0, s>>>(f);
+        return;
+    }
+#endif
     kernel_for(n_tok)<<<NB, THREADS, 0, s>>>(f);
 }
 bool env_on() {
@@ -5397,8 +5527,27 @@ void fused_gr_persist_init() {
         return finite && rel < 1e-4 ? 0 : 2;
     };
     int max_t = 0;
+#if defined(__HIPCC__)
+    const bool try_split2 = !hcp::dp_on() && hcp::kSplit2ArchOk &&
+                            strata::kernels::gfx_arch_is_discrete_rdna2(prop.gcnArchName);
+#endif
     for (int T = 1; T <= kFusedGrMaxT && ok; ++T) {
-        const int r = check(T);
+        int r = 0;
+#if defined(__HIPCC__)
+        if (try_split2 && T >= 5) {
+            // Probe 2*NB residency with the same 50 ms barrier-timeout self-test (avoids HIP occupancy API mismatch
+            // under HIP 7.1 / HSA_CU_MASK); falls back cleanly to NB blocks if 2*NB is not resident on this card.
+            st.split2_ok[T] = true;
+            r = check(T);
+            if (r == 1) {
+                st.split2_ok[T] = false;
+                r = check(T);
+            }
+        } else
+#endif
+        {
+            r = check(T);
+        }
         if (r == 1) ++timeouts; else if (r == 2) { bad_t = T; ok = false; }
         if (r != 0) break;
         max_t = T;

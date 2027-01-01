@@ -581,6 +581,14 @@ struct Engine {
     void tab_flush(int slot) {
         if (!d_tab_all || !tab_dirty[(size_t)slot]) return;
         tab_build_layer(slot);
+#if defined(STRATA_USE_HIP)
+        if (d_tab_all_m && h_tab_all_m) {
+            std::memcpy(h_tab_all_m + (size_t)slot * NEXP, h_tab_all.data() + (size_t)slot * NEXP, (size_t)NEXP * sizeof(nemochonk::ExpDesc));
+            nemochonk::launch_copy_tab_mapped(d_tab_all_m + (size_t)slot * NEXP, d_tab_all + (size_t)slot * NEXP, NEXP, st);
+            tab_dirty[(size_t)slot] = 0;
+            return;
+        }
+#endif
         CK(cudaMemcpyAsync(d_tab_all + (size_t)slot * NEXP, h_tab_all.data() + (size_t)slot * NEXP, (size_t)NEXP * sizeof(nemochonk::ExpDesc), cudaMemcpyHostToDevice, st));
         tab_dirty[(size_t)slot] = 0;
     }
@@ -635,7 +643,7 @@ struct Engine {
     int32_t* h_lm_ids = nullptr;
     float* d_lm_streams = nullptr;
     bf16* d_lm_latent = nullptr;
-    float* d_lm_zacc = nullptr;
+    double* d_lm_zacc = nullptr;
     int32_t* d_lm_ids = nullptr;
     float* d_lm_wts = nullptr;
     template <class F> void row_ptrs(F f) {
@@ -676,6 +684,11 @@ struct Engine {
     void prefill_prompt(const int* ids, int n_tokens, int tmax, bool want_last_logits);
     int* h_cpidx_pin = nullptr;     // pinned CPU-expert pair indices (a pageable cudaMemcpyAsync is synchronous on HIP)
     int32_t* h_ids = nullptr;       // pinned [Tmax*10]
+    int32_t* d_ids_m = nullptr;     // HIP mapped device alias for h_ids (zero-SDMA compute D2H)
+    uint16_t* h_lat_m = nullptr;    // HIP mapped pinned latent D2H buffer [8*LAT]
+    uint16_t* d_lat_m = nullptr;
+    nemochonk::ExpDesc* h_tab_all_m = nullptr;
+    nemochonk::ExpDesc* d_tab_all_m = nullptr;
     size_t planned_bytes = 0, used_scratch = 0;
     double plan_total_gib = 0;
     double mtp_gib_plan = 0;     // DMTP-5 block weights + its caches (sp-draft): counted in the plan so the pool leaves room for --dmtp5
@@ -1893,7 +1906,15 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
 #endif
     d_tab = dalloc<nemochonk::ExpDesc>(NEXP);
     CK(cudaMallocHost(&h_cpidx_pin, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
+#if defined(STRATA_USE_HIP)
+    if (cudaHostAlloc(&h_ids, (size_t)std::max(Tmax, pp_max) * TOPK * 4, cudaHostAllocMapped) == cudaSuccess) {
+        if (cudaHostGetDevicePointer(&d_ids_m, h_ids, 0) != cudaSuccess) d_ids_m = nullptr;
+    } else {
+        CK(cudaMallocHost(&h_ids, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
+    }
+#else
     CK(cudaMallocHost(&h_ids, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
+#endif
     CK(cudaMallocHost(&h_tab_ring, (size_t)16 * NEXP * sizeof(nemochonk::ExpDesc)));
     CK(cudaMallocHost(&h_pairs_ring, (size_t)16 * 128 * sizeof(int)));
     used_scratch = 0;
@@ -2397,6 +2418,11 @@ void Engine::setup_experts() {
 #if defined(STRATA_USE_HIP)
             // pageable cudaMemcpyAsync is synchronous on HIP: the host would drain the stream at every CPU-expert copy. Pin the vectors (they are never resized).
             (void)cudaHostRegister(h_lat.data(), h_lat.size() * 2, cudaHostRegisterPortable);
+#if defined(STRATA_USE_HIP)
+            if (cpu_mapped && cudaHostAlloc(&h_lat_m, cpu_t * LAT * 2, cudaHostAllocMapped) == cudaSuccess) {
+                if (cudaHostGetDevicePointer(&d_lat_m, h_lat_m, 0) != cudaSuccess) { (void)cudaFreeHost(h_lat_m); h_lat_m = nullptr; d_lat_m = nullptr; }
+            }
+#endif
             (void)cudaHostRegister(h_ycpu.data(), h_ycpu.size() * 4, cudaHostRegisterPortable);
 #endif
             d_ycpu = dalloc<float>(cpu_t * TOPK * LAT);
@@ -2706,6 +2732,11 @@ void Engine::setup_experts() {
 #if defined(STRATA_USE_HIP)
         // Pin h_tab_all so tab_flush() H2D copies stay truly asynchronous on HIP (never synchronously draining st).
         (void)cudaHostRegister(h_tab_all.data(), h_tab_all.size() * sizeof(nemochonk::ExpDesc), cudaHostRegisterPortable);
+#if defined(STRATA_USE_HIP)
+        if (cpu_mapped && cudaHostAlloc(&h_tab_all_m, total_experts * sizeof(nemochonk::ExpDesc), cudaHostAllocMapped) == cudaSuccess) {
+            if (cudaHostGetDevicePointer(&d_tab_all_m, h_tab_all_m, 0) != cudaSuccess) { (void)cudaFreeHost(h_tab_all_m); h_tab_all_m = nullptr; d_tab_all_m = nullptr; }
+        }
+#endif
 #endif
         for (size_t sl = 0; sl < n_moe_layers; ++sl) tab_build_layer((int)sl);
         CK(cudaMemcpy(d_tab_all, h_tab_all.data(), total_experts * sizeof(nemochonk::ExpDesc), cudaMemcpyHostToDevice));
@@ -2802,12 +2833,50 @@ void Engine::shrink_hot_pool_for_kv(size_t want_free) {
 void Engine::restore_hot_pool_after_kv() {
     if (!pool_elastic || tier.nhot_active >= tier.nhot) return;
     const size_t mapped = pool_arena.grow_to(pool_arena.reserved_bytes());
-    int nh = tier.nhot_active;
+    const int old_nh = tier.nhot_active;
+    int nh = old_nh;
     while (nh < tier.nhot && tier.slot_off[(size_t)nh] + tier.slot_cap[(size_t)nh] <= mapped) ++nh;
-    if (nh > tier.nhot_active) {
-        std::fprintf(stderr, "[kv] elastic pool restore: hot slots %d -> %d (pool mapped %.2f GiB)\n",
-                     tier.nhot_active, nh, mapped / 1073741824.0);
+    if (nh > old_nh) {
         tier.nhot_active = nh;
+        // Re-populate restored empty tail slots with highest-heat/prior pinned experts so decode hit rate recovers immediately.
+        int reseeded = 0;
+        if (tier.h_pin && !pack.experts.empty()) {
+            std::vector<int> cands;
+            cands.reserve(pack.experts.size());
+            for (size_t g = 0; g < pack.experts.size(); ++g) {
+                if (tier.res[g] < 0 && source_home((int)g) == HOME_PINNED) cands.push_back((int)g);
+            }
+            std::sort(cands.begin(), cands.end(), [&](int a, int b) {
+                const float ha = (size_t)a < tier.heat.size() ? tier.heat[(size_t)a] : 0.f;
+                const float hb = (size_t)b < tier.heat.size() ? tier.heat[(size_t)b] : 0.f;
+                if (ha != hb) return ha > hb;
+                return a < b;
+            });
+            size_t ci = 0;
+            for (int s = old_nh; s < nh && ci < cands.size(); ++s) {
+                if (tier.slot_g[(size_t)s] >= 0) continue;
+                const size_t cap = tier.slot_cap[(size_t)s];
+                while (ci < cands.size() && pack.experts[(size_t)cands[ci]].bytes > cap) ++ci;
+                if (ci >= cands.size()) break;
+                const int g = cands[ci++];
+                fetch_expert(g, s, stc ? stc : st);
+                tier.res[(size_t)g] = s;
+                tier.slot_g[(size_t)s] = g;
+                tier.last[(size_t)s] = tier.clock++;
+                tab_dirty[(size_t)(g / NEXP)] = 1;
+                ++reseeded;
+            }
+            if (reseeded > 0) {
+                CK(cudaStreamSynchronize(stc ? stc : st));
+                if (d_tab_all) {
+                    for (size_t sl = 0; sl < tab_dirty.size(); ++sl)
+                        if (tab_dirty[sl]) tab_flush((int)sl);
+                    CK(cudaStreamSynchronize(st));
+                }
+            }
+        }
+        std::fprintf(stderr, "[kv] elastic pool restore: hot slots %d -> %d (reseeded %d, pool mapped %.2f GiB)\n",
+                     old_nh, nh, reseeded, mapped / 1073741824.0);
     }
 }
 
@@ -2930,8 +2999,8 @@ int Engine::pp_begin(int n_tokens, int tmax) {
     const int nscr_total = tier.nscratch + std::max(0, stage_n);
     const int pf_half_est = std::max(1, nscr_total / 2);
     const size_t tab_need = (n_moe + 2) * (size_t)NEXP * sizeof(nemochonk::ExpDesc) + 4096;
-    const size_t per_tok_lm = (size_t)R * H * 4 + (size_t)LAT * 2 + (size_t)LAT * 4 + (size_t)TOPK * 4 + (size_t)TOPK * 4;
-    const size_t zacc_s1_need = (size_t)T * LAT * 4 + 256;
+    const size_t per_tok_lm = (size_t)R * H * 4 + (size_t)LAT * 2 + (size_t)LAT * 8 + (size_t)TOPK * 4 + (size_t)TOPK * 4;
+    const size_t zacc_s1_need = (size_t)T * LAT * 8 + 256;
 
     int super_T = T;
     if (lm_env && n_tokens > T) {
@@ -3022,13 +3091,13 @@ int Engine::pp_begin(int n_tokens, int tmax) {
     if (use_multi) {
         d_lm_streams = dalloc<float>((size_t)super_T * R * H);
         d_lm_latent = dalloc<bf16>((size_t)super_T * LAT);
-        d_lm_zacc = dalloc<float>((size_t)super_T * LAT);
+        d_lm_zacc = dalloc<double>((size_t)super_T * LAT);
         d_lm_ids = dalloc<int32_t>((size_t)super_T * TOPK);
         d_lm_wts = dalloc<float>((size_t)super_T * TOPK);
     } else {
         d_lm_streams = d_streams;
         d_lm_latent = d_latent;
-        d_lm_zacc = dalloc<float>((size_t)T * LAT);
+        d_lm_zacc = dalloc<double>((size_t)T * LAT);
         d_lm_ids = d_topk_ids;
         d_lm_wts = d_topk_wts;
     }
@@ -3442,7 +3511,7 @@ void Engine::prefill_super(const int* ids, int M_tot, bool want_last_logits) {
             nemochonk::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
             nemochonk::set_expert_rows(Tc);
             nemochonk::launch_expert_pairs(d_tab_res, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
-            nemochonk::launch_expert_combine_accum(d_tab_res, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
+            nemochonk::launch_expert_combine_accum_f64(d_tab_res, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
                                              Tc, TOPK, d_lm_zacc + (size_t)off * LAT, true, st);
         }
         if (!early_stg) {
@@ -3476,7 +3545,7 @@ void Engine::prefill_super(const int* ids, int M_tot, bool want_last_logits) {
                 if (S > 1) nemochonk::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
                 nemochonk::set_expert_rows(Tc);
                 nemochonk::launch_expert_pairs(d_tab_g, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
-                nemochonk::launch_expert_combine_accum(d_tab_g, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
+                nemochonk::launch_expert_combine_accum_f64(d_tab_g, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
                                                  Tc, TOPK, d_lm_zacc + (size_t)off * LAT, false, st);
             }
             CK(cudaEventRecord(ev_comp[h], st));
@@ -3488,7 +3557,7 @@ void Engine::prefill_super(const int* ids, int M_tot, bool want_last_logits) {
             const int off = c * C;
             const int Tc = std::min(C, M_tot - off);
             d_streams = d_lm_streams + (size_t)off * R * H;
-            nemochonk::launch_f32_to_bf16(d_lm_zacc + (size_t)off * LAT, d_zroute, (size_t)Tc * LAT, st);
+            nemochonk::launch_f64_to_bf16(d_lm_zacc + (size_t)off * LAT, d_zroute, (size_t)Tc * LAT, st);
             nemochonk_rmsnorm_bf16(d_zroute, ones768, d_znorm, Tc, LAT, EPS, st);
             nemochonk_bf16_linear(cb, d_znorm, l.up, d_routed_out, Tc, H, LAT, st);
             nemochonk_wide_read_rmsnorm(d_streams, l.f_read, l.ffn_norm, d_ffn_in, Tc, H, R, EPS, st, false, nullptr);
@@ -3853,8 +3922,17 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
             tab_flush(l.moe_slot);
         }
         pp.early = early_on && d_tab_all && decode_like && !peer && taps_dir.empty() && !sub_cb;
+#if defined(STRATA_USE_HIP)
+        if (decode_like && d_ids_m && (!use_cpu || d_lat_m)) {
+            nemochonk::launch_copy_router_lat_mapped(d_topk_ids, d_ids_m, P, d_latent, use_cpu ? d_lat_m : nullptr, T * LAT, st);
+        } else {
+            CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
+            if (use_cpu) CK(cudaMemcpyAsync(h_lat.data(), d_latent, (size_t)T * LAT * 2, cudaMemcpyDeviceToHost, st));
+        }
+#else
         CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
         if (use_cpu) CK(cudaMemcpyAsync(h_lat.data(), d_latent, (size_t)T * LAT * 2, cudaMemcpyDeviceToHost, st));
+#endif
         nemochonk::launch_expert_prep(d_latent, T, xs, st);
         CK(cudaEventRecord(ev_ids, st));  // the host waits for the ids on this event, not for the whole stream: the early expert launch below is queued behind it
         if (pp.early) {  // the experts that are in the pool right now run straight away, from the device-side table; the pairs of absent experts are skipped by the kernels
@@ -4006,7 +4084,8 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
         pp.gguf_cpu_bufs.clear();
         if (pack.is_gguf) pp.gguf_cpu_bufs.resize(cpu_list.size());
         size_t gguf_ci = 0;
-        for (int i = 0; i < T * LAT; ++i) h_zf[(size_t)i] = bf2f_host(h_lat[(size_t)i]);
+        const uint16_t* lat_src = (decode_like && d_ids_m && d_lat_m) ? h_lat_m : h_lat.data();
+        for (int i = 0; i < T * LAT; ++i) h_zf[(size_t)i] = bf2f_host(lat_src[(size_t)i]);
         for (int e : cpu_list) {
             const int g = base_g + e;
             const nemochonk::Expert& x = pack.experts[(size_t)g];
@@ -4716,8 +4795,7 @@ void Engine::forward(const int* ids, int T) {
                 if (T <= 8) run_moe_pool(l, T, 2);  // one launch of the resident + promoted experts after the copies, CPU experts, combine (a prefill chunk did all of it in phase 3)
                 hts(5);
                 pmark("moe_experts");
-                nemochonk_rmsnorm_bf16(d_zroute, ones768, d_znorm, T, LAT, EPS, st);
-                bf16_linear(d_znorm, l.up, d_routed_out, T, H, LAT);
+                moe_tail(l, fr);
                 pmark("moe_norm_up");
             }
             if (peer) {
@@ -5641,8 +5719,8 @@ int main(int argc, char** argv) {
         if (!deep_decode) {
             std::vector<int> ids;
             for (auto& v : j.arr[0].get("ids")->arr) ids.push_back((int)v.i64());
-            e.forward(ids.data(), (int)ids.size());
-            e.logits((int)ids.size() - 1, 1);
+            e.prefill_prompt(ids.data(), (int)ids.size(), tmax, true);
+            e.pp_end();
             CK(cudaMemcpy(row.data(), e.d_logits, VOCAB * 4, cudaMemcpyDeviceToHost));
         }
         int last = (int)(std::max_element(row.begin(), row.end()) - row.begin());

@@ -116,7 +116,11 @@ if(UNIX AND NOT APPLE)
       message(FATAL_ERROR "strata-vision-hip: STRATA_HERMETIC_ROCM=ON (required default) needs a valid TheRock root (pass -DSTRATA_THEROCK_ROOT=<path> or -DROCM_HOME=<path>, or pass -DSTRATA_HERMETIC_ROCM=OFF only to intentionally fall back to system ROCm)")
     endif()
     file(REAL_PATH "${_vision_therock_root}" _vision_therock_root)
-    set(_vision_rpaths "$ORIGIN" "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps" "$ORIGIN/rocm/lib/llvm/lib")
+    set(_vision_rpaths "$ORIGIN"
+      "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps" "$ORIGIN/rocm/lib/llvm/lib"
+      "$ORIGIN/../rocm/lib" "$ORIGIN/../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../rocm/lib/rocm_sysdeps" "$ORIGIN/../rocm/lib/llvm/lib"
+      "$ORIGIN/../../rocm/lib" "$ORIGIN/../../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../../rocm/lib/rocm_sysdeps" "$ORIGIN/../../rocm/lib/llvm/lib"
+      "$ORIGIN/../../../rocm/lib" "$ORIGIN/../../../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../../../rocm/lib/rocm_sysdeps" "$ORIGIN/../../../rocm/lib/llvm/lib")
     if(NOT STRATA_HERMETIC_BUNDLE_RPATH)
       set(_vision_build_rpaths "$ORIGIN")
       foreach(_rel IN ITEMS "lib" "lib/rocm_sysdeps/lib" "lib/rocm_sysdeps" "lib/llvm/lib")

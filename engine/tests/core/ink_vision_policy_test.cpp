@@ -1,6 +1,6 @@
 // engine/tests/core/ink_vision_policy_test.cpp - the picture-reader rule of Inkling-2-Mini (ink_vision_policy.h) on every backend and card size
 // MIT License - Copyright (c) 2026 Strata contributors
-#include "../../src/inkling2mini/ink_vision_policy.h"
+#include "../../../models/inkling2mini/src/ink_vision_policy.h"
 
 #include <cstdio>
 #include <string>

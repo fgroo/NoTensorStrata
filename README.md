@@ -15,21 +15,22 @@ This fork is MIT like upstream.
 
 ## Highlights
 
-On one RX 6800 16 GB + Ryzen 7 5800X3D + 64 GB DDR4 — measured through the user launcher
-(`notstrata <mode>`) with the hermetic TheRock 10.4.0 stack, drafter ON, and each family's official
-sampling settings (all speeds in tok/s):
+On one RX 6800 16 GB + Ryzen 7 5800X3D + 64 GB DDR4 — verified on the hermetic TheRock 10.4.0 stack
+(`shell5-v3-pkg`), drafter ON, and each family's official sampling settings (direct engine verify runs
+matching launcher presets; all speeds in tok/s):
 
 | model (quant / posture) | prefill tok/s | decode warm tok/s | VRAM | validation |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B** (`GSQ3XXS`, DFlash2, `nvfp4` KV, `512` tok) | **2,242.8** (5.6K) · **2,317.2** (8.8K) · **2,373.6** (18.9K) *(`r=1024`)* | **127.8** (5.6K) · **110.8** (8.8K) · **119.0** (18.9K) *(`r=2048`: `121.2/106.1/110.1`)* | `14.16 GiB` | `sdot4=256` (`-43%` KL vs FP16) · `99.5–99.9%` hit · `other 0.01 ms/w` · 20/20 needle ladder |
-| **Qwen3.8-Flash-Next** (`UD-IQ1_S` + `Q8_0` engram, MTP, `nvfp4` KV, `512` tok) | **926.8** (8.1K) · **1,133.5** (20.3K) *(`auto:8192`, `pf=0`)* | **51.7** (8.1K) · **52.9** (20.3K) *(`pf=0.3`: `43.5/45.3`)* | `~13.8 GiB` (`2,132 MiB` free) | `L3_LOOKAHEAD=0` · `6,071` slots (`76.8–80.0%` hit) · Linux keeps `--pcie-frac 0` |
-| **Muse Glimmer 1.5 30B** (`FQ4-hybrid` / `IQ2_XXS`, DFlash Q4_K, `512` tok) | **451.3 / 291.8 / 287.9** [`FQ4`, `2.6/7.9/18.4K`] · **450.2 / 384.8 / 313.8** [`IQ2`] | **24.8 / 22.8 / 21.0** [`FQ4`] · **27.9 / 26.3 / 23.9** [`IQ2`] | `9.98–13.91 GiB` | `W8_SDOT4=256` + `BF16_MMVF=1` · `cache_prompt=0` · chat `effort=low` |
-| **NemoChonk** (`Ultra-trunk-MX` + DMTP-5, `q8_0` KV, `512` tok) | **770.9** (4K cold) · **965.7** (16K cold, `7.16 GiB/s` PCIe) | **64.7** (4K) · **62.8** (16K) off *(128-tok `IQ3`: `44.0/50.9`)* | `13.31–13.98 GiB` | `R2_SDOT4=3` + `RDNA2_HHS=1` · zero prefix reuse (`reused=0`) |
-| **Inkling-2-Mini** (`GSQ-RCO-IQ3_XXS`, auto-DFlash2, `512` tok) | **471.3** (4.0K) · **438.9** (11.7K) · **396.6** (23.9K) [`--serve`, chat] | **65.0** (4.0K) · **45.5** (11.7K) · **42.6** (23.9K) off | `~14 GiB` cap | `Q8_G32` + `dflash2.safetensors` (`54–76%` acc chat; `--bench`*: `630.4/543.4`) |
+| **Qwen4-35B-A3B** (`GSQ3XXS` / `UD3.5-IQ3_XXS` / `UD3.5-IQ2_XS`, DFlash2, `nvfp4` KV, `512` tok) | **1,956–2,002** (4K) · **2,337–2,673** (24K) | **140.1–160.2** (4K) · **133.3–134.4** (24K) *(`UD3.5-IQ2_XS` all-VRAM*: `152.9` off / `175.3` greedy)* | `13.8–14.4 GiB` | `sdot4=256` · `85` V2 sols · zero-WMMA `.rad` (`1,267` `4K+32` PP / `103.4` `512+128` DF2) · 20/20 needle ladder |
+| **Qwen3.8-Flash-Next** (`UD-IQ1_S` + `Q8_0` engram, MTP, `nvfp4` KV, `512` tok) | **935.6** (4K) · **1,319.3** (24K) *(`auto:8192`, `pf=0`)* | **53.0** (4K) · **57.4** (24K) | `~13.8 GiB` (`2,048 MiB` res) | `L3_LOOKAHEAD=0` · `6,279` slots · `104` V2 sols · Linux keeps `--pcie-frac 0` |
+| **Muse Glimmer 1.5 30B** (`Ora-2.5bpw` + DFlash `INT4-Q4_K`, `q4_0` KV, `512` tok) | **432.4** (4K) · **284.4** (24K) | **39.0** (4K) · **25.2** (24K) *(`T=16` greedy: `42.0`)* | `10.52 GiB` | `W8_SDOT4=256` + `BF16_MMVF=1` + `EXPDEC` (`T<=8`) + `IQ2_XS`/`IQ1_M` `T=16` (`0` bdiff, `0` spills) |
+| **NemoChonk** (`Ultra-trunk-MX` + DMTP-5, `q8_0` KV, `512` tok) | **1,035.8** (4K) · **1,072.4** (24K) *(`IQ3_XXS` solo: `1,168/1,170`)* | **60.6** (4K) · **83.8** (24K) off *(`IQ3_XXS` solo: `45.2/44.6`)* | `13.3–14.0 GiB` | `R2_SDOT4=3` + `RDNA2_HHS=1` · zero prefix reuse (`reused=0`) |
+| **Inkling-2-Mini** (`GSQ-RCO-IQ3_XXS`, auto-DFlash2, `512` tok) | **610.7** (4K) · **510.4** (24K) [`--chunk 1024`] | **50.4** (4K) · **46.0** (24K) off *(`60.5` greedy, `4.51 ms` DF2 draft)* | `~14 GiB` cap | `Q8_G32` + `sdot4` DF2 head (`1.96×` faster draft, `64/64` exact) + `IQ3_XXS` split MoE (`52` V2 rows) |
 
 **Notes:**
-- `Qwen3.8-Flash-Next` (`UD-IQ1_S` + `54.4 GB` `Q8_0` engram) ran from NVMe at `READY 44 s` with `0` post-warmup eviction pauses (`no-vision` drops VRAM from `15.84` to `15.25 GiB`, leaving `1,254 MiB` free). Single-hash V2 `rocBLAS` tables (Linux `shell5-v3-pkg` `lib=4fa9e3aad700c2a0`, Windows `shell5-v3` multi-arch `lib=b0762f57bc844fff`; `# tuned-on:` verified via `STRATA-HHS-006`) are active across all 5 families.
-- Glimmer also ships an **`IQ2_XXS`** target option (`10.93 GiB` VRAM on Linux, `9.98 GiB` on Windows — saves `~4 GiB` VRAM over `FQ4-hybrid`).
+- `Qwen3.8-Flash-Next` (`UD-IQ1_S` + `54.4 GB` `Q8_0` engram) ran from NVMe at `READY 44 s` with `0` post-warmup eviction pauses (`no-vision` drops VRAM from `15.84` to `15.25 GiB`, leaving `1,254 MiB` free). `*UD3.5-IQ2_XS` all-VRAM (`10,240/10,240` experts in VRAM, `0` misses) used `--kv nvfp4 --kv-resident 20480 --vram-reserve-mib 768`. Single-hash V2 `rocBLAS` tables (Linux `shell5-v3-pkg` `lib=4fa9e3aad700c2a0`, Windows `shell5-v3` multi-arch `lib=b0762f57bc844fff`; `# tuned-on:` verified via `STRATA-HHS-006`) are active across all 5 families.
+- Glimmer **`Ora-2.5bpw`** (`10.52 GiB` total VRAM including `1.74 GiB` BF16-codebook `INT4-Q4_K` DFlash) is now natively accelerated across all its mixed IQ formats (`IQ1_M`, `IQ2_XS`, `IQ2_XXS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`) with `0` spills and `0.00e+00` bit-exact parity (`--draft-no-adaptive --draft-conf 0.35`).
+- **Standalone zero-Python Rust launcher** ([launcher/README.md](launcher/README.md), `cargo build --release`) ships alongside the default `./setup.sh` / `notstrata` entrypoint, and **zero-WMMA `.rad` Radiance quant support** is integrated with multi-depth hermetic TheRock `DT_RPATH` (zero symlinks, zero `/opt/rocm`).
 
 ### Windows `shell5-v3` (RX 6800 16 GB, `--vram-reserve-mib 2048`, multi-arch `lib=b0762f57bc844fff`, official sampling, `0` `error 719`)
 

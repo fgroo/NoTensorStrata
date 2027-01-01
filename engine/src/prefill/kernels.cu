@@ -4,6 +4,10 @@
 #include "strata/prefill/gdn_probe.hpp"
 #include "strata/kernels/mrope.hpp"
 #include "strata/kernels/gfx_arch.hpp"
+#if defined(__HIPCC__)
+#include "strata/kernels/rdna2_fdot2_gemm.cuh"
+#include <atomic>
+#endif
 #include "strata/kernels/router_top10.hpp"
 #include "strata/core/emulate.hpp"
 #include "strata/core/per_device_flag.hpp"
@@ -89,6 +93,7 @@ __device__ __forceinline__ uint16_t bf_to_hf_conv(uint16_t b) {
 // only in FP16 (prompt_f16() in gemm.cu: rocBLAS on gfx103x).  Set once per device before the first prompt.
 #if defined(__HIPCC__)   // HIP only (#835): the CUDA kernels stay exactly as they were, they never read the flag
 __device__ int g_act_f16 = 0;
+static std::atomic<int> g_act_f16_host[64]{};
 __device__ __forceinline__ uint16_t act16(float f) { return g_act_f16 ? hf_sat(f) : bf(f); }
 #else
 __device__ __forceinline__ uint16_t act16(float f) { return bf(f); }
@@ -1747,6 +1752,153 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad_pp_kernel(float* __restrict_
 // ---- C2: two columns per lane (a wave: 4 row groups x 8 lanes x 2 columns = 16 columns; a block of 4 waves 64
 // columns).  A lane's two columns share the k / q rows it reads from LDS (half the LDS reads and shuffles per column
 // and two independent dependency chains in each wave).  Per column the same arithmetic in the same order.
+#if defined(__HIP_PLATFORM_AMD__)
+// Zero-spill Wave32 2-column x 16-row/lane GDN recurrence (8 lanes/col-pair, 4 pairs/wave, 4 waves/block = 32 cols/block
+// -> 128 blocks on S=128 HV=32). Shares k/q global + LDS loads across 2 columns, doubles FMA ILP across (s0, s1),
+// buffers oc_out in-place in sv[] for coalesced float4 chunk stores overlapped with next-chunk sqk/sv/sgb loads
+// (2 barriers/chunk), fits 100% 1-wave resident on RX 6800 (vg=148, scr=0), 100% bitwise identical per column!
+__global__ void __launch_bounds__(128, 6) gdn_rec_r16_w32_kernel(
+    float* __restrict__ state, const float* __restrict__ h,
+    const float* __restrict__ gate, const float* __restrict__ beta,
+    float* __restrict__ oc_out, int64_t T) {
+    constexpr int NW = 4, KHT = 8, CP = 4 * NW, CB = 2 * CP, TH = 32 * NW;
+    constexpr int N4 = KHT * 2 * (S / 4);
+    __shared__ __align__(16) float sqk[KHT][2][S + 4];
+    __shared__ float sgb[2][KHT];
+    __shared__ __align__(16) float sv[KHT][CB];
+
+    const int head = blockIdx.x / (S / CB), cb = blockIdx.x % (S / CB);
+    const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5;
+    const int g8 = lane >> 2;
+    const int cl0 = wave * 4 + (lane & 3);
+    const int cl1 = cl0 + CP;
+    const int col0 = cb * CB + cl0;
+    const int col1 = cb * CB + cl1;
+    const int qh = head % HK;
+
+    float s0[16], s1[16];
+    {
+        const float* sb = state + (size_t) head * S;
+        const size_t voff = (size_t) (g8 * 16) * HV * S;
+#pragma unroll
+        for (int r = 0; r < 16; ++r) {
+            const float* rp = sb + voff + (size_t) r * HV * S;
+            s0[r] = rp[col0];
+            s1[r] = rp[col1];
+        }
+    }
+
+    const float rs_s = rsqrtf((float) S);
+    const int64_t nch = (T + KHT - 1) / KHT;
+    const float* const h_qk_base = h + qh * S;
+    const float* const h_v_base  = h + 2 * HK * S + head * S + cb * CB;
+    float* const oc_head_base    = oc_out + head * S + cb * CB;
+
+    auto load_chunk = [&](int64_t t0, int nt) {
+        const float* const h_qk_c = h_qk_base + (size_t) t0 * C;
+        const float* const h_v_c  = h_v_base  + (size_t) t0 * C;
+#pragma unroll 1
+        for (int i = tid; i < N4; i += TH) {
+            const int tt = i >> 6, rem = i & 63, part = rem >> 5, r4 = rem & 31;
+            *reinterpret_cast<float4*>(&sqk[tt][part][r4 * 4]) =
+                tt < nt ? *reinterpret_cast<const float4*>(h_qk_c + (size_t) tt * C + part * HK * S + r4 * 4)
+                        : make_float4(0.f, 0.f, 0.f, 0.f);
+        }
+        if (tid < KHT * (CB / 4)) {
+            const int tt = tid >> 3, l4 = tid & 7;
+            *reinterpret_cast<float4*>(&sv[tt][l4 * 4]) =
+                tt < nt ? *reinterpret_cast<const float4*>(h_v_c + (size_t) tt * C + l4 * 4)
+                        : make_float4(0.f, 0.f, 0.f, 0.f);
+        }
+        if (tid < 2 * KHT) {
+            const int tt = tid & (KHT - 1);
+            if (tid < KHT) sgb[0][tt] = tt < nt ? __expf(gate[(size_t) (t0 + tt) * HV + head]) : 0.0f;
+            else           sgb[1][tt] = tt < nt ? beta[(size_t) (t0 + tt) * HV + head] : 0.0f;
+        }
+    };
+
+    if (nch > 0) {
+        load_chunk(0, (int) (T < KHT ? T : KHT));
+        __syncthreads();
+    }
+
+    for (int64_t c = 0; c < nch; ++c) {
+        const int64_t t0 = c * KHT;
+        const int nt = (int) (T - t0 < KHT ? T - t0 : KHT);
+
+#pragma unroll 1
+        for (int tt = 0; tt < nt; ++tt) {
+            const float4* k4 = reinterpret_cast<const float4*>(&sqk[tt][1][g8 * 16]);
+            const float4* q4 = reinterpret_cast<const float4*>(&sqk[tt][0][g8 * 16]);
+            const float g_exp = sgb[0][tt];
+            const float bt    = sgb[1][tt];
+            float4 kv_k[4];
+            float kv0 = 0.0f, kv1 = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                kv_k[j] = k4[j];
+                const int r0 = 4 * j;
+                kv0 = fmaf(s0[r0+0], kv_k[j].x, kv0); kv1 = fmaf(s1[r0+0], kv_k[j].x, kv1);
+                kv0 = fmaf(s0[r0+1], kv_k[j].y, kv0); kv1 = fmaf(s1[r0+1], kv_k[j].y, kv1);
+                kv0 = fmaf(s0[r0+2], kv_k[j].z, kv0); kv1 = fmaf(s1[r0+2], kv_k[j].z, kv1);
+                kv0 = fmaf(s0[r0+3], kv_k[j].w, kv0); kv1 = fmaf(s1[r0+3], kv_k[j].w, kv1);
+            }
+            kv0 += __shfl_xor(kv0, 4);  kv1 += __shfl_xor(kv1, 4);
+            kv0 += __shfl_xor(kv0, 8);  kv1 += __shfl_xor(kv1, 8);
+            kv0 += __shfl_xor(kv0, 16); kv1 += __shfl_xor(kv1, 16);
+            const float d0 = (sv[tt][cl0] - g_exp * kv0) * bt;
+            const float d1 = (sv[tt][cl1] - g_exp * kv1) * bt;
+            float o0 = 0.0f, o1 = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float4 qq = q4[j];
+                const int r0 = 4 * j;
+                s0[r0+0] = fmaf(g_exp, s0[r0+0], kv_k[j].x * d0); o0 = fmaf(s0[r0+0], qq.x, o0);
+                s1[r0+0] = fmaf(g_exp, s1[r0+0], kv_k[j].x * d1); o1 = fmaf(s1[r0+0], qq.x, o1);
+                s0[r0+1] = fmaf(g_exp, s0[r0+1], kv_k[j].y * d0); o0 = fmaf(s0[r0+1], qq.y, o0);
+                s1[r0+1] = fmaf(g_exp, s1[r0+1], kv_k[j].y * d1); o1 = fmaf(s1[r0+1], qq.y, o1);
+                s0[r0+2] = fmaf(g_exp, s0[r0+2], kv_k[j].z * d0); o0 = fmaf(s0[r0+2], qq.z, o0);
+                s1[r0+2] = fmaf(g_exp, s1[r0+2], kv_k[j].z * d1); o1 = fmaf(s1[r0+2], qq.z, o1);
+                s0[r0+3] = fmaf(g_exp, s0[r0+3], kv_k[j].w * d0); o0 = fmaf(s0[r0+3], qq.w, o0);
+                s1[r0+3] = fmaf(g_exp, s1[r0+3], kv_k[j].w * d1); o1 = fmaf(s1[r0+3], qq.w, o1);
+            }
+            o0 += __shfl_xor(o0, 4);  o1 += __shfl_xor(o1, 4);
+            o0 += __shfl_xor(o0, 8);  o1 += __shfl_xor(o1, 8);
+            o0 += __shfl_xor(o0, 16); o1 += __shfl_xor(o1, 16);
+            if (g8 == 0) {
+                sv[tt][cl0] = o0 * rs_s;
+                sv[tt][cl1] = o1 * rs_s;
+            }
+        }
+        __syncthreads();
+        // Overlap coalesced float4 oc_out stores (same tid reads then overwrites its own sv slot!) with next-chunk loads.
+        if (tid < KHT * (CB / 4)) {
+            const int tt = tid >> 3, l4 = tid & 7;
+            if (tt < nt) {
+                *reinterpret_cast<float4*>(oc_head_base + (size_t) (t0 + tt) * (HV * S) + l4 * 4) =
+                    *reinterpret_cast<const float4*>(&sv[tt][l4 * 4]);
+            }
+        }
+        if (c + 1 < nch) {
+            const int64_t t_next = t0 + KHT;
+            const int nt_next = (int) (T - t_next < KHT ? T - t_next : KHT);
+            load_chunk(t_next, nt_next);
+            __syncthreads();
+        }
+    }
+    {
+        float* sb = state + (size_t) head * S;
+        const size_t voff = (size_t) (g8 * 16) * HV * S;
+#pragma unroll
+        for (int r = 0; r < 16; ++r) {
+            float* rp = sb + voff + (size_t) r * HV * S;
+            rp[col0] = s0[r];
+            rp[col1] = s1[r];
+        }
+    }
+}
+#endif
+
 constexpr int C2CB = 64;                          // columns per block
 constexpr int C2PF = HT * 2 * S / 4 / QTH;        // float4 of q/k each thread prefetches per chunk (2)
 __global__ void __launch_bounds__(QTH) gdn_rec_quad2c_kernel(float* __restrict__ state, const float* __restrict__ h,
@@ -2834,6 +2986,198 @@ __global__ void __launch_bounds__(512) gr_upmix_kernel(const uint16_t* __restric
         if (mixed_h) mixed_h[t * N + d] = hf(s);
     }
 }
+
+// Discrete RDNA2 (gfx1030/1031/1032) fused hyper-connection up projection + gr_mix_r epilogue using v_dot2c_f32_f16:
+// BM=128 tokens x BD=32 columns x HC=4 streams (=128 outputs), BK=32 double-buffered (32 KiB LDS, 0 spills).
+// Eliminates writing and re-reading the [T, D] gated buffer (1.29x at 2K, 1.62x at 4K) while keeping gated in
+// full FP32 (0.000e+00 vs FP32 bf16_proj + gr_mix_r). Covers both Qwen4 (LR=256, N=2048) and Flash-Next (LR=320, N=2560).
+__device__ __forceinline__ uint32_t um_bf2_to_hf2(uint32_t bf2) {
+    return (uint32_t) bf_to_hf_conv((uint16_t) (bf2 & 0xffffu)) |
+           ((uint32_t) bf_to_hf_conv((uint16_t) (bf2 >> 16)) << 16);
+}
+__global__ void __launch_bounds__(256, 2)
+gr_upmix_rdna2_kernel(const uint16_t* __restrict__ lo16_u16, const uint16_t* __restrict__ wu_u16,
+                      const float* __restrict__ R, const float* __restrict__ rs,
+                      const float* __restrict__ w_norm, float* __restrict__ mixed,
+                      uint16_t* __restrict__ mixed16, uint16_t* __restrict__ mixed_h,
+                      int64_t T) {
+    using namespace strata::kernels::rdna2_fdot2;
+    constexpr uint32_t BM = 128, BN = 128, BD = 32, BK_CH = 4, BK_PAIR = BK_CH * 4u;
+    constexpr uint32_t R_PASS = 256u / BK_CH;   // 64 rows/pass
+    constexpr uint32_t N_PASS = BM / R_PASS;    // 2 passes
+    constexpr uint32_t K_CHUNKS = LR / 8;
+    __shared__ alignas(128) uint32_t Xs[2][BK_PAIR][BM];
+    __shared__ alignas(128) uint32_t Ws[2][BK_PAIR][BN];
+
+    // Column-tile fastest so all 60 CUs share the same 128-token tile (lo16 L2-hot, R streamed linearly).
+    const uint32_t d0 = blockIdx.x * BD;
+    const uint32_t row0 = blockIdx.y * BM;
+    const uint32_t Tu = (uint32_t) T;
+    const uint4* lo16 = reinterpret_cast<const uint4*>(lo16_u16);
+    const uint4* wu = reinterpret_cast<const uint4*>(wu_u16);
+
+    const uint32_t tid = threadIdx.x;
+    const uint32_t tx = tid & 15u, ty = tid >> 4;
+    const uint32_t lr = tid / BK_CH, lc = tid % BK_CH, lkp = lc << 2, sw = (lc & 3u) << 1;
+
+    uint32_t w_idx[N_PASS], wu_row[N_PASS];
+#pragma unroll
+    for (uint32_t p = 0; p < N_PASS; ++p) {
+        const uint32_t rr = lr + p * R_PASS;
+        w_idx[p] = ((rr >> 2) ^ sw) * 4u + (rr & 3u);
+        // Map rr (0..127) -> (c=0..3, dd=0..31) so each thread tx holds ALL 4 streams for (d0+2*tx, d0+2*tx+1).
+        const uint32_t c  = ((rr >> 6) << 1) | ((rr & 2u) >> 1);
+        const uint32_t dd = ((rr & 60u) >> 1) | (rr & 1u);
+        wu_row[p] = c * (uint32_t) N + d0 + dd;
+    }
+
+    // Defer BF16->FP16 conversion (um_bf2_to_hf2) until LDS store after mma8x8 so global loads stay in flight
+    // across all 1024 v_dot2c_f32_f16 instructions instead of stalling vmcnt(0) before compute!
+    auto store_stage = [&](uint32_t st, const uint4 (&gX)[N_PASS], const uint4 (&gW)[N_PASS]) {
+#pragma unroll
+        for (uint32_t p = 0; p < N_PASS; ++p) {
+            const uint32_t wr = w_idx[p];
+            Xs[st][lkp + 0][wr] = gX[p].x; Xs[st][lkp + 1][wr] = gX[p].y;
+            Xs[st][lkp + 2][wr] = gX[p].z; Xs[st][lkp + 3][wr] = gX[p].w;
+            Ws[st][lkp + 0][wr] = um_bf2_to_hf2(gW[p].x); Ws[st][lkp + 1][wr] = um_bf2_to_hf2(gW[p].y);
+            Ws[st][lkp + 2][wr] = um_bf2_to_hf2(gW[p].z); Ws[st][lkp + 3][wr] = um_bf2_to_hf2(gW[p].w);
+        }
+    };
+
+    float acc[8][8] = {{0.0f}};
+    auto mma8x8 = [&](const uint4& av0, const uint4& av1, const uint4& bv0, const uint4& bv1) {
+        const uint32_t ap[8] = {av0.x, av0.y, av0.z, av0.w, av1.x, av1.y, av1.z, av1.w};
+        const uint32_t bp[8] = {bv0.x, bv0.y, bv0.z, bv0.w, bv1.x, bv1.y, bv1.z, bv1.w};
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+#pragma unroll
+            for (int j = 0; j < 8; ++j)
+                acc[i][j] = dot2c_f16(ap[i], bp[j], acc[i][j]);
+    };
+
+    const bool full_m = (row0 + BM <= Tu);
+    uint4 gX[N_PASS], gW[N_PASS];
+#pragma unroll
+    for (uint32_t p = 0; p < N_PASS; ++p) {
+        const uint32_t xr = row0 + lr + p * R_PASS;
+        gX[p] = (full_m || xr < Tu) ? lo16[(size_t) xr * K_CHUNKS + lc] : make_uint4(0u, 0u, 0u, 0u);
+        gW[p] = wu[(size_t) wu_row[p] * K_CHUNKS + lc];
+    }
+    store_stage(0u, gX, gW);
+    __syncthreads();
+
+    uint32_t stage = 0;
+    for (uint32_t k = 0; k < K_CHUNKS; k += BK_CH) {
+        const uint32_t nk = k + BK_CH;
+        if (nk < K_CHUNKS) {
+#pragma unroll
+            for (uint32_t p = 0; p < N_PASS; ++p) {
+                const uint32_t xr = row0 + lr + p * R_PASS;
+                gX[p] = (full_m || xr < Tu) ? lo16[(size_t) xr * K_CHUNKS + nk + lc] : make_uint4(0u, 0u, 0u, 0u);
+                gW[p] = wu[(size_t) wu_row[p] * K_CHUNKS + nk + lc];
+            }
+        }
+#pragma unroll 1
+        for (uint32_t blk = 0; blk < BK_CH; ++blk) {
+            const uint32_t kp0 = blk * 4u;
+            const uint32_t* pX0 = &Xs[stage][kp0][swiz_blk_r4(blk, ty)];
+            const uint32_t* pX1 = &Xs[stage][kp0][swiz_blk_r4(blk, ty + 16u)];
+            const uint32_t* pW0 = &Ws[stage][kp0][swiz_blk_r4(blk, tx)];
+            const uint32_t* pW1 = &Ws[stage][kp0][swiz_blk_r4(blk, tx + 16u)];
+            uint4 a0c = *reinterpret_cast<const uint4*>(pX0);
+            uint4 a1c = *reinterpret_cast<const uint4*>(pX1);
+            uint4 b0c = *reinterpret_cast<const uint4*>(pW0);
+            uint4 b1c = *reinterpret_cast<const uint4*>(pW1);
+            __builtin_amdgcn_sched_barrier(0);
+            uint4 a0n = *reinterpret_cast<const uint4*>(pX0 + BM);
+            uint4 a1n = *reinterpret_cast<const uint4*>(pX1 + BM);
+            uint4 b0n = *reinterpret_cast<const uint4*>(pW0 + BN);
+            uint4 b1n = *reinterpret_cast<const uint4*>(pW1 + BN);
+            mma8x8(a0c, a1c, b0c, b1c);
+            __builtin_amdgcn_sched_barrier(0);
+            a0c = *reinterpret_cast<const uint4*>(pX0 + 2 * BM);
+            a1c = *reinterpret_cast<const uint4*>(pX1 + 2 * BM);
+            b0c = *reinterpret_cast<const uint4*>(pW0 + 2 * BN);
+            b1c = *reinterpret_cast<const uint4*>(pW1 + 2 * BN);
+            mma8x8(a0n, a1n, b0n, b1n);
+            __builtin_amdgcn_sched_barrier(0);
+            a0n = *reinterpret_cast<const uint4*>(pX0 + 3 * BM);
+            a1n = *reinterpret_cast<const uint4*>(pX1 + 3 * BM);
+            b0n = *reinterpret_cast<const uint4*>(pW0 + 3 * BN);
+            b1n = *reinterpret_cast<const uint4*>(pW1 + 3 * BN);
+            mma8x8(a0c, a1c, b0c, b1c);
+            __builtin_amdgcn_sched_barrier(0);
+            mma8x8(a0n, a1n, b0n, b1n);
+        }
+        if (nk < K_CHUNKS) {
+            stage ^= 1u;
+            store_stage(stage, gX, gW);
+            __syncthreads();
+        }
+    }
+
+    // Fused gr_mix_r epilogue in registers: software-pipelined R/rs prefetch overlaps VRAM latency with 8x sigm().
+    const uint32_t d = d0 + tx * 2u;
+    const float2 w0 = *reinterpret_cast<const float2*>(w_norm + (size_t) 0 * N + d);
+    const float2 w1 = *reinterpret_cast<const float2*>(w_norm + (size_t) 1 * N + d);
+    const float2 w2 = *reinterpret_cast<const float2*>(w_norm + (size_t) 2 * N + d);
+    const float2 w3 = *reinterpret_cast<const float2*>(w_norm + (size_t) 3 * N + d);
+
+    auto tok_of = [&](int i) -> uint32_t {
+        return row0 + (i < 4 ? (ty * 4u + (uint32_t) i) : (64u + ty * 4u + (uint32_t) (i - 4)));
+    };
+    float4 rsv_n = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float2 r0_n = make_float2(0.0f, 0.0f), r1_n = r0_n, r2_n = r0_n, r3_n = r0_n;
+    {
+        const uint32_t t0 = tok_of(0);
+        if (t0 < Tu) {
+            rsv_n = *reinterpret_cast<const float4*>(rs + (size_t) t0 * HC);
+            const float* Rt = R + (size_t) t0 * D + d;
+            r0_n = *reinterpret_cast<const float2*>(Rt + (size_t) 0 * N);
+            r1_n = *reinterpret_cast<const float2*>(Rt + (size_t) 1 * N);
+            r2_n = *reinterpret_cast<const float2*>(Rt + (size_t) 2 * N);
+            r3_n = *reinterpret_cast<const float2*>(Rt + (size_t) 3 * N);
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t t = tok_of(i);
+        if (t >= Tu) continue;
+        const float4 rsv = rsv_n;
+        const float2 r0 = r0_n, r1 = r1_n, r2 = r2_n, r3 = r3_n;
+        if (i + 1 < 8) {
+            const uint32_t tn = tok_of(i + 1);
+            if (tn < Tu) {
+                rsv_n = *reinterpret_cast<const float4*>(rs + (size_t) tn * HC);
+                const float* Rn = R + (size_t) tn * D + d;
+                r0_n = *reinterpret_cast<const float2*>(Rn + (size_t) 0 * N);
+                r1_n = *reinterpret_cast<const float2*>(Rn + (size_t) 1 * N);
+                r2_n = *reinterpret_cast<const float2*>(Rn + (size_t) 2 * N);
+                r3_n = *reinterpret_cast<const float2*>(Rn + (size_t) 3 * N);
+            }
+        }
+        float s0 = 0.0f, s1 = 0.0f;
+        s0 = fmaf(r0.x * rsv.x * w0.x, sigm(acc[i][0]), s0);
+        s1 = fmaf(r0.y * rsv.x * w0.y, sigm(acc[i][1]), s1);
+        s0 = fmaf(r1.x * rsv.y * w1.x, sigm(acc[i][2]), s0);
+        s1 = fmaf(r1.y * rsv.y * w1.y, sigm(acc[i][3]), s1);
+        s0 = fmaf(r2.x * rsv.z * w2.x, sigm(acc[i][4]), s0);
+        s1 = fmaf(r2.y * rsv.z * w2.y, sigm(acc[i][5]), s1);
+        s0 = fmaf(r3.x * rsv.w * w3.x, sigm(acc[i][6]), s0);
+        s1 = fmaf(r3.y * rsv.w * w3.y, sigm(acc[i][7]), s1);
+        s0 /= (float) HC;
+        s1 /= (float) HC;
+        *reinterpret_cast<float2*>(mixed + (size_t) t * N + d) = make_float2(s0, s1);
+        if (mixed16) {
+            const uint32_t pk = (uint32_t) act16(s0) | ((uint32_t) act16(s1) << 16);
+            *reinterpret_cast<uint32_t*>(mixed16 + (size_t) t * N + d) = pk;
+        }
+        if (mixed_h) {
+            const uint32_t pk = (uint32_t) hf(s0) | ((uint32_t) hf(s1) << 16);
+            *reinterpret_cast<uint32_t*>(mixed_h + (size_t) t * N + d) = pk;
+        }
+    }
+}
 #endif
 #if !defined(__HIPCC__)
 // S23 on CUDA (sm_80+; opt-in STRATA_HC_UPMIX=1, see hc_upmix in prefill.cpp): the hyper-connection read's up
@@ -2984,6 +3328,9 @@ void set_act_f16(bool on) {
     return;
 #else
     const int v = on ? 1 : 0;
+    int dev = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < 64)
+        g_act_f16_host[dev].store(v, std::memory_order_relaxed);
     if (cudaMemcpyToSymbol(g_act_f16, &v, sizeof v) != cudaSuccess) {
         std::fprintf(stderr, "prefill: setting the FP16 activation image failed: %s\n", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);
@@ -3063,17 +3410,32 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
 #if defined(__HIPCC__)
     // per card (#4431): a gfx11 + gfx12 layer split asks this from both; a process-wide answer made by the first card launched the gfx11 kernel on the other
     static strata::core::PerDeviceFlag<> gfx11_dev;
+    static strata::core::PerDeviceFlag<> rdna2_dev;
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (T <= 0 || cudaGetDevice(&dev) != cudaSuccess) { cudaGetLastError(); return false; }
     const bool gfx11 = gfx11_dev.get(dev, [](int d) {
         cudaDeviceProp p;
         return cudaGetDeviceProperties(&p, d) == cudaSuccess && strata::kernels::gfx_arch_is_gfx11_wmma(p.gcnArchName);
     });
-    if (!gfx11 || T <= 0) return false;
-    gr_upmix_kernel<<<dim3(N / UM_D, (unsigned) ((T + UM_T - 1) / UM_T)), 512, 0, (cudaStream_t) stream>>>(
-        lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
-    check("gr_upmix");
-    return true;
+    if (gfx11) {
+        gr_upmix_kernel<<<dim3(N / UM_D, (unsigned) ((T + UM_T - 1) / UM_T)), 512, 0, (cudaStream_t) stream>>>(
+            lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+        check("gr_upmix");
+        return true;
+    }
+    const bool rdna2 = rdna2_dev.get(dev, [](int d) {
+        cudaDeviceProp p;
+        return cudaGetDeviceProperties(&p, d) == cudaSuccess && strata::kernels::gfx_arch_is_discrete_rdna2(p.gcnArchName);
+    });
+    if constexpr ((N % 32) == 0 && (LR % 32) == 0 && HC == 4) {
+        if (rdna2 && dev >= 0 && dev < 64 && g_act_f16_host[dev].load(std::memory_order_relaxed) != 0) {
+            gr_upmix_rdna2_kernel<<<dim3(N / 32, (unsigned) ((T + 127) / 128)), 256, 0, (cudaStream_t) stream>>>(
+                lo16, w_up, R, rs, w_norm, mixed, mixed16, mixed_h, T);
+            check("gr_upmix");
+            return true;
+        }
+    }
+    return false;
 #else
     static int ok_dev[64] = {};   // per device: 0 not asked yet, 1 sm_80+, 2 no
     int dev = 0;
@@ -3238,8 +3600,14 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
     if (variant == 1) {
         if (T > 0) {
             static const int pp = [] { const char* v = std::getenv("STRATA_GDN_PP"); return v ? std::atoi(v) : 0; }();
-            if (pp == 2)
+            if (pp == 2) {
+#if defined(__HIP_PLATFORM_AMD__)
+                if constexpr (S == 128) {
+                    gdn_rec_r16_w32_kernel<<<HV * (S / 32), 128, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+                } else
+#endif
                 gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+            }
             else if (pp)
                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else

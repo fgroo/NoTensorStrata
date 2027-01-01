@@ -1,5 +1,7 @@
 #include "strata/core/logit_bias.hpp"
 #include "strata/core/tap_plan.hpp"
+#include "strata/artifact/rad_source.hpp"
+#include "strata/core/rad_qwen4_loader.hpp"
 #include "generate_internal.hpp"
 #include "generate_serve_commands.hpp"   // the Drive / GpuStage / PfPart records and the serve control commands
 #include "generate_save_restore.hpp"   // the --serve SAVE / RESTORE disk session commands
@@ -3128,7 +3130,63 @@ int main(int argc, char** argv) {
     strata::core::qsa_set_kv_resident(o.kv_resident);
     if (!resolve_spec_lookup_config(o, multi_gpu)) return 1;
     strata::core::layer_set_shared_early(!o.shared_late);
+    std::shared_ptr<strata::artifact::RadWeightSource> rad_src;
+    bool is_rad = false;
     if (!o.native_preset.empty()) {
+        // Opt-in .rad container dispatch (STRATA_MODEL_SOURCE=rad or *.rad path; default stays GGUF).
+        // Enforces owner's hard rules: external BF16 engram streamed from NVMe (no --ple-io ram,
+        // no pinning) and skips the .rad pack's own FP8 engram plane.
+        {
+            bool src_ok = true;
+            std::string src_err;
+            const auto src_kind = strata::artifact::parse_model_source_env(o.native_preset, &src_ok, &src_err);
+            if (!src_ok) {
+                std::fprintf(stderr, "strata generate: %s\n", src_err.c_str());
+                return 2;
+            }
+            if (src_kind == strata::artifact::ModelSourceKind::Rad) {
+                std::string ple_err;
+                if (!strata::artifact::validate_rad_engram_policy(o.ple_gguf, o.ple_io, o.no_ple, &ple_err)) {
+                    std::fprintf(stderr, "strata generate: --native %s: %s\n", o.native_preset.c_str(), ple_err.c_str());
+                    return 2;
+                }
+                try {
+                    rad_src = std::shared_ptr<strata::artifact::RadWeightSource>(strata::artifact::RadWeightSource::open(o.native_preset).release());
+                    const auto& inv = rad_src->inventory();
+                    std::fprintf(stderr,
+                                 "strata generate: STRATA_MODEL_SOURCE=rad opened %s: entries=%llu "
+                                 "(trellis=%llu [u3=%llu u4=%llu u5=%llu], plain/affine=%llu, vision=%llu, "
+                                 "skipped_fp8_engram=%llu [%.2f GiB], unsupported=%llu); "
+                                 "engram=%s (ple_io=%s, nvme-only); kv=%s\n",
+                                 o.native_preset.c_str(),
+                                 (unsigned long long) inv.total_entries,
+                                 (unsigned long long) inv.trellis_iqr,
+                                 (unsigned long long) inv.trellis_u3,
+                                 (unsigned long long) inv.trellis_u4,
+                                 (unsigned long long) inv.trellis_u5,
+                                 (unsigned long long) inv.plain_or_affine,
+                                 (unsigned long long) inv.vision_entries,
+                                 (unsigned long long) inv.engram_skipped,
+                                 (double) inv.engram_skipped_bytes / (1024.0 * 1024.0 * 1024.0),
+                                 (unsigned long long) inv.unsupported,
+                                 o.ple_gguf.c_str(),
+                                 o.ple_io.c_str(),
+                                 o.kv.c_str());
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "strata generate: --native %s: %s\n", o.native_preset.c_str(), e.what());
+                    return 2;
+                }
+                is_rad = true;
+                o.stream_token = true;
+                o.gr_native_mmvf = true;
+                o.native_bf16 = o.native_bf16_extra = true;
+                o.native_ple_key = false;  // blk.1.ple_key is dequanted to BF16 in RadDenseRuntime
+                o.native_moe_combine = o.native_gdn = o.native_router = true;
+                o.native_qsa = o.native_qsa_indexer = o.native_rope = o.native_ple_postops = true;
+                if (o.native_head_gguf.empty()) o.native_head_gguf = o.native_preset;
+            }
+        }
+        if (!is_rad) {
         try {
             // every shard of the model (<name>-0000N-of-0000M.gguf beside --native).  A missing shard is an error
             // here: it used to be skipped, leaving a model with some tensors absent and a later error, or none.
@@ -3216,6 +3274,7 @@ int main(int argc, char** argv) {
 #endif
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
+        }
     }
     if (o.logits_stride > 1 && (o.max_new != 1 || o.dump_logits.empty())) {
         std::fprintf(stderr, "strata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
@@ -3325,7 +3384,7 @@ int main(int argc, char** argv) {
                              "session, which a layer split does not have; run them without --layer-split\n");
         return 2;
     }
-    if (!o.native_head_gguf.empty()) {
+    if (!o.native_head_gguf.empty() && !is_rad) {
         try {
             o.native_head_shards = o.native_head_gguf == o.native_preset ? o.native_shards
                                                                          : strata::gguf_split_paths(o.native_head_gguf);
@@ -3404,7 +3463,10 @@ int main(int argc, char** argv) {
     // come from the model file) and runs its experts in verify windows only (--spec).
     {
         const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
-        if (!strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
+        const bool lay_ok = is_rad
+            ? strata::kernels::cpu::expert_layout_set_rad(g0.n_layers, g0.n_expert, g0.n_embd, g0.n_ff, err)
+            : strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err);
+        if (!lay_ok) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
@@ -3668,7 +3730,18 @@ int main(int argc, char** argv) {
         // artifact today ships none, so this is a no-op defaults channel for future fine-tunes.
         std::string gguf_rope_type;
         double gguf_rope_base = 0, gguf_rope_factor = 0, gguf_rope_orig_ctx = 0;
-        if (!o.native_preset.empty()) {
+        if (!o.native_preset.empty() && is_rad) {
+            double rt_val = 0.0; if (rad_src->file().get_f("rope_theta", &rt_val)) gguf_rope_base = rt_val;
+            std::vector<uint64_t> pm, pv, po;
+            std::string perr;
+            if (strata::core::RadDenseRuntime::read_ple_consts(*rad_src, pm, pv, po, perr)) {
+                if (!strata::kernels::ple_consts_from_arrays(pm, pv, po, 0, ple_consts_run, perr)) {
+                    std::fprintf(stderr, "strata generate: %s: PLE constants error: %s\n",
+                                 o.native_preset.c_str(), perr.c_str());
+                    return 1;
+                }
+            }
+        } else if (!o.native_preset.empty()) {
             // The geometry is the model file's (core::geometry_from_gguf: every "<arch>.*" shape key), checked
             // against the shapes this engine's kernels are built for.  The expert count and top-k are run-time
             // sizes: a pruned variant (GSQ-RCO Coder) ships fewer experts than the canonical 512x10.
@@ -3808,8 +3881,11 @@ int main(int argc, char** argv) {
             return 2;
         }
         const auto embed_t0 = std::chrono::steady_clock::now();
-        if (!native_embed.load(o.embd_gguf.empty() ? o.native_shards : std::vector<std::string>{o.embd_gguf}, g.n_embd,
-                               g.n_vocab, err)) {
+        const bool emb_ok = is_rad
+            ? native_embed.load_rad(*rad_src, g.n_embd, g.n_vocab, err)
+            : native_embed.load(o.embd_gguf.empty() ? o.native_shards : std::vector<std::string>{o.embd_gguf}, g.n_embd,
+                                g.n_vocab, err);
+        if (!emb_ok) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
@@ -3835,7 +3911,7 @@ int main(int argc, char** argv) {
         // the PLE module validates its canonical key at construction (8 MB); a native pack has none to load
         if (!native_pack) skip.erase("blk.1.ple_key.weight");
         // #326: a --compat-bf16 pack (OrcaRouter IQ3_XXS) keeps its BF16 key in the arena
-        if (native_pack && !strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
+        if (native_pack && !is_rad && !strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
@@ -4047,11 +4123,14 @@ int main(int argc, char** argv) {
     const bool hc_q8 = hc_req8_env && !multi_gpu;
     if (hc_q8) strata::core::WeightTable::hc_q8_names(g.n_layers, skip);
     uint64_t pool_bytes = 0;
-    if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-        return 1;
+    if (!is_rad) {
+        if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            return 1;
+        }
     }
     void* arena = nullptr;
+    if (!is_rad) {
     if (const cudaError_t ce = cudaMalloc(&arena, pool_bytes); ce != cudaSuccess) {
         // #486: the arena is the first large allocation and its size does not depend on the context, so what is
         // missing is held by something else: say how much was free
@@ -4089,6 +4168,7 @@ int main(int argc, char** argv) {
         }
         return 1;
     }
+    }  // !is_rad arena alloc
     mem_mark("the CUDA context and the weight arena");
     auto load_t0 = std::chrono::steady_clock::now();
     auto load_s = [&] {
@@ -4098,19 +4178,33 @@ int main(int argc, char** argv) {
         return s;
     };
     strata::core::WeightTable wt;
-    if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "strata generate: %s\n", err.c_str());
-        return 1;
+    strata::core::RadDenseRuntime rad_dense;
+    if (is_rad) {
+        if (!rad_dense.load(*rad_src, g, wt, err)) {
+            std::fprintf(stderr, "strata generate: rad dense weights: %s\n", err.c_str());
+            return 1;
+        }
+        pool_bytes = rad_dense.arena_bytes();
+        std::fprintf(stderr, "strata generate: .rad trunk loaded: %.1f MiB dense arena + %.1f MiB native "
+                             "(%zu zero-WMMA trellis/IQ8R matrices) in %.1f s\n",
+                     (double) rad_dense.arena_bytes() / 1048576.0,
+                     (double) rad_dense.native_bytes() / 1048576.0,
+                     rad_dense.native_count(), load_s());
+    } else {
+        if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            return 1;
+        }
+        if (hc_q8) {
+            uint64_t qb = 0;
+            if (!wt.load_hc_q8(o.pack, qb, err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
+            std::fprintf(stderr, "strata generate: STRATA_HC_REQ8: hyper-connection projections as int8 + fp32/32 scales, "
+                                 "%llu MiB\n", (unsigned long long) (qb >> 20));
+        }
+        std::fprintf(stderr, "strata generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
+                             "skipped: served natively)\n",
+                     (unsigned long long) (pool_bytes >> 20), o.pack.c_str(), load_s(), skip.size());
     }
-    if (hc_q8) {
-        uint64_t qb = 0;
-        if (!wt.load_hc_q8(o.pack, qb, err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
-        std::fprintf(stderr, "strata generate: STRATA_HC_REQ8: hyper-connection projections as int8 + fp32/32 scales, "
-                             "%llu MiB\n", (unsigned long long) (qb >> 20));
-    }
-    std::fprintf(stderr, "strata generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
-                         "skipped: served natively)\n",
-                 (unsigned long long) (pool_bytes >> 20), o.pack.c_str(), load_s(), skip.size());
     mem_mark("the pack weights");
 
     strata::core::NativeDense native_dense;
@@ -6525,7 +6619,10 @@ int main(int argc, char** argv) {
     strata::core::NativeHead native_head;
     if (!o.native_head_gguf.empty() && !multi_gpu) {   // a layer split's head is on its last stage
         const auto head_t0 = std::chrono::steady_clock::now();
-        if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err, o.peer_device)) {
+        const bool head_ok = is_rad
+            ? native_head.load_rad(*rad_src, g.n_embd, n_vocab, err)
+            : native_head.load(o.native_head_shards, g.n_embd, n_vocab, err, o.peer_device);
+        if (!head_ok) {
             std::fprintf(stderr, "strata generate: %s%s%s\n", err.c_str(), vram_free_note().c_str(), vram_batch_hint(err, o.batch).c_str());
             return 1;
         }
@@ -6727,6 +6824,7 @@ int main(int argc, char** argv) {
         }
     }
     strata::core::ArenaExpertSource arena_src;
+    strata::core::RadExpertSource rad_expert_src;
     strata::core::ExpertSource* srcp = nullptr;
     // #4846 (owner 11-01): the arena first, and when the RAM is still short after the wait and the give-back, the --mmap-experts source
     // for this run (o.mmap_experts is set here, before anything below sizes the experts' tier from it; nothing was sized for the arena
@@ -6752,7 +6850,17 @@ int main(int argc, char** argv) {
     }();
     for (bool again = true; again;) {
     again = false;
-    if (o.mmap_experts) {
+    if (is_rad) {
+        if (!rad_expert_src.open(rad_src, g.n_layers, g.n_expert, g.n_embd, g.n_ff, err)) {
+            std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+            return 1;
+        }
+        std::fprintf(stderr, "strata generate: .rad routed experts ready (%lld layers x %lld experts, %.2f MiB/slab, "
+                             "zero-WMMA u4 trellis, LUTs dropped)\n",
+                     (long long) g.n_layers, (long long) g.n_expert,
+                     (double) rad_expert_src.blob_bytes(0) / 1048576.0);
+        srcp = &rad_expert_src;
+    } else if (o.mmap_experts) {
         // FileExpertSource maps the pack's experts.bin: a canonical pack has it; a native (IQ) pack has it when
         // built with `tools/iq_pack.py --experts-bin` (the per-layer blob sizes of its layout, PR #121).  The low-RAM
         // mode: the experts come from the file through the OS cache instead of a pinned copy in RAM, for a PC whose

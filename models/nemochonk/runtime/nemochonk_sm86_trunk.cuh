@@ -138,55 +138,63 @@ __global__ void __launch_bounds__(32) k_dm_prep(const __nv_bfloat16* __restrict_
 
 template <int KT, int MT, bool X16, typename OutT>
 #if defined(STRATA_USE_HIP)
+// Static-register 2-stage pipeline (eliminates m0/v_movreld_b32 dynamic-array stalls) + per-row cyclic
+// chunk stagger (breaks RX 6800 4 KiB GDDR6 channel camping on K=4096 -> 2.29x, K=3072 -> 1.11x; same
+// cyclic order for every M so single-token and verify launches stay bit-identical).
 __global__ void __launch_bounds__(256, 4) k_gemv_q8dg(const int8_t* __restrict__ q, const float* __restrict__ sc, const int8_t* __restrict__ xh, const int8_t* __restrict__ xl,
                                                       const float* __restrict__ xsc, int M, int N, OutT* __restrict__ y) {
     constexpr int K = KT, NC = K / 512, NCH = K / 128;
     const int lane = threadIdx.x & 31;
     const int row = strata::quant::wave_row_sgpr<8>(N);
     if (row < 0) return;
+    const int c0 = (NC > 1) ? (row % NC) : 0;
     const int8_t* qr = q + (size_t)row * K;
     const float* sr = sc + (size_t)row * (K >> 6);
     const strata::quant::buf_rsrc_t w_desc = strata::quant::make_mubuf_desc(qr, (uint32_t)K);
     const uint32_t lane16 = (uint32_t)(lane * 16);
-    uint4 qq[2];
-    float e[2];
-    qq[0] = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, lane16);
-    e[0] = sr[lane16 >> 6];
+    const uint32_t b0 = (uint32_t)(c0 * 512) + lane16;
+    uint4 q_cur = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, b0);
+    float e_cur = sr[b0 >> 6];
     float acc[MT];
     #pragma unroll
     for (int m = 0; m < MT; ++m) acc[m] = 0.f;
     #pragma unroll 1
-    for (int c = 0; c < NC; ++c) {
-        const int cur = c & 1;
-        const int nxt = cur ^ 1;
-        if (c + 1 < NC) {
-            const uint32_t nbase = (uint32_t)((c + 1) * 512) + lane16;
-            qq[nxt] = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, nbase);
-            e[nxt] = sr[nbase >> 6];
+    for (int ic = 0; ic < NC; ++ic) {
+        int c = c0 + ic;
+        if (c >= NC) c -= NC;
+        int cn = c + 1;
+        if (cn >= NC) cn -= NC;
+        uint4 q_nxt = q_cur;
+        float e_nxt = e_cur;
+        if (ic + 1 < NC) {
+            const uint32_t nbase = (uint32_t)(cn * 512) + lane16;
+            q_nxt = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, nbase);
+            e_nxt = sr[nbase >> 6];
         }
         const int base = c * 512 + lane * 16;
-        const uint4 wv = qq[cur];
-        const float ev = e[cur];
         #pragma unroll 2
         for (int m = 0; m < MT; ++m) {
             if (m < M) {
                 const uint4 h4 = *reinterpret_cast<const uint4*>(xh + (size_t)m * K + base);
-                int sh = __dp4a((int)wv.x, (int)h4.x, 0x4B400000);
-                sh = __dp4a((int)wv.y, (int)h4.y, sh);
-                sh = __dp4a((int)wv.z, (int)h4.z, sh);
-                sh = __dp4a((int)wv.w, (int)h4.w, sh);
+                const uint4 l4 = X16 ? *reinterpret_cast<const uint4*>(xl + (size_t)m * K + base) : make_uint4(0, 0, 0, 0);
+                const float xs = xsc[m * NCH + (base >> 7)];
+                int sh = __dp4a((int)q_cur.x, (int)h4.x, 0x4B400000);
+                sh = __dp4a((int)q_cur.y, (int)h4.y, sh);
+                sh = __dp4a((int)q_cur.z, (int)h4.z, sh);
+                sh = __dp4a((int)q_cur.w, (int)h4.w, sh);
                 float fv = __uint_as_float((uint32_t)sh) - 12582912.0f;
                 if constexpr (X16) {
-                    const uint4 l4 = *reinterpret_cast<const uint4*>(xl + (size_t)m * K + base);
-                    int sl = __dp4a((int)wv.x, (int)l4.x, 0x4B400000);
-                    sl = __dp4a((int)wv.y, (int)l4.y, sl);
-                    sl = __dp4a((int)wv.z, (int)l4.z, sl);
-                    sl = __dp4a((int)wv.w, (int)l4.w, sl);
+                    int sl = __dp4a((int)q_cur.x, (int)l4.x, 0x4B400000);
+                    sl = __dp4a((int)q_cur.y, (int)l4.y, sl);
+                    sl = __dp4a((int)q_cur.z, (int)l4.z, sl);
+                    sl = __dp4a((int)q_cur.w, (int)l4.w, sl);
                     fv = fmaf(fv, 256.0f, __uint_as_float((uint32_t)sl) - 12582912.0f);
                 }
-                acc[m] = fmaf(ev * xsc[m * NCH + (base >> 7)], fv, acc[m]);
+                acc[m] = fmaf(e_cur * xs, fv, acc[m]);
             }
         }
+        q_cur = q_nxt;
+        e_cur = e_nxt;
     }
     #pragma unroll
     for (int m = 0; m < MT; ++m) {
@@ -270,10 +278,35 @@ __global__ void __launch_bounds__(256) k_gemv_q8dg_gen(const int8_t* __restrict_
     float acc[MT];
     #pragma unroll
     for (int m = 0; m < MT; ++m) acc[m] = 0.f;
+#if defined(STRATA_USE_HIP)
+    const int c0 = (NC > 1) ? (row % NC) : 0;
+    const strata::quant::buf_rsrc_t w_desc = strata::quant::make_mubuf_desc(qr, (uint32_t)K);
+    const uint32_t lane16 = (uint32_t)(lane * 16);
+    const uint32_t b0 = (uint32_t)(c0 * 512) + lane16;
+    uint4 q_cur = (NC > 0) ? strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, b0) : make_uint4(0, 0, 0, 0);
+    float e_cur = (NC > 0) ? sr[b0 >> 6] : 0.f;
+    #pragma unroll 1
+    for (int ic = 0; ic < NC; ++ic) {
+        int c = c0 + ic;
+        if (c >= NC) c -= NC;
+        int cn = c + 1;
+        if (cn >= NC) cn -= NC;
+        uint4 q_nxt = q_cur;
+        float e_nxt = e_cur;
+        if (ic + 1 < NC) {
+            const uint32_t nbase = (uint32_t)(cn * 512) + lane16;
+            q_nxt = strata::quant::buffer_load_x4<strata::quant::MubufCache::Slc>(w_desc, nbase);
+            e_nxt = sr[nbase >> 6];
+        }
+        const int base = c * 512 + lane * 16;
+        const uint4 qq = q_cur;
+        const float ec = e_cur;
+#else
     for (int c = 0; c < NC; ++c) {
         const int base = c * 512 + lane * 16;
         const uint4 qq = nemochonk_ldcs_u4(reinterpret_cast<const uint4*>(qr + base));
         const float ec = sr[base >> 6];
+#endif
         #pragma unroll
         for (int m = 0; m < MT; ++m) {
             if (m < M) {
@@ -294,6 +327,10 @@ __global__ void __launch_bounds__(256) k_gemv_q8dg_gen(const int8_t* __restrict_
                 acc[m] = fmaf(ec * xsc[m * NCH + (base >> 7)], fv, acc[m]);
             }
         }
+#if defined(STRATA_USE_HIP)
+        q_cur = q_nxt;
+        e_cur = e_nxt;
+#endif
     }
     #pragma unroll
     for (int m = 0; m < MT; ++m) {

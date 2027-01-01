@@ -11,6 +11,7 @@ param(
     [string]$TempRoot = "",
     [switch]$CheckMirrors,
     [switch]$RunPytest,
+    [switch]$RunGpuSmoke,
     [switch]$KeepTemp
 )
 
@@ -243,15 +244,23 @@ print("OK")
             Bad "Python contract check failed: $($out -join ' ')"
         }
         if ($RunPytest) {
-            & $pyExe -c "import pytest" 2>$null
-            if ($LASTEXITCODE -ne 0) {
+            $oldEapP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $null = (& $pyExe -c "import pytest" 2>&1)
+            $hasPytest = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $oldEapP
+            if (-not $hasPytest) {
                 Warn "pytest not installed in $pyExe - skipping -RunPytest"
             } else {
                 Push-Location $RepoRoot
                 try {
+                    $oldEapPt = $ErrorActionPreference
+                    $ErrorActionPreference = "Continue"
                     & $pyExe -m pytest terminal/tests/terminal/test_doctor_silicon_preflight.py terminal/tests/terminal/test_setup_phase2.py tools/tests/test_rdna2_w8_sdot4.py tools/tests/test_rdna2_w8_sdot4_hsacos.py -q
-                    if ($LASTEXITCODE -eq 0) { Ok "pytest Issue #1 & HSACO suite passed" }
-                    else { Bad "pytest Issue #1 & HSACO suite failed (exit $LASTEXITCODE)" }
+                    $ptRc = $LASTEXITCODE
+                    $ErrorActionPreference = $oldEapPt
+                    if ($ptRc -eq 0) { Ok "pytest Issue #1 & HSACO suite passed" }
+                    else { Bad "pytest Issue #1 & HSACO suite failed (exit $ptRc)" }
                 } finally {
                     Pop-Location
                 }
@@ -389,7 +398,52 @@ if (-not $ZipPath) {
                     elseif (-not (Test-Path -LiteralPath (Join-Path $edir "amdhip64_7.dll"))) { Bad "missing amdhip64_7.dll beside $rel"; $missBins++ }
                     elseif (-not (Test-Path -LiteralPath (Join-Path $edir "rocblas"))) { Bad "missing rocblas dir/junction beside $rel"; $missBins++ }
                 }
-                if ($missBins -eq 0) { Ok "all 7 exes staged with amdhip64_7.dll and rocblas/" }
+                if ($missBins -eq 0) {
+                    Ok "all 7 exes staged with amdhip64_7.dll and rocblas/"
+                    # Verify every staged exe actually loads its side-by-side DLLs under stripped PATH
+                    $badLoad = 0
+                    $loaderFailCodes = @(-1073741515, -1073741511, -1073741701, -1073741819, 3221225781, 3221225785, 3221225595, 3221225477)
+                    $oldPath2 = $env:PATH
+                    $oldTr2 = $env:NOTENSOR_THEROCK_ROOT
+                    $oldRh2 = $env:ROCM_HOME
+                    try {
+                        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+                        $env:NOTENSOR_THEROCK_ROOT = $null
+                        $env:ROCM_HOME = $null
+                        foreach ($rel in $expectedBins) {
+                            $ep = Join-Path (Join-Path $FakeRepo "terminal") $rel
+                            $oldEap2 = $ErrorActionPreference
+                            $ErrorActionPreference = "Continue"
+                            $null = (& $ep --help 2>&1)
+                            $rc = $LASTEXITCODE
+                            $ErrorActionPreference = $oldEap2
+                            if ($loaderFailCodes -contains $rc) {
+                                Bad "exe failed DLL/loader smoke under stripped PATH ($rel, exit=$rc)"
+                                $badLoad++
+                            }
+                        }
+                    } finally {
+                        $env:PATH = $oldPath2
+                        $env:NOTENSOR_THEROCK_ROOT = $oldTr2
+                        $env:ROCM_HOME = $oldRh2
+                    }
+                    if ($badLoad -eq 0) {
+                        Ok "all 7 exes passed stripped-PATH --help DLL-load smoke (0 loader/crash codes)"
+                    }
+                    if ($RunGpuSmoke) {
+                        $tuner = Join-Path $FakeRepo "terminal\qwen4_lite_windows_build\tune_rocblas_v2.exe"
+                        $oldEap3 = $ErrorActionPreference
+                        $ErrorActionPreference = "Continue"
+                        $tOut = (& $tuner --case 256,256,256,256 --paired-rounds 1 --l2-flush-mib 16 2>&1)
+                        $tRc = $LASTEXITCODE
+                        $ErrorActionPreference = $oldEap3
+                        if ($tRc -ne 0) {
+                            Bad "RunGpuSmoke: tune_rocblas_v2.exe GEMM smoke failed (exit=$tRc)"
+                        } else {
+                            Ok "RunGpuSmoke: tune_rocblas_v2.exe real GPU rocBLAS GEMM smoke passed (exit=0)"
+                        }
+                    }
+                }
             }
         }
     } finally {

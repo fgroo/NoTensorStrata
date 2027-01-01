@@ -1,0 +1,16 @@
+[package]
+name = "notstrata-launcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Portable zero-dependency cross-OS launcher and local web UI for NoTensorStrata engines."
+
+[[bin]]
+name = "notstrata"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+

@@ -104,7 +104,13 @@ __device__ __forceinline__ int vcmpne4(int a, int b) {
 // Since g_byte >= 1, (g_byte ^ 0xFF) + 1 = 256 - g_byte <= 255 never carries across byte lanes!
 __device__ __forceinline__ int apply_signs_nib_pos(uint32_t grid, uint32_t nib) {
     const uint32_t b = __umul24(nib & 0xFu, 0x204081u) & 0x01010101u;
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__builtin_amdgcn_perm)
+    // 1-cycle v_perm_b32 replaces 4-cycle 1/4-rate v_mul_lo_u32(b, 0xFF) on RDNA2+:
+    // byte 0 of 0x0000FF00u is 0x00, byte 1 is 0xFF -> exact byte-wise 0x00/0xFF sign mask (0 ULP diff).
+    const uint32_t m = __builtin_amdgcn_perm(0u, 0x0000FF00u, b);
+#else
     const uint32_t m = b * 0xFFu;
+#endif
     return static_cast<int>((grid ^ m) + b);
 }
 

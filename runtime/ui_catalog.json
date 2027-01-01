@@ -96,7 +96,7 @@
       "engram_label": "BF16 engram (all Qwen4 quants, any lab)",
       "layout_format": "pack-* + trunk40-*.gguf + BF16 engram",
       "relayout_tool": "qwen4_split_gguf.py + dflash2_pack / mtp_qwen4_rt",
-      "example_files": "pack-iq3_xxs/ · trunk40-iq3_xxs.gguf · dflash2",
+      "example_files": "pack-ud35_iq3_xxs/ · trunk40-ud35_iq3_xxs.gguf · dflash2",
       "pills": [
         "pack/dense.bin",
         "trunk40-*.gguf",

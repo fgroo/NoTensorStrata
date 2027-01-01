@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NoTensorStrata Unified Launcher</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, -apple-system, sans-serif; }
+  body { background: #0d1015; color: #e6e8ec; margin: 0; padding: 24px; max-width: 1080px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.02em; }
+  .sub { color: #8c94a3; font-size: 13px; margin-top: 4px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; }
+  button { background: #1f2633; color: #e6e8ec; border: 1px solid #30394b; border-radius: 7px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+  button:hover { background: #283244; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .stat { background: #141922; border: 1px solid #232a37; border-radius: 10px; padding: 12px 14px; }
+  .stat .label { color: #8c94a3; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat .val { font-size: 16px; font-weight: 600; margin-top: 4px; font-family: ui-monospace, monospace; }
+  .stat .hint { font-size: 11px; color: #7f8899; margin-top: 4px; }
+  .card { background: #141922; border: 1px solid #232a37; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1f2937; color: #cbd5e1; }
+  .badge.ok { background: #122b1d; color: #4ade80; }
+  .badge.warn { background: #331818; color: #f87171; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid #1d2330; font-size: 13px; }
+  .row:last-child { border-bottom: none; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; color: #cbd5e1; word-break: break-all; }
+  .ok-txt { color: #4ade80; font-weight: 600; }
+  .warn-txt { color: #f87171; font-weight: 600; }
+  .dim { color: #7f8899; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #1d2330; font-family: ui-monospace, monospace; }
+  th { color: #8c94a3; font-family: system-ui, sans-serif; font-weight: 600; }
+  pre { background: #0a0d12; border: 1px solid #1e2430; border-radius: 8px; padding: 10px; font-size: 11px; overflow-x: auto; max-height: 220px; margin: 0; color: #cbd5e1; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NoTensorStrata <span class="badge" id="ver">v0.1.0</span></h1>
+      <div class="sub">Unified Strata + NoTensorStrata launcher &mdash; shared sysfs sensors, <code>ui_catalog.json</code>, presets &amp; request telemetry</div>
+    </div>
+    <div class="toolbar">
+      <label class="dim"><input type="checkbox" id="auto" checked> Auto 5s</label>
+      <button onclick="load()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="grid" id="stats"></div>
+
+  <div class="card">
+    <div class="card-head"><strong>Live Hardware Sensors</strong><span class="badge" id="sens-badge"></span></div>
+    <div id="sensors"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Doctor Checks</strong><span class="badge" id="doc-badge"></span></div>
+    <div id="doctor"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Catalog: 5 Families &amp; 4 Presets</strong><span class="badge" id="cat-badge"></span></div>
+    <div id="catalog"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Configured Profiles</strong><span class="badge" id="prof-badge"></span></div>
+    <div id="profiles"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Recent Request Telemetry (<code>requests-engine-*.jsonl</code>)</strong><span class="badge" id="req-badge"></span></div>
+    <div id="requests"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Models Found on Disk</strong><span class="badge" id="mod-badge"></span></div>
+    <div id="models"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><strong>Engine Log Tail</strong><span class="dim" id="log-file"></span></div>
+    <pre id="logs">(no engine log yet)</pre>
+  </div>
+
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtSize = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GiB' : (b / 1048576).toFixed(1) + ' MiB';
+async function load() {
+  const [st, sn, cat, doc, mod, lg] = await Promise.all([
+    fetch('/api/status').then(r => r.json()),
+    fetch('/api/sensors').then(r => r.json()),
+    fetch('/api/catalog').then(r => r.json()),
+    fetch('/api/doctor').then(r => r.json()),
+    fetch('/api/models').then(r => r.json()),
+    fetch('/api/logs').then(r => r.json()),
+  ]);
+  document.getElementById('ver').textContent = 'v' + (st.version || '0.1.0');
+  document.getElementById('stats').innerHTML = `
+    <div class="stat"><div class="label">Active / Preset</div><div class="val">${esc(st.active_model)}</div><div class="hint">preset: ${esc(st.preset)} &middot; ${esc(st.os)}/${esc(st.arch)}</div></div>
+    <div class="stat"><div class="label">VRAM Reserve</div><div class="val">${st.vram_reserve_mib} MiB</div><div class="hint">kv: ${esc(st.kv)} &middot; port :${st.port}</div></div>
+    <div class="stat"><div class="label">PLE / Engram</div><div class="val">${esc(st.ple_io)} (NVMe)</div><div class="hint">ram/pinned prohibited</div></div>
+    <div class="stat"><div class="label">Engine</div><div class="val">${st.running ? 'PID ' + st.pid : 'idle'}</div><div class="hint">${esc(st.root)}</div></div>`;
+
+  const h = sn.host || {};
+  const gpus = sn.gpus || [];
+  document.getElementById('sens-badge').textContent = `${gpus.length} GPU(s) · ${h.cores || 0} threads`;
+  let sHtml = `<div class="row"><span>Host CPU / RAM</span><span class="mono">${esc(h.cpu_model)} &middot; avail ${h.mem_avail_mib}/${h.mem_total_mib} MiB &middot; swap free ${h.swap_free_mib} MiB &middot; hugepages ${h.hugepages_free}/${h.hugepages_total}</span></div>`;
+  sHtml += `<div class="row"><span>ROCm Bundle</span><span class="mono">hip=${sn.rocm?.has_hip} rocblas=${sn.rocm?.has_rocblas} (${esc(sn.rocm?.rocblas_name || 'none')}) tables=${sn.rocm?.has_tables}</span></div>`;
+  if (gpus.length) {
+    for (const g of gpus) {
+      const vram = (g.vram_used_bytes != null && g.vram_total_bytes != null) ? `${(g.vram_used_bytes/1048576).toFixed(0)}/${(g.vram_total_bytes/1048576).toFixed(0)} MiB` : 'n/a';
+      const temps = [g.temp_edge_c != null ? `edge ${g.temp_edge_c.toFixed(0)}°C` : '', g.temp_junction_c != null ? `junc ${g.temp_junction_c.toFixed(0)}°C` : '', g.temp_mem_c != null ? `mem ${g.temp_mem_c.toFixed(0)}°C` : ''].filter(Boolean).join(' / ') || 'n/a';
+      const pwr = g.power_w != null ? `${g.power_w.toFixed(0)}/${(g.power_cap_w ?? 0).toFixed(0)} W` : 'n/a';
+      const pcie = (g.pcie_gen != null && g.pcie_width != null) ? `Gen${g.pcie_gen} x${g.pcie_width} (${esc(g.pcie_path)})` : 'n/a';
+      sHtml += `<div class="row"><span><strong>${esc(g.card)}</strong> ${esc(g.name)}</span><span class="mono">util ${g.util_pct ?? 'n/a'}% &middot; VRAM ${vram} &middot; ${temps} &middot; ${pwr} &middot; ${pcie}</span></div>`;
+    }
+  } else {
+    sHtml += `<div class="row"><span>GPU sysfs</span><span class="dim">no GPU sensors read (NOTSTRATA_NO_GPU=1 or non-Linux)</span></div>`;
+  }
+  document.getElementById('sensors').innerHTML = sHtml;
+
+  // Atlas severities: ok / warn / fail from checks_to_json.
+  const sevOf = c => c.sev || (c.ok ? 'ok' : 'fail');
+  const okCount = doc.filter(c => sevOf(c) === 'ok').length;
+  const failCount = doc.filter(c => sevOf(c) === 'fail').length;
+  const db = document.getElementById('doc-badge');
+  db.textContent = `${okCount}/${doc.length} OK${failCount ? ` · ${failCount} FAIL` : ''}`;
+  db.className = 'badge ' + (failCount ? 'warn' : 'ok');
+  document.getElementById('doctor').innerHTML = doc.map(c => {
+    const sev = sevOf(c);
+    const label = sev === 'ok' ? 'OK' : sev.toUpperCase();
+    const fixed = c.fixed ? ` — fixed: ${esc(c.fixed)}` : '';
+    return `<div class="row"><span><span class="${sev === 'ok' ? 'ok-txt' : 'warn-txt'}">${label}</span> ${esc(c.name)}</span><span class="mono">${esc(c.detail)}${fixed}</span></div>`;
+  }).join('');
+
+  const cMods = cat.models || [], cPre = cat.presets || [];
+  document.getElementById('cat-badge').textContent = `${cMods.length} models · ${cPre.length} presets`;
+  document.getElementById('catalog').innerHTML =
+    `<div class="dim" style="margin-bottom:6px">Presets: ${cPre.map(p => `<code>${esc(p.id)}</code> (${esc(p.label)})`).join(' &middot; ')}</div>` +
+    cMods.map(m => `<div class="row"><span><strong>${esc(m.id)}</strong> &middot; ${esc(m.name)}</span><span class="mono">${esc(m.engine)} &middot; kv=${esc(m.default_kv)} &middot; ctx=${m.default_ctx} &middot; ${esc(m.speed_hint)}</span></div>`).join('');
+
+  const profs = st.profiles || [];
+  document.getElementById('prof-badge').textContent = `${profs.length}`;
+  document.getElementById('profiles').innerHTML = profs.length ? profs.map(p => `
+    <div class="row">
+      <div><strong>${esc(p.name)}</strong> <span class="dim">family=${esc(p.family || '-')} ctx=${p.ctx}</span><div class="mono">${esc(p.engine)} ${p.engine_exists ? '&#10003;' : '(missing)'}</div><div class="mono">${esc(p.model)} ${p.model_exists ? '&#10003;' : '(missing)'}</div></div>
+      <button onclick="navigator.clipboard?.writeText('${esc(p.start_cmd)}')">Copy cmd</button>
+    </div>`).join('') : '<div class="dim">No profiles in config.json.</div>';
+
+  const reqs = sn.requests || [];
+  document.getElementById('req-badge').textContent = `${reqs.length}`;
+  document.getElementById('requests').innerHTML = reqs.length
+    ? `<table><tr><th>Source</th><th>Prompt</th><th>Out</th><th>Reused</th><th>Prefill tok/s</th><th>Decode tok/s</th><th>Hit%</th></tr>` +
+      reqs.map(q => `<tr><td>${esc(q.file)}</td><td>${q.prompt_tokens ?? '-'}</td><td>${q.output_tokens ?? '-'}</td><td>${q.reused ?? '-'}</td><td>${q.prefill_tok_s != null ? q.prefill_tok_s.toFixed(1) : '-'}</td><td>${q.decode_tok_s != null ? q.decode_tok_s.toFixed(1) : '-'}</td><td>${q.hit_rate != null ? (q.hit_rate*100).toFixed(1) : '-'}</td></tr>`).join('') + `</table>`
+    : '<div class="dim">No recent requests-engine-*.jsonl records found.</div>';
+
+  document.getElementById('mod-badge').textContent = `${mod.length}`;
+  document.getElementById('models').innerHTML = mod.length ? mod.map(m =>
+    `<div class="row"><span class="mono">${esc(m.path)}</span><span class="mono">${esc(m.kind)}${m.engram_hint ? ' &middot; engram' : ''} &middot; ${fmtSize(m.bytes)}</span></div>`
+  ).join('') : '<div class="dim">No .gguf / .rad / .strata files found yet.</div>';
+  document.getElementById('log-file').textContent = lg.file || '';
+  document.getElementById('logs').textContent = lg.tail || '(no engine log yet)';
+}
+load();
+setInterval(() => { if (document.getElementById('auto').checked) load(); }, 5000);
+</script>
+</body>
+</html>

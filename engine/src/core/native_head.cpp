@@ -2,6 +2,8 @@
 #include "strata/core/spill_gate.hpp"
 #include "strata/core/run_manifest.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/artifact/rad_source.hpp"
+#include "strata/kernels/rad_native_types.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/verify_kernels.hpp"
@@ -69,14 +71,24 @@ void NativeHead::unload() {
         if (weights_) strata::kernels::native_q6_k_unpack(weights_);
         if (weights_) strata::kernels::native_q8_0_sm60_release(weights_);
         if (scratch_) cudaFree(scratch_);
-        if (host_) cudaFreeHost(host_);   // the mapped-host fallback (weights_ is its device alias)
+        if (type_ == strata::kernels::kNativeTypeRadIq8r && weights_) {
+            auto* d = static_cast<strata::kernels::RadIq8rLinearDesc*>(weights_);
+            if (d->d_codes) cudaFree(const_cast<uint32_t*>(d->d_codes));
+            if (d->d_bf16_scale) cudaFree(const_cast<uint16_t*>(d->d_bf16_scale));
+            delete d;
+        } else if (host_) cudaFreeHost(host_);   // the mapped-host fallback (weights_ is its device alias)
         else if (weights_) cudaFree(weights_);
         (void) cudaGetLastError();
     } else {
         if (weights_) strata::kernels::native_q6_k_unpack(weights_);
         if (weights_) strata::kernels::native_q8_0_sm60_release(weights_);
         if (scratch_) cudaFree(scratch_);
-        if (host_) cudaFreeHost(host_);
+        if (type_ == strata::kernels::kNativeTypeRadIq8r && weights_) {
+            auto* d = static_cast<strata::kernels::RadIq8rLinearDesc*>(weights_);
+            if (d->d_codes) cudaFree(const_cast<uint32_t*>(d->d_codes));
+            if (d->d_bf16_scale) cudaFree(const_cast<uint16_t*>(d->d_bf16_scale));
+            delete d;
+        } else if (host_) cudaFreeHost(host_);
         else if (weights_) cudaFree(weights_);
     }
     scratch_ = nullptr;
@@ -632,6 +644,120 @@ void NativeEmbed::gather_dev(const int32_t* tokens, int64_t n_tok, float* out, v
 
 void NativeEmbed::gather_one(int64_t token, float* out, void* stream) const {
     strata::kernels::iq_dequant_f32(type_, (const uint8_t*) dev_ + (size_t) token * row_, n_embd_, out, stream);
+}
+
+
+bool NativeHead::load_rad(const strata::artifact::RadWeightSource& rad, int64_t n_in, int64_t n_out, std::string& err) {
+    if (loaded()) { err = "native head is already loaded"; return false; }
+    try {
+        const auto eo = rad.file().find_entry("output.weight");
+        if (!eo) { err = "native head (rad): output.weight not found"; return false; }
+        int64_t rows = 0, cols = 0;
+        eo->view(&rows, &cols);
+        if (rows != n_out || cols != n_in) {
+            err = "native head (rad): shape mismatch (" + std::to_string(rows) + "x" + std::to_string(cols) + ")";
+            return false;
+        }
+        const RadEncoding& enc = eo->encoding();
+        const RadEncPlane* sp = rad_enc_plane(&enc, "scale");
+        if (!sp || enc.plane[0].dtype != RAD_I8 || sp->dtype != RAD_BF16 || sp->block[1] != 128) {
+            err = "native head (rad): expected i8*bf16[1x128] for output.weight";
+            return false;
+        }
+        const auto p_codes = eo->plane(0);
+        const auto p_scale = eo->plane(static_cast<uint32_t>(sp - enc.plane));
+        uint32_t* d_codes = nullptr;
+        uint16_t* d_scale = nullptr;
+        ck_cuda(cudaMalloc(&d_codes, p_codes.bytes), "rad head malloc codes");
+        if (cudaMalloc(&d_scale, p_scale.bytes) != cudaSuccess) {
+            cudaFree(d_codes);
+            err = "rad head malloc scale failed";
+            return false;
+        }
+        if (cudaMemcpy(d_codes, p_codes.data, p_codes.bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+            cudaMemcpy(d_scale, p_scale.data, p_scale.bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaFree(d_codes); cudaFree(d_scale);
+            err = "rad head memcpy failed";
+            return false;
+        }
+        const size_t sb = strata::kernels::native_q8_1_bytes((int)n_in, 16);
+        if (cudaMalloc(&scratch_, sb) != cudaSuccess) {
+            cudaFree(d_codes); cudaFree(d_scale);
+            err = "rad head malloc scratch failed";
+            return false;
+        }
+        auto* desc = new strata::kernels::RadIq8rLinearDesc();
+        desc->rows = static_cast<uint32_t>(n_out);
+        desc->cols = static_cast<uint32_t>(n_in);
+        desc->apply_fwht128 = (rad_enc_fwht(&enc) == 128);
+        desc->d_codes = d_codes;
+        desc->d_bf16_scale = d_scale;
+        weights_ = desc;
+        bytes_ = p_codes.bytes + p_scale.bytes;
+        n_in_ = (int)n_in;
+        n_out_ = (int)n_out;
+        type_ = strata::kernels::kNativeTypeRadIq8r;
+        int cur = 0;
+        if (cudaGetDevice(&cur) == cudaSuccess) device_ = cur;
+        return true;
+    } catch (const std::exception& e) {
+        unload();
+        err = e.what();
+        return false;
+    }
+}
+
+bool NativeEmbed::load_rad(const strata::artifact::RadWeightSource& rad, int64_t n_embd, int64_t n_vocab, std::string& err) {
+    try {
+        const auto eo = rad.file().find_entry("token_embd.weight");
+        if (!eo) { err = "native embedding (rad): token_embd.weight not found"; return false; }
+        int64_t rows = 0, cols = 0;
+        eo->view(&rows, &cols);
+        if (rows != n_vocab || cols != n_embd) {
+            err = "native embedding (rad): shape mismatch";
+            return false;
+        }
+        const RadEncoding& enc = eo->encoding();
+        if (!rad_enc_is(&enc, "plain") || enc.plane[0].dtype != RAD_BF16) {
+            err = "native embedding (rad): expected plain bf16 token_embd.weight";
+            return false;
+        }
+        const auto p0 = eo->plane(0);
+        row_ = (size_t)n_embd * 2u;
+        bytes_ = (uint64_t)row_ * (uint64_t)n_vocab;
+        if (p0.bytes != bytes_) { err = "native embedding (rad): truncated payload"; bytes_ = 0; return false; }
+        if (const char* ev = std::getenv("STRATA_EMBED_VRAM"); ev != nullptr && ev[0] == '1') {
+            void* d = nullptr;
+            if (cudaMalloc(&d, bytes_) == cudaSuccess &&
+                cudaMemcpy(d, p0.data, bytes_, cudaMemcpyHostToDevice) == cudaSuccess) {
+                dev_ = d; type_ = 30; n_embd_ = n_embd; n_vocab_ = n_vocab;
+                return true;
+            }
+            if (d) cudaFree(d);
+        }
+        void* hp = nullptr;
+        void* dp = nullptr;
+        if (cudaHostAlloc(&hp, bytes_, cudaHostAllocMapped) != cudaSuccess ||
+            cudaHostGetDevicePointer(&dp, hp, 0) != cudaSuccess) {
+            if (hp) cudaFreeHost(hp);
+            // Fallback to VRAM
+            void* d = nullptr;
+            ck_cuda(cudaMalloc(&d, bytes_), "rad embed vram fallback");
+            ck_cuda(cudaMemcpy(d, p0.data, bytes_, cudaMemcpyHostToDevice), "rad embed memcpy");
+            dev_ = d; type_ = 30; n_embd_ = n_embd; n_vocab_ = n_vocab;
+            return true;
+        }
+        std::memcpy(hp, p0.data, bytes_);
+        host_ = hp;
+        dev_ = dp;
+        type_ = 30;
+        n_embd_ = n_embd;
+        n_vocab_ = n_vocab;
+        return true;
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
 }
 
 }  // namespace strata::core

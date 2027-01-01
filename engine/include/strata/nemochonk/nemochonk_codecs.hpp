@@ -43,7 +43,11 @@ STRATA_NC_HD uint32_t signed8_e8p(uint32_t gx, uint32_t s4) noexcept {
     const uint32_t sp = (s4 * 0x00204081u) & 0x01010101u;
     const uint32_t nz = ((gx + 0x03030303u) >> 2) & 0x01010101u;
     const uint32_t c  = sp & nz;
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__builtin_amdgcn_perm)
+    return (gx ^ __builtin_amdgcn_perm(0u, 0x0000FF00u, c)) + c;
+#else
     return (gx ^ (c * 0xFFu)) + c;
+#endif
 }
 
 #ifndef STRATA_NC_SCALAR_CONVERSIONS_DEFINED

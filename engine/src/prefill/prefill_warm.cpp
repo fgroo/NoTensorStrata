@@ -170,13 +170,17 @@ void warm_gemm_libraries(int device) {
             std::string warm_err;
             cudaMemsetAsync(x, 0, (size_t) T * K * 2, st);
             cudaMemsetAsync(w, 0, (size_t) Nn * K * 2, st);
-            gemm_set_warm_probe(true);
-            gm.bf16(x, w, y, T, Nn, K);
-            if (!gemm_take_warm_error(warm_err)) {
-                gm.f16(x, w, y, T, Nn, K);
-                (void) gemm_take_warm_error(warm_err);
+            {
+                struct WarmProbeGuard {
+                    WarmProbeGuard() noexcept { gemm_set_warm_probe(true); }
+                    ~WarmProbeGuard() noexcept { gemm_set_warm_probe(false); }
+                } probe_guard;
+                gm.bf16(x, w, y, T, Nn, K);
+                if (!gemm_take_warm_error(warm_err)) {
+                    gm.f16(x, w, y, T, Nn, K);
+                    (void) gemm_take_warm_error(warm_err);
+                }
             }
-            gemm_set_warm_probe(false);
             const cudaError_t sync_err = cudaStreamSynchronize(st);
             if (warm_err.empty() && sync_err != cudaSuccess) {
                 warm_err = std::string("sync: ") + cudaGetErrorString(sync_err);

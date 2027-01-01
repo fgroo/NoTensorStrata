@@ -284,22 +284,34 @@ __device__ __forceinline__ float row_dot(const uint8_t* row, const block_q8_1* x
 
 // Ask 1 (Idea 3.1 inverted): slc=1 non-temporal weight loads on HIP so the 2.05 GiB/window expert weight stream
 // does not evict GDN recurrent state, QSA KV cells, or PLE rows from the 128 MB Infinity Cache (MALL).
-#if defined(__HIPCC__) && !defined(STRATA_NO_NT_WEIGHTS)
+#if defined(__HIPCC__)
+#define STRATA_G_AS __attribute__((address_space(1)))
+#define STRATA_G_PTR(T, p) (reinterpret_cast<const STRATA_G_AS T*>(reinterpret_cast<uintptr_t>(p)))
+#else
+#define STRATA_G_AS
+#define STRATA_G_PTR(T, p) (reinterpret_cast<const T*>(p))
+#endif
+#if defined(__HIPCC__) && !defined(STRATA_NO_NT_WEIGHTS) && !(defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
 #define STRATA_W_NT(p) __builtin_nontemporal_load(p)
 #else
 #define STRATA_W_NT(p) (*(p))
 #endif
-__device__ __forceinline__ uint8_t  ld_w_u8 (const uint8_t*  p) { return STRATA_W_NT(p); }
-__device__ __forceinline__ uint16_t ld_w_u16(const uint16_t* p) { return STRATA_W_NT(p); }
+__device__ __forceinline__ uint8_t  ld_w_u8 (const uint8_t*  p) { return STRATA_W_NT(STRATA_G_PTR(uint8_t, p)); }
+__device__ __forceinline__ uint16_t ld_w_u16(const uint16_t* p) { return STRATA_W_NT(STRATA_G_PTR(uint16_t, p)); }
 __device__ __forceinline__ half     ld_w_f16(const half*     p) {
-    return __ushort_as_half(STRATA_W_NT(reinterpret_cast<const uint16_t*>(p)));
+    return __ushort_as_half(STRATA_W_NT(STRATA_G_PTR(uint16_t, p)));
 }
 __device__ __forceinline__ int get_w_b2(const void* x, const int i32) {
+#if defined(__HIPCC__)
+    typedef uint32_t strata_u32a2 __attribute__((aligned(2)));
+    return static_cast<int>(STRATA_W_NT(STRATA_G_PTR(strata_u32a2, reinterpret_cast<const uint16_t*>(x) + 2 * i32)));
+#else
     const uint16_t* x16 = (const uint16_t*) x;
     return (int) STRATA_W_NT(x16 + 2 * i32 + 0) | ((int) STRATA_W_NT(x16 + 2 * i32 + 1) << 16);
+#endif
 }
 __device__ __forceinline__ int get_w_b4(const void* x, const int i32) {
-    return STRATA_W_NT(((const int*) x) + i32);
+    return STRATA_W_NT(STRATA_G_PTR(int, reinterpret_cast<const int*>(x) + i32));
 }
 __device__ __forceinline__ void k_scale_min_nt(const uint8_t* scales8, int bq8_offset, uint16_t aux[2]) {
     const uint16_t* scales = (const uint16_t*) scales8;
@@ -485,11 +497,11 @@ template<> struct Split<21> {   // IQ3_S
         else grid_lut = iq3s_grid;
         W r;
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
-        uint64_t qs64;
-        uint32_t sg4;
-        __builtin_memcpy(&qs64, bq3->qs + 4 * iqs, 8);
-        __builtin_memcpy(&sg4, bq3->signs + 2 * iqs, 4);
-        const int qh = bq3->qh[iqs / 2];
+        typedef uint64_t strata_u64a2 __attribute__((aligned(2)));
+        typedef uint32_t strata_u32a2 __attribute__((aligned(2)));
+        const uint64_t qs64 = *STRATA_G_PTR(strata_u64a2, bq3->qs + 4 * iqs);
+        const uint32_t sg4  = *STRATA_G_PTR(strata_u32a2, bq3->signs + 2 * iqs);
+        const int qh        = *STRATA_G_PTR(uint8_t, bq3->qh + iqs / 2);
         const uint32_t qs0 = (uint32_t) qs64, qs1 = (uint32_t) (qs64 >> 32);
         const uint32_t qp[4] = { qs0 & 0xFFFFu, qs0 >> 16, qs1 & 0xFFFFu, qs1 >> 16 };
 #pragma unroll
@@ -502,8 +514,8 @@ template<> struct Split<21> {   // IQ3_S
             r.g[l0 + 0] = strata::hip_compat::apply_signs_nib_pos(g0, sg);
             r.g[l0 + 1] = strata::hip_compat::apply_signs_nib_pos(g1, sg >> 4);
         }
-        r.ls = 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
-        r.dw = bq3->d;
+        r.ls = 1 + 2 * ((*STRATA_G_PTR(uint8_t, bq3->scales + iqs / 4) >> ((iqs << 1) & 0x04)) & 0x0F);
+        r.dw = __ushort_as_half(*STRATA_G_PTR(uint16_t, &bq3->d));
 #else
         const uint16_t* qs_16 = (const uint16_t*) (bq3->qs + 4 * iqs);
         const int qh = ld_w_u8(bq3->qh + iqs / 2);

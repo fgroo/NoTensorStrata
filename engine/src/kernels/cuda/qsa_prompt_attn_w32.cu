@@ -23,6 +23,7 @@
 // dot chain, bit for bit (see score_row_qpack).
 #include "strata/core/emulate.hpp"
 #include "strata/core/geometry.hpp"
+#include "strata/core/rdna2_cu_mode.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #if defined(__HIPCC__)
 #include "nvfp4_rdna2.cuh"
@@ -160,11 +161,11 @@ struct __align__(16) SmemW32 {
 };
 
 template <int NWT, int MR>
-__global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* __restrict__ q, QsaAttnPools p,
-                                                                   const int32_t* __restrict__ ids,
-                                                                   const int32_t* __restrict__ steps,
-                                                                   int n_kv_heads, int page_size, float scale,
-                                                                   float* __restrict__ attn, int cap) {
+__device__ __forceinline__ void prompt_attn_w32_impl(const float* __restrict__ q, QsaAttnPools p,
+                                                     const int32_t* __restrict__ ids,
+                                                     const int32_t* __restrict__ steps,
+                                                     int n_kv_heads, int page_size, float scale,
+                                                     float* __restrict__ attn, int cap) {
     constexpr int THREADS = NWT * 32, CSC = NWT * CSP, NSL = HD / SLICE, KPS = SLICE / 8;
     __shared__ __align__(16) SmemW32<NWT, MR> S;
     const int qi = blockIdx.x, kvh = blockIdx.y;
@@ -410,15 +411,41 @@ __global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* 
     }
 }
 
+// G > 8 (flash_next / q4_deep G=12, q4_mid / q4_big G=16) exceeds 32 KiB LDS / hits Trap B (159-160 VGPR) under CU mode.
+template <int NWT, int MR>
+__global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel(const float* __restrict__ q, QsaAttnPools p,
+                                                                   const int32_t* __restrict__ ids,
+                                                                   const int32_t* __restrict__ steps,
+                                                                   int n_kv_heads, int page_size, float scale,
+                                                                   float* __restrict__ attn, int cap) {
+    prompt_attn_w32_impl<NWT, MR>(q, p, ids, steps, n_kv_heads, page_size, scale, attn, cap);
+}
+
+template <int NWT, int MR>
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(NWT * 32) prompt_attn_w32_kernel_cu(const float* __restrict__ q, QsaAttnPools p,
+                                                                   const int32_t* __restrict__ ids,
+                                                                   const int32_t* __restrict__ steps,
+                                                                   int n_kv_heads, int page_size, float scale,
+                                                                   float* __restrict__ attn, int cap) {
+    prompt_attn_w32_impl<NWT, MR>(q, p, ids, steps, n_kv_heads, page_size, scale, attn, cap);
+}
+
 template <int NWT, int MR>
 bool launch_w32(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
                 const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
     const float scale = 1.0f / sqrtf((float) HD);
+    constexpr bool kCuSafe = (G <= 8);
     for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
-        prompt_attn_w32_kernel<NWT, MR><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
-            q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
-            scale, attn + q0 * s.n_head * HD, (int) cap);
+        if constexpr (kCuSafe) {
+            prompt_attn_w32_kernel_cu<NWT, MR><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+                q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
+                scale, attn + q0 * s.n_head * HD, (int) cap);
+        } else {
+            prompt_attn_w32_kernel<NWT, MR><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+                q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
+                scale, attn + q0 * s.n_head * HD, (int) cap);
+        }
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -466,11 +493,13 @@ __device__ __forceinline__ nvfp4::fp16x2_t i8x2_to_fp16x2(uint32_t w) {
 
 // QPACK (L1' of docs/dev-log/attend-plan/PLAN.md 4d): the NVFP4 scores with Q pre-packed per 16-dim group in VGPR.
 // The default (false) is the shipped kernel, unchanged.
+// Split into WGP and CU entry points so legacy Nvfp4 instantiations in the 129-160 VGPR cliff (e.g. KDEC=0 at
+// 138-139 VGPR) stay in WGP mode (3 WG/WGP) while verified <=128 VGPR instantiations opt into CU mode (4 WG/WGP).
 template <int NWT, int MR, W32KvMode MODE, bool QPACK = false, bool KDEC = false>
-__global__ void __launch_bounds__(NWT * 32)
-prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
-                             const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
-                             float* __restrict__ attn, int cap) {
+__device__ __forceinline__ void
+prompt_attn_w32_fdot2_impl(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                           const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
+                           float* __restrict__ attn, int cap) {
     constexpr int THREADS = NWT * 32, CSC = NWT * CSP, NSL = HD / SLICE, KPS = SLICE / 8;
     constexpr int NVFP4_ROW_BYTES = HD / 2 + HD / 16;   // 144 B for HD=256 (128 B E2M1 + 16 B UE4M3FN scales)
     __shared__ __align__(16) SmemFdot2<NWT, MR> S;
@@ -583,18 +612,15 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
         }
     };
 
-    // QPACK: one 16-dim group of the lane's key against all G heads, the group's Q of every head (G x 8 half2 = 64
-    // VGPR) read from S.q ONCE per group at compile-time offsets, and the group's 8 K nibble pairs decoded once for the
-    // 8 heads.  Per head the chain is the one score_g16_nvfp4 runs - 8 dots from +0.0f over the 16 dims in d order, then
-    // the group's scale FMA into s[h] - so the scores are the same bits as the shipped form; only the Q traffic changes
-    // (per key: 256 ds_read_b128 against 32 b128 + 448 ds_read2, 349 lgkmcnt waits, 384 index adds).
-    // The reads carry `after_all(s) << 2`: 0 at run time, opaque to the optimizer (the scheduler hoists every plain
-    // LDS read of an unrolled body into one block otherwise), known to be a multiple of 4 words, so each read is
-    // 16-B aligned and lowers to ds_read_b128 (the bare opaque zero of the shipped form makes the compiler split the
-    // read into two ds_read2_b32); and it depends on all G heads' FMAs, so the next group's reads wait for the whole
-    // head sweep.  On the last head's sum alone the scheduler overlaps two groups (128 VGPR of Q: 238 VGPR, 4 waves
-    // a SIMD); on all G heads it issues each head's two reads just ahead of its dots from one address register -
-    // 146 VGPR (6 waves a SIMD by the VGPR bound), 149 lgkmcnt waits and no index add a key (clang 24, -O2).
+    // QPACK: one 16-dim group of the lane's key against all G heads, decoded once for the 8 heads and tiled HSTEP=2
+    // heads at a time so S.q reads stay in 16 VGPRs instead of 64.  Per head the chain is identical to score_g16_nvfp4
+    // (8 dots from +0.0f in d order, then the group's scale FMA into s[h]), so outputs are bitwise unchanged.
+    // `after_all<G>(s) << 2` is 0 at runtime, opaque to the optimizer, and 16-B aligned so reads lower to ds_read_b128;
+    // chaining `z2` between head pairs prevents cross-pair hoisting and drops VGPRs from 145-146 (3 WG/WGP) to <=128
+    // (4 WG/WGP), avoiding the gfx1030 CU-mode 129-160 VGPR occupancy cliff (3 -> 2 WG/WGP).
+    // Note (gfx1030 measured): raw ds_read2_b32 (16.78 TB/s) beats ds_read_b128 (10.40 TB/s), and at equal 3 WG/WGP in
+    // WGP mode asm ds_read2_b32 (`h2_b8_split`) beat the original ds_read_b128 kernel by -6.7% / -7.7%.  Here HSTEP=2
+    // pure C++ + CU mode reaches the same peak (2.847 ms vs 2.853 ms) with zero inline asm by unlocking 4 WG/WGP.
     auto score_row_qpack = [&](const u32x4* kp, const uint32_t* sp, float* s) {
         const uint32_t* qb = &S.q[0][0];
         const uint32_t scw[4] = {sp[0], sp[1], sp[2], sp[3]};   // 16 UE4M3FN bytes: 4 groups a dword
@@ -603,13 +629,7 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
         for (int i = 0; i < 8; ++i) kw[i] = kp[i];
 #pragma unroll
         for (int g = 0; g < HD / 16; ++g) {
-            const int zb = g ? after_all<G>(s) << 2 : 0;       // a multiple of 4 words: 16-B aligned to the optimizer
-            uint4 qh[G][2];                                     // S.q[h][g * 8 .. g * 8 + 7]
-#pragma unroll
-            for (int h = 0; h < G; ++h) {
-                qh[h][0] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + zb);
-                qh[h][1] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + 4 + zb);
-            }
+            const int zb = g ? (after_all<G>(s) << 2) : 0;      // a multiple of 4 words: 16-B aligned to the optimizer
             const uint32_t w0 = kw[g >> 1][(g & 1) * 2], w1 = kw[g >> 1][(g & 1) * 2 + 1];
             const float sc = nvfp4::nvfp4_ue4m3_to_f32(scw[g >> 2] >> (8 * (g & 3)));
             nvfp4::fp16x2_t k2[8];
@@ -624,17 +644,29 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
                 k2[6] = nvfp4::nvfp4_unpack2_fp16x2(w1 >> 16); k2[7] = nvfp4::nvfp4_unpack2_fp16x2(w1 >> 24);
             }
 #pragma unroll
-            for (int h = 0; h < G; ++h) {
-                float a = 0.0f;
-                a = nvfp4::nvfp4_fdot2(k2[0], nvfp4::u32_to_fp16x2(qh[h][0].x), a);
-                a = nvfp4::nvfp4_fdot2(k2[1], nvfp4::u32_to_fp16x2(qh[h][0].y), a);
-                a = nvfp4::nvfp4_fdot2(k2[2], nvfp4::u32_to_fp16x2(qh[h][0].z), a);
-                a = nvfp4::nvfp4_fdot2(k2[3], nvfp4::u32_to_fp16x2(qh[h][0].w), a);
-                a = nvfp4::nvfp4_fdot2(k2[4], nvfp4::u32_to_fp16x2(qh[h][1].x), a);
-                a = nvfp4::nvfp4_fdot2(k2[5], nvfp4::u32_to_fp16x2(qh[h][1].y), a);
-                a = nvfp4::nvfp4_fdot2(k2[6], nvfp4::u32_to_fp16x2(qh[h][1].z), a);
-                a = nvfp4::nvfp4_fdot2(k2[7], nvfp4::u32_to_fp16x2(qh[h][1].w), a);
-                s[h] = fmaf(a, sc, s[h]);
+            for (int hh = 0; hh < G; hh += 2) {
+                const int z2 = hh ? (after_all<G>(s) << 2) : zb;
+                uint4 qh[2][2];                                 // S.q[hh..hh+1][g * 8 .. g * 8 + 7]
+#pragma unroll
+                for (int hi = 0; hi < 2; ++hi) {
+                    const int h = hh + hi;
+                    qh[hi][0] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + z2);
+                    qh[hi][1] = *reinterpret_cast<const uint4*>(qb + h * (HD / 2) + g * 8 + 4 + z2);
+                }
+#pragma unroll
+                for (int hi = 0; hi < 2; ++hi) {
+                    const int h = hh + hi;
+                    float a = 0.0f;
+                    a = nvfp4::nvfp4_fdot2(k2[0], nvfp4::u32_to_fp16x2(qh[hi][0].x), a);
+                    a = nvfp4::nvfp4_fdot2(k2[1], nvfp4::u32_to_fp16x2(qh[hi][0].y), a);
+                    a = nvfp4::nvfp4_fdot2(k2[2], nvfp4::u32_to_fp16x2(qh[hi][0].z), a);
+                    a = nvfp4::nvfp4_fdot2(k2[3], nvfp4::u32_to_fp16x2(qh[hi][0].w), a);
+                    a = nvfp4::nvfp4_fdot2(k2[4], nvfp4::u32_to_fp16x2(qh[hi][1].x), a);
+                    a = nvfp4::nvfp4_fdot2(k2[5], nvfp4::u32_to_fp16x2(qh[hi][1].y), a);
+                    a = nvfp4::nvfp4_fdot2(k2[6], nvfp4::u32_to_fp16x2(qh[hi][1].z), a);
+                    a = nvfp4::nvfp4_fdot2(k2[7], nvfp4::u32_to_fp16x2(qh[hi][1].w), a);
+                    s[h] = fmaf(a, sc, s[h]);
+                }
             }
         }
     };
@@ -895,15 +927,38 @@ prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const 
     }
 }
 
+template <int NWT, int MR, W32KvMode MODE, bool QPACK = false, bool KDEC = false>
+__global__ void __launch_bounds__(NWT * 32)
+prompt_attn_w32_fdot2_kernel(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                             const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
+                             float* __restrict__ attn, int cap) {
+    prompt_attn_w32_fdot2_impl<NWT, MR, MODE, QPACK, KDEC>(q, p, ids, steps, n_kv_heads, page_size, scale, attn, cap);
+}
+
+template <int NWT, int MR, W32KvMode MODE, bool QPACK = false, bool KDEC = false>
+STRATA_RDNA2_CU_MODE __global__ void __launch_bounds__(NWT * 32)
+prompt_attn_w32_fdot2_kernel_cu(const float* __restrict__ q, QsaAttnPools p, const int32_t* __restrict__ ids,
+                                const int32_t* __restrict__ steps, int n_kv_heads, int page_size, float scale,
+                                float* __restrict__ attn, int cap) {
+    prompt_attn_w32_fdot2_impl<NWT, MR, MODE, QPACK, KDEC>(q, p, ids, steps, n_kv_heads, page_size, scale, attn, cap);
+}
+
 template <int NWT, int MR, W32KvMode MODE, bool QPACK, bool KDEC>
 bool launch_w32_fdot2_kernel(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
                              const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
     const float scale = 1.0f / sqrtf((float) HD);
+    constexpr bool kCuSafe = (G <= 8) && ((MODE != W32KvMode::Nvfp4) || (QPACK && KDEC));
     for (int64_t q0 = 0; q0 < n_q; q0 += 65535) {
         const int64_t nb = n_q - q0 < 65535 ? n_q - q0 : 65535;
-        prompt_attn_w32_fdot2_kernel<NWT, MR, MODE, QPACK, KDEC><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
-            q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
-            scale, attn + q0 * s.n_head * HD, (int) cap);
+        if constexpr (kCuSafe) {
+            prompt_attn_w32_fdot2_kernel_cu<NWT, MR, MODE, QPACK, KDEC><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+                q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
+                scale, attn + q0 * s.n_head * HD, (int) cap);
+        } else {
+            prompt_attn_w32_fdot2_kernel<NWT, MR, MODE, QPACK, KDEC><<<dim3((unsigned) nb, (unsigned) s.n_head_kv), NWT * 32, 0, st>>>(
+                q + q0 * s.n_head * HD, pools, ids + q0 * cap, steps + q0 * kStepCount, (int) s.n_head_kv, (int) s.page_size,
+                scale, attn + q0 * s.n_head * HD, (int) cap);
+        }
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {

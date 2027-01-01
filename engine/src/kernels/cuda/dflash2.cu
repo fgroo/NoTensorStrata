@@ -1094,8 +1094,18 @@ __global__ void __launch_bounds__(WARPS * 32) gemm8_kernel(Df2Segs segs, const i
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < 8; ++c) acc[r][c] = 0.0f;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Cyclic step stagger by 8-row group breaks RX 6800 4 KiB GDDR6 channel camping (1.72x on 2048x6144,
+    // 1.15x on 12288x2048, 1.08x on 32768x2048); identical across R in {1,2,4,8} and ncols in 1..8.
+    const int st0 = (steps > 1) ? ((row_g >> 3) % steps) : 0;
+#pragma unroll UNR
+    for (int ist = 0; ist < steps; ++ist) {
+        int st = st0 + ist;
+        if (st >= steps) st -= steps;
+#else
 #pragma unroll UNR
     for (int st = 0; st < steps; ++st) {
+#endif
         int4 w[R];
         float dw[R];
 #pragma unroll
@@ -1152,8 +1162,18 @@ __global__ void __launch_bounds__(WARPS * 32) gemm_rows_kernel(Df2Segs segs, con
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < MCOLS; ++c) acc[r][c] = 0.0f;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Cyclic step stagger by 8-row group breaks RX 6800 4 KiB GDDR6 channel camping (1.72x on 2048x6144,
+    // 1.15x on 12288x2048, 1.08x on 32768x2048); identical across R in {1,2,4,8} and ncols in 1..8.
+    const int st0 = (steps > 1) ? ((row_g >> 3) % steps) : 0;
+#pragma unroll UNR
+    for (int ist = 0; ist < steps; ++ist) {
+        int st = st0 + ist;
+        if (st >= steps) st -= steps;
+#else
 #pragma unroll UNR
     for (int st = 0; st < steps; ++st) {
+#endif
         int4 w[R];
         float dw[R];
 #pragma unroll
@@ -1195,7 +1215,8 @@ __global__ void __launch_bounds__(WARPS * 32) gemm_rows_kernel(Df2Segs segs, con
 // Exact bit-parallel conversion of four 4-bit unsigned nibbles q in [0..15] (in bytes 0..3) to signed int8 (q - 8) in [-8..7]: the low three bits
 // stay, the top five are all set exactly when bit 3 is clear (0x08 * 0x1F = 0xF8; no byte of the product carries into the next).
 __device__ __forceinline__ uint32_t df2_u4x4_to_s8x4(uint32_t q) {
-    return (q & 0x07070707u) | ((~q & 0x08080808u) * 0x1Fu);
+    // 3 single-cycle ops (v_and_or_b32 + sub + xor, 0 borrow across bytes); avoids 4-cycle v_mul_lo_u32(..., 31) on RDNA2.
+    return ((((q & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u);
 }
 template <int WARPS, int UNR = 2>
 __global__ void __launch_bounds__(WARPS * 32) gemm4_kernel(Df2Segs segs, const int8_t* __restrict__ xq, const float* __restrict__ xd, int n_in, int ncols) {
@@ -1213,8 +1234,18 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_kernel(Df2Segs segs, const i
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < 8; ++c) acc[r][c] = 0.0f;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Cyclic step stagger by 8-row group breaks RX 6800 4 KiB GDDR6 channel camping (1.72x on 2048x6144,
+    // 1.15x on 12288x2048, 1.08x on 32768x2048); identical across R in {1,2,4,8} and ncols in 1..8.
+    const int st0 = (steps > 1) ? ((row_g >> 3) % steps) : 0;
+#pragma unroll UNR
+    for (int ist = 0; ist < steps; ++ist) {
+        int st = st0 + ist;
+        if (st >= steps) st -= steps;
+#else
 #pragma unroll UNR
     for (int st = 0; st < steps; ++st) {
+#endif
         int4 w[R];
         float dw[R];
 #pragma unroll
@@ -1274,8 +1305,18 @@ __global__ void __launch_bounds__(WARPS * 32) gemm4_rows_kernel(Df2Segs segs, co
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < MCOLS; ++c) acc[r][c] = 0.0f;
+#if defined(__HIP_PLATFORM_AMD__)
+    // Cyclic step stagger by 8-row group breaks RX 6800 4 KiB GDDR6 channel camping (1.72x on 2048x6144,
+    // 1.15x on 12288x2048, 1.08x on 32768x2048); identical across R in {1,2,4,8} and ncols in 1..8.
+    const int st0 = (steps > 1) ? ((row_g >> 3) % steps) : 0;
+#pragma unroll UNR
+    for (int ist = 0; ist < steps; ++ist) {
+        int st = st0 + ist;
+        if (st >= steps) st -= steps;
+#else
 #pragma unroll UNR
     for (int st = 0; st < steps; ++st) {
+#endif
         int4 w[R];
         float dw[R];
 #pragma unroll

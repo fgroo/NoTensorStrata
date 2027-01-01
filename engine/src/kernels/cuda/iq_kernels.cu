@@ -5,6 +5,7 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "strata/kernels/iq_kernels.hpp"
+#include "strata/kernels/rad_native_kernels.hpp"
 #include "strata/kernels/nvfp4_decode_sm120.hpp"
 #include "strata/core/defaults_026.hpp"
 #include "strata/core/expert_nibble.hpp"
@@ -140,7 +141,7 @@ template<> struct Split<16> {   // IQ2_XXS
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
-        sumi = sumi * r.ls / 8;
+        sumi = strata_mul24(sumi, r.ls) / 8;
         const float d = strata_scale_mul_f16(r.dw, bq8_1[iqs / 2].ds);
         return d * sumi;
     }
@@ -150,7 +151,7 @@ template<> struct Split<16> {   // IQ2_XXS
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], u[j], sumi);
-        sumi = sumi * r.ls / 8;
+        sumi = strata_mul24(sumi, r.ls) / 8;
         const float d = ed_scale_mul_u16(r.dw, d8_u16);
         return d * sumi;
     }
@@ -164,7 +165,7 @@ struct SplitLs2 {
         for (int j = 0; j < 4; ++j) sumi0 = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi0);
 #pragma unroll
         for (int j = 4; j < 8; ++j) sumi1 = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi1);
-        const int sumi = (sumi0 * r.ls0 + sumi1 * r.ls1 + (sumi0 + sumi1) / 2) / 4;
+        const int sumi = (strata_mul24(sumi0, r.ls0) + strata_mul24(sumi1, r.ls1) + (sumi0 + sumi1) / 2) / 4;
         const float d = strata_scale_mul_f16(r.dw, bq8_1[iqs / 2].ds);
         return d * sumi;
     }
@@ -174,7 +175,7 @@ struct SplitLs2 {
         for (int j = 0; j < 4; ++j) sumi0 = ggml_cuda_dp4a(r.g[j], u[j], sumi0);
 #pragma unroll
         for (int j = 4; j < 8; ++j) sumi1 = ggml_cuda_dp4a(r.g[j], u[j], sumi1);
-        const int sumi = (sumi0 * r.ls0 + sumi1 * r.ls1 + (sumi0 + sumi1) / 2) / 4;
+        const int sumi = (strata_mul24(sumi0, r.ls0) + strata_mul24(sumi1, r.ls1) + (sumi0 + sumi1) / 2) / 4;
         const float d = ed_scale_mul_u16(r.dw, d8_u16);
         return d * sumi;
     }
@@ -220,6 +221,19 @@ template<> struct Split<22> : SplitLs2 {   // IQ2_S
         const uint8_t sc = ld_w_u8(bq2->scales + iqs / 2);
         r.ls0 = sc & 0x0F;
         r.ls1 = sc >> 4;
+#if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
+        typedef uint32_t strata_u32a2 __attribute__((aligned(2)));
+        const uint32_t qs4 = STRATA_W_NT(STRATA_G_PTR(strata_u32a2, qs));
+        const uint32_t sg4 = STRATA_W_NT(STRATA_G_PTR(strata_u32a2, signs_packed_8));
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            const int l0 = p * 2;
+            const uint2 grid_pos = grid_lut[((qs4 >> (8 * p)) & 0xFFu) | ((qh << (8 - l0)) & 0x300)];
+            const uint32_t sg = (sg4 >> (8 * p)) & 0xFFu;
+            r.g[l0 + 0] = strata::hip_compat::apply_signs_nib_pos(grid_pos.x, sg);
+            r.g[l0 + 1] = strata::hip_compat::apply_signs_nib_pos(grid_pos.y, sg >> 4);
+        }
+#else
 #pragma unroll
         for (int l0 = 0; l0 < 8; l0 += 2) {
             const uint2 grid_pos = grid_lut[ld_w_u8(qs + l0 / 2) | ((qh << (8 - l0)) & 0x300)];
@@ -227,6 +241,7 @@ template<> struct Split<22> : SplitLs2 {   // IQ2_S
             r.g[l0 + 0] = strata::hip_compat::apply_signs_nib_pos(grid_pos.x, sg);
             r.g[l0 + 1] = strata::hip_compat::apply_signs_nib_pos(grid_pos.y, sg >> 4);
         }
+#endif
         r.dw = ld_w_f16(&bq2->d);
         return r;
     }
@@ -237,12 +252,28 @@ template<> struct Split<18> {   // IQ3_XXS
     template<bool STAGE_GRID = false>
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ s_grid = nullptr) {
         const block_iq3_xxs* bq3 = (const block_iq3_xxs*) vbq + kbx;
-        const uint16_t* q3_16 = (const uint16_t*) (bq3->qs + 4 * iqs);
         const uint32_t aux32 = get_w_b2(bq3->qs, QK_K / 16 + iqs / 2);
         const uint32_t* grid_lut;   // the same 256 words either way (expdec stages them)
         if constexpr (STAGE_GRID) grid_lut = s_grid;
         else grid_lut = iq3xxs_grid;
         W r;
+#if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
+        typedef uint64_t strata_u64a2 __attribute__((aligned(2)));
+        const uint64_t qs64 = STRATA_W_NT(STRATA_G_PTR(strata_u64a2, bq3->qs + 4 * iqs));
+        const uint32_t qs0 = (uint32_t) qs64, qs1 = (uint32_t) (qs64 >> 32);
+        const uint32_t qp[4] = { qs0 & 0xFFFFu, qs0 >> 16, qs1 & 0xFFFFu, qs1 >> 16 };
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            const int l0 = p * 2;
+            const uint32_t qpair = qp[p];
+            const uint32_t g0 = grid_lut[qpair & 0xFFu], g1 = grid_lut[qpair >> 8];
+            const uint32_t v = (aux32 >> (7 * p)) & 0x7Fu;
+            const uint32_t sg = v ^ ((__popc(v) & 1u) << 7);
+            r.g[l0 + 0] = strata::hip_compat::apply_signs_nib_pos(g0, sg);
+            r.g[l0 + 1] = strata::hip_compat::apply_signs_nib_pos(g1, sg >> 4);
+        }
+#else
+        const uint16_t* q3_16 = (const uint16_t*) (bq3->qs + 4 * iqs);
 #pragma unroll
         for (int l0 = 0; l0 < 8; l0 += 2) {
             // x3d round 3: zero-carry positive-grid sign identity (68 VALU ops saved)
@@ -253,6 +284,7 @@ template<> struct Split<18> {   // IQ3_XXS
             r.g[l0 + 0] = strata::hip_compat::apply_signs_nib_pos(g0, sg);
             r.g[l0 + 1] = strata::hip_compat::apply_signs_nib_pos(g1, sg >> 4);
         }
+#endif
         r.ls = aux32 >> 28;
         r.dw = ld_w_f16(&bq3->d);
         return r;
@@ -261,7 +293,7 @@ template<> struct Split<18> {   // IQ3_XXS
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], get_int_b4(bq8_1[iqs / 2].qs, j), sumi);
-        sumi = (r.ls * sumi + sumi / 2) / 2;
+        sumi = (strata_mul24(r.ls, sumi) + sumi / 2) / 2;
         const float d = strata_scale_mul_f16(r.dw, bq8_1[iqs / 2].ds);
         return d * sumi;
     }
@@ -269,7 +301,7 @@ template<> struct Split<18> {   // IQ3_XXS
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 8; ++j) sumi = ggml_cuda_dp4a(r.g[j], u[j], sumi);
-        sumi = (r.ls * sumi + sumi / 2) / 2;
+        sumi = (strata_mul24(r.ls, sumi) + sumi / 2) / 2;
         const float d = ed_scale_mul_u16(r.dw, d8_u16);
         return d * sumi;
     }
@@ -386,7 +418,7 @@ template<> struct Split<23> {   // IQ4_XS
             sumi = ggml_cuda_dp4a(r.v[j].x, u0, sumi);
             sumi = ggml_cuda_dp4a(r.v[j].y, u1, sumi);
         }
-        sumi *= r.ls - 32;
+        sumi = strata_mul24(sumi, r.ls - 32);
         const float d = strata_scale_mul_f16(r.dw, bq8_1[iqs / 4].ds);
         return d * sumi;
     }
@@ -397,7 +429,7 @@ template<> struct Split<23> {   // IQ4_XS
             sumi = ggml_cuda_dp4a(r.v[j].x, u[j + 0], sumi);
             sumi = ggml_cuda_dp4a(r.v[j].y, u[j + 4], sumi);
         }
-        sumi *= r.ls - 32;
+        sumi = strata_mul24(sumi, r.ls - 32);
         const float d = ed_scale_mul_u16(r.dw, d8_u16);
         return d * sumi;
     }
@@ -469,8 +501,8 @@ template<> struct Split<10> {   // Q2_K: exact same operations & order as vec_do
             sumi1 = ggml_cuda_dp4a(r.q[k + 4], u[k + 4], sumi1);
             sumu1 = ggml_cuda_dp4a(0x01010101, u[k + 4], sumu1);
         }
-        const int sumi = sumi0 * r.s0 + sumi1 * r.s1;
-        const int sumu = sumu0 * r.m0 + sumu1 * r.m1;
+        const int sumi = strata_mul24(sumi0, r.s0) + strata_mul24(sumi1, r.s1);
+        const int sumu = strata_mul24(sumu0, r.m0) + strata_mul24(sumu1, r.m1);
         const float2 dm = __half22float2(r.dm);
         const float d8 = __low2float(bq8_1[iqs].ds);
         return d8 * (dm.x * (float) sumi - dm.y * (float) sumu);
@@ -504,7 +536,7 @@ template<> struct Split<11> {   // Q3_K: exact same operations & order as vec_do
             sumi0 = ggml_cuda_dp4a(r.w[k], u[k], sumi0);
             sumi1 = ggml_cuda_dp4a(r.w[k + 4], u[k + 4], sumi1);
         }
-        return r.d * __low2float(bq8_1[iqs].ds) * (float) (sumi0 * r.s0 + sumi1 * r.s1);
+        return r.d * __low2float(bq8_1[iqs].ds) * (float) (strata_mul24(sumi0, r.s0) + strata_mul24(sumi1, r.s1));
     }
 };
 
@@ -2597,20 +2629,32 @@ __global__ void __launch_bounds__(256, STRATA_EXPDEC_MINB) expdec_down16_kernel(
                 using F = Fmt<TD>;
                 using S = Split<TD>;
                 const int kbx = t / F::ipb, iqs = F::step * (t % F::ipb);
-                for (int p = 0; p * RPP < rb; ++p) {
-                    const int row0 = row_base + p * RPP + sw * R;
-                    if (row0 >= nrow) break;
-                    for (int r = 0; r < R; ++r) {
-                        const int row = row0 + r;
-                        if (row >= nrow) break;
-                        const uint8_t* __restrict__ wr = blob + (size_t) row * L.d_row;
-                        const typename S::W w = S::template load<true>(wr, kbx, iqs, s_grid_buf);
-                        if (n == 1) {
-                            int u[8];
-                            ed_load_u<16>(s_u, 0, t, u);
-                            const float val = s26ts::tplain<8>(__fadd_rn(S::apply_u(w, u, s_ds[t]), 0.0f));
-                            if (t == 0) out[(size_t) ent_dst[e] * L.n_embd + row] = val;
-                        } else {
+                if (n == 1) {
+                    int u[8];
+                    ed_load_u<16>(s_u, 0, t, u);
+                    const uint16_t ds0 = s_ds[t];
+                    const int dst_row = ent_dst[e];
+                    for (int p = 0; p * RPP < rb; ++p) {
+                        const int row0 = row_base + p * RPP + sw * R;
+                        if (row0 >= nrow) break;
+                        for (int r = 0; r < R; ++r) {
+                            const int row = row0 + r;
+                            if (row >= nrow) break;
+                            const uint8_t* __restrict__ wr = blob + (size_t) row * L.d_row;
+                            const typename S::W w = S::template load<true>(wr, kbx, iqs, s_grid_buf);
+                            const float val = s26ts::tplain<8>(__fadd_rn(S::apply_u(w, u, ds0), 0.0f));
+                            if (t == 0) out[(size_t) dst_row * L.n_embd + row] = val;
+                        }
+                    }
+                } else {
+                    for (int p = 0; p * RPP < rb; ++p) {
+                        const int row0 = row_base + p * RPP + sw * R;
+                        if (row0 >= nrow) break;
+                        for (int r = 0; r < R; ++r) {
+                            const int row = row0 + r;
+                            if (row >= nrow) break;
+                            const uint8_t* __restrict__ wr = blob + (size_t) row * L.d_row;
+                            const typename S::W w = S::template load<true>(wr, kbx, iqs, s_grid_buf);
                             for (int c = 0; c < n; ++c) {
                                 int u[8];
                                 ed_load_u<16>(s_u, c, t, u);
@@ -3550,7 +3594,12 @@ bool g_stage_grid = [] {
 // expert kernels gain.  So mmvq stages only with STRATA_IQ_STAGE_GRID_MMVQ=1 (bitwise the same either way).
 bool g_stage_grid_mmvq = g_stage_grid && [] {
     const char* v = std::getenv("STRATA_IQ_STAGE_GRID_MMVQ");
+#if defined(__HIP_PLATFORM_AMD__)
+    // RDNA1/2: LDS codebook staging avoids 4-8 global-memory s_waitcnt chains per step (bitwise identical; =0 disables).
+    return v == nullptr || v[0] == '\0' || v[0] != '0';
+#else
     return v != nullptr && v[0] == '1';
+#endif
 }();
 // IQ3_XXS's and IQ3_S's codebooks and sign-mask tables staged in shared memory by the grouped expert kernels (the
 // single-matrix mmvq does not): bitwise the same either way.  OPT-IN: STRATA_IQ_STAGE_TABLES=1.  The PR (#1424) made it
@@ -3669,8 +3718,9 @@ int g_expdec = -1;
 int expdec_mode() { if (g_expdec < 0) g_expdec = env_on("STRATA_EXPDEC") ? 1 : 0; return g_expdec; }
 int expdec_down_on();   // defined with the EXPDEC parameters below (upstream's lazy read; used by the fork's apply/launch sites above it)
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
-// RDNA2 (RX 6800): 2 rows/lane with MINB=2 avoids VGPR spill and reuses shared X across 2 rows (-7% to -16% on IQ3_XXS/IQ3_S/IQ4_XS).
-int g_expdec_r = env_int_or("STRATA_EXPDEC_R", 2);
+// RDNA2 (RX 6800, TheRock Clang 24): R=1 with MINB=2 drops IQ3_S/IQ3_XXS/IQ4_XS VGPRs from 123..140 -> 93..127
+// (8w->10w / 7w->8w occupancy, 0 spills) and wins end-to-end decode bitwise-exact. Q5_K keeps R=2 (139 vs 146 VGPR).
+int g_expdec_r = env_int_or("STRATA_EXPDEC_R", 0);          // 0 = auto (R=1 for IQ/Q4_K, R=2 for Q5_K)
 int g_expdec_minb = env_int_or("STRATA_EXPDEC_MINB", 2);
 #else
 int g_expdec_r = env_int_or("STRATA_EXPDEC_R", 1);          // gate/up rows per lane: 1, 2 (bench: R=1 wins on the 2080 Ti)
@@ -3686,7 +3736,7 @@ int g_expdec_minblk = env_int_or("STRATA_EXPDEC_MINBLK", 800);   // auto: the mo
 // STRATA_EXPDEC_MINB_KQ overrides (STRATA_EXPDEC_MINB_Q5K, the 20.12. first name, is honoured too).
 int g_expdec_minb_kq = env_int_or("STRATA_EXPDEC_MINB_KQ", env_int_or("STRATA_EXPDEC_MINB_Q5K", 2));
 #if defined(__HIPCC__)
-int g_expdec_dr = env_int_or("STRATA_EXPDEC_DR", 2);        // R=2 on RDNA2 (batch-13 author): 32 rows/pass, 0 register spill
+int g_expdec_dr = env_int_or("STRATA_EXPDEC_DR", 1);        // R=1 on RDNA2: 16 rows/pass, 43..46 VGPR (IQ3_S/XXS) / -31 VGPR (Q5_K/Q6_K), 0 spills
 int g_expdec_d20 = env_int_or("STRATA_EXPDEC_D20", 1);      // 1: EXPDEC int2 LDS staging on IQ4_NL down (HIP default, batch-13)
 // 0 on HIP too (isolation run, gfx1030): with the patch's own upgrades in native_down_multi_kernel
 // (unpack_q2_0_pair + v_dot2c scales + DPP), the default kernel beat expdec_down on VRAM hits
@@ -3706,7 +3756,15 @@ int expdec_down_on() { if (g_expdec_down < 0) g_expdec_down = env_int_or("STRATA
 int g_expdec_rb = env_int_or("STRATA_EXPDEC_RB", 0);        // gate/up rows per block (0 = auto)
 int g_expdec_drb = env_int_or("STRATA_EXPDEC_DRB", 0);      // down rows per block (0 = auto)
 #endif
-int expdec_r() { return g_expdec_r == 2 ? 2 : 1; }
+int expdec_r(int tg = 0) {
+    if (g_expdec_r == 1 || g_expdec_r == 2) return g_expdec_r;
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    return tg == 13 ? 2 : 1;
+#else
+    (void) tg;
+    return 1;
+#endif
+}
 int expdec_dr() { return g_expdec_dr == 1 || g_expdec_dr == 2 ? g_expdec_dr : 4; }
 
 bool expdec_gu_ok(const NativeExpertLayout& L) {
@@ -3720,13 +3778,28 @@ bool expdec_gu_ok(const NativeExpertLayout& L) {
     return fmt && L.had_block == 0 && L.tail_off == 0 &&
            (L.n_embd == 32 * ED_XB || L.n_embd == 32 * 64) && L.n_ff % 64 == 0 && L.n_ff > 0;
 }
+const char* i8_device_gcn();
+bool expdec_down16_on() {
+    if (g_expdec_down >= 0) return g_expdec_down != 0;
+#if defined(__HIPCC__)
+    const char* v = std::getenv("STRATA_EXPDEC_DOWN");
+    if (v != nullptr && v[0] != '\0') return std::atoi(v) != 0;
+    // On discrete RDNA2 (gfx1030..1032), expdec_down16_kernel (n_ff=512, vg=44..47, 0 spills) runs 2.11x faster
+    // than native_down_multi_kernel (RX 6800 rocprofv3: 90.76 -> 43.05 ms, bitwise identical), while n_ff=640
+    // (Q2_0/IQ4_NL) stays on native_down_multi_kernel via expdec_down_on() (default 0).
+    return strata::kernels::gfx_arch_is_discrete_rdna2(i8_device_gcn());
+#else
+    return expdec_down_on() != 0;
+#endif
+}
 bool expdec_down_ok(const NativeExpertLayout& L) {
-    if (!expdec_down_on() || L.had_block != 0 || L.tail_off != 0 || L.n_embd % 128 != 0 || L.n_embd <= 0) return false;
-    if (L.n_ff == 32 * ED_HB) return (L.d_type == 20 && g_expdec_d20) || L.d_type == 42;
+    if (L.had_block != 0 || L.tail_off != 0 || L.n_embd % 128 != 0 || L.n_embd <= 0) return false;
+    if (L.n_ff == 32 * ED_HB) return expdec_down_on() && ((L.d_type == 20 && g_expdec_d20) || L.d_type == 42);
     if (L.n_ff == 32 * 16)
-        return L.d_type == 12 || L.d_type == 13 || L.d_type == 14 || L.d_type == 16 || L.d_type == 17 ||
-               L.d_type == 18 || L.d_type == 21 ||
-               L.d_type == 22 || L.d_type == 23;
+        return expdec_down16_on() &&
+               (L.d_type == 12 || L.d_type == 13 || L.d_type == 14 || L.d_type == 16 || L.d_type == 17 ||
+                L.d_type == 18 || L.d_type == 21 ||
+                L.d_type == 22 || L.d_type == 23);
     return false;
 }
 // rows per block: `knob` rounded up to the rows per pass, or (0) doubled from one pass while ceil(nrow / rb) x
@@ -3756,7 +3829,7 @@ void expdec_gu_t(int64_t gy, int64_t cap_groups, cudaStream_t s, const unsigned 
     const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
     float* gate, float* up) {
     const bool b4 = ((TG == 12 || TG == 13) ? g_expdec_minb_kq : g_expdec_minb) >= 4;   // K-quants: their own MINB (g_expdec_minb_kq)
-    if (expdec_r() == 2) {
+    if (expdec_r(TG) == 2) {
         if (b4) expdec_gu_r<TG, 2, 4, XB>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
         else expdec_gu_r<TG, 2, 2, XB>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     } else {
@@ -3782,7 +3855,7 @@ void expdec_note(const NativeExpertLayout& L, bool gu, bool taken, cudaStream_t 
         return;
     }
     if (gu) {
-        const int R = expdec_r(), rb = expdec_rows_per_block(2 * (int) L.n_ff, 16 * R, cap_groups, g_expdec_rb);
+        const int R = expdec_r(L.up_type), rb = expdec_rows_per_block(2 * (int) L.n_ff, 16 * R, cap_groups, g_expdec_rb);
         std::fprintf(stderr, "strata expdec: CUDA%d gate/up type %d: expdec_gu_kernel R %d MINB %d, %d rows per block, grid %d x %lld "
                              "(cap %lld groups)%s\n", dev, ty, R, ((ty == 12 || ty == 13) ? g_expdec_minb_kq : g_expdec_minb) >= 4 ? 4 : 2, rb, (2 * (int) L.n_ff + rb - 1) / rb,
                      (long long) gy, (long long) cap_groups, cs != cudaStreamCaptureStatusNone ? ", captured into a graph" : "");
@@ -4564,7 +4637,7 @@ __device__ __forceinline__ float nib_p_apply(const uint4& q, uint32_t sc, __half
         sumi0 = ggml_cuda_dp4a(w.g[2], x.a.z, sumi0); sumi0 = ggml_cuda_dp4a(w.g[3], x.a.w, sumi0);
         sumi1 = ggml_cuda_dp4a(w.g[4], x.b.x, sumi1); sumi1 = ggml_cuda_dp4a(w.g[5], x.b.y, sumi1);
         sumi1 = ggml_cuda_dp4a(w.g[6], x.b.z, sumi1); sumi1 = ggml_cuda_dp4a(w.g[7], x.b.w, sumi1);
-        const int sumi = (sumi0 * w.ls0 + sumi1 * w.ls1 + (sumi0 + sumi1) / 2) / 4;
+        const int sumi = (strata_mul24(sumi0, w.ls0) + strata_mul24(sumi1, w.ls1) + (sumi0 + sumi1) / 2) / 4;
         const float d = w.dw * dx;
         return d * sumi;
     } else if constexpr (TG == 18) {   // Split<18>::apply on the registers
@@ -4574,7 +4647,7 @@ __device__ __forceinline__ float nib_p_apply(const uint4& q, uint32_t sc, __half
         sumi = ggml_cuda_dp4a(w.g[2], x.a.z, sumi); sumi = ggml_cuda_dp4a(w.g[3], x.a.w, sumi);
         sumi = ggml_cuda_dp4a(w.g[4], x.b.x, sumi); sumi = ggml_cuda_dp4a(w.g[5], x.b.y, sumi);
         sumi = ggml_cuda_dp4a(w.g[6], x.b.z, sumi); sumi = ggml_cuda_dp4a(w.g[7], x.b.w, sumi);
-        sumi = (w.ls * sumi + sumi / 2) / 2;
+        sumi = (strata_mul24(w.ls, sumi) + sumi / 2) / 2;
         const float d = w.dw * dx;
         return d * sumi;
     } else {   // IQ3_S, offset form: dot(v, x) = 2 dot(u, x) - 15 sum(x), exact (|2 dot(u, x)| < 2^17); then Split<21>'s
@@ -4591,7 +4664,7 @@ __device__ __forceinline__ float nib_p_apply(const uint4& q, uint32_t sc, __half
         sumu = ggml_cuda_dp4a(u[4], x.b.x, sumu); sumu = ggml_cuda_dp4a(u[5], x.b.y, sumu);
         sumu = ggml_cuda_dp4a(u[6], x.b.z, sumu); sumu = ggml_cuda_dp4a(u[7], x.b.w, sumu);
         int sumi = 2 * sumu - 15 * xsum;
-        sumi *= (int) sc;
+        sumi = strata_mul24(sumi, (int) sc);
         const float d = __half2float(dh) * dx;
         return d * sumi;
     }
@@ -5275,6 +5348,10 @@ const float* hadamard_device_signs(const float* host, int width) {
 }
 
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type) noexcept {
+    if (gu_type == kNativeTypeRadTrellis && d_type == kNativeTypeRadTrellis &&
+        (up_type < 0 || up_type == kNativeTypeRadTrellis)) {
+        return n_embd > 0 && n_ff > 0 && (n_embd % 128 == 0) && (n_ff % 128 == 0);
+    }
     if (up_type >= 0 && up_type != gu_type) {   // v5's mixed gate/up: only IQ2_S/IQ2_XXS, each side's own geometry
         if ((gu_type != 22 || up_type != 16) && (gu_type != 16 || up_type != 22)) return false;
         const int qg = gu_qk(gu_type), qu = gu_qk(up_type), qd = d_qk(d_type);
@@ -5288,6 +5365,21 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
 }
 
 NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type) {
+    if (gu_type == kNativeTypeRadTrellis && d_type == kNativeTypeRadTrellis) {
+        NativeExpertLayout L;
+        L.gu_type = kNativeTypeRadTrellis;
+        L.up_type = kNativeTypeRadTrellis;
+        L.d_type = kNativeTypeRadTrellis;
+        L.n_embd = n_embd;
+        L.n_ff = n_ff;
+        L.up_off = 0;
+        L.down_off = rad_expert_gu_bytes(n_embd, n_ff);
+        L.bytes = rad_expert_slab_bytes(n_embd, n_ff);
+        L.gu_row = L.down_off / (size_t)(2 * n_ff);
+        L.up_row = L.gu_row;
+        L.d_row = (L.bytes - L.down_off) / (size_t)n_embd;
+        return L;
+    }
     NativeExpertLayout L;
     L.gu_type = gu_type;
     L.up_type = up_type >= 0 ? up_type : gu_type;
@@ -5592,7 +5684,7 @@ template<int SG> struct DotG<22, SG> { __device__ static __forceinline__ float f
             acc = ggml_cuda_dp4a(grid_h, u1, acc);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (strata_mul24(sumi0, ls0) + strata_mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const float d = __half2float(bq2->d) * __low2float(bq8_1[iqs / 2].ds);
     return d * sumi;
 } };
@@ -5624,7 +5716,7 @@ template<int SG> struct DotG<18, SG> { __device__ static __forceinline__ float f
         }
     }
     const int ls = aux32 >> 28;
-    sumi = (ls * sumi + sumi / 2) / 2;
+    sumi = (strata_mul24(ls, sumi) + sumi / 2) / 2;
     const float d = __half2float(bq3->d) * __low2float(bq8_1[iqs / 2].ds);
     return d * sumi;
 } };
@@ -5657,7 +5749,7 @@ template<int SG> struct DotG<21, SG> { __device__ static __forceinline__ float f
             sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
         }
     }
-    sumi *= 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F);
+    sumi = strata_mul24(sumi, 1 + 2 * ((bq3->scales[iqs / 4] >> ((iqs << 1) & 0x04)) & 0x0F));
     const float d = __half2float(bq3->d) * __low2float(bq8_1[iqs / 2].ds);
     return d * sumi;
 } };
@@ -5690,7 +5782,7 @@ template<int SG> struct DotG<16, SG> { __device__ static __forceinline__ float f
         }
     }
     const int ls = aux32 >> 27 | 1;
-    sumi = sumi * ls / 8;
+    sumi = strata_mul24(sumi, ls) / 8;
     const float d = __half2float(bq2->d) * __low2float(bq8_1[iqs / 2].ds);
     return d * sumi;
 } };
@@ -5724,7 +5816,7 @@ template<int SG> struct DotG<17, SG> { __device__ static __forceinline__ float f
             acc = ggml_cuda_dp4a((int) __vsub4(grid_pos.y ^ signs1, signs1), u1, acc);
         }
     }
-    const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+    const int sumi = (strata_mul24(sumi0, ls0) + strata_mul24(sumi1, ls1) + (sumi0 + sumi1) / 2) / 4;
     const float d = __half2float(bq2->d) * __low2float(bq8_1[iqs / 2].ds);
     return d * sumi;
 } };
@@ -6483,8 +6575,20 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
     int tm = i8_env_int("STRATA_I8_TM", 0);   // research: the tile code (2, 3 or 4 rows of 16 entries per thread -> 32, 48 or 64 entries; 8 = variant B, 128 entries)
     const int64_t avg = cap_entries / cap_groups;
     const bool b_ok = L.n_embd % 128 == 0 && L.n_ff % 64 == 0;
+    const bool b_types = b_ok && i8_tile8_type(L.gu_type) && i8_tile8_type(L.d_type);
     const bool tm_set = tm > 0;
+#if defined(__HIPCC__)
+    // On discrete RDNA2 (gfx1030..1032), CU-mode single-buffered variant B-64 (tm=6: 128x64, <30 KiB LDS,
+    // <=128 VGPR, 2 WGs/CU) beats double-buffered WGP i8b_kernel (tm=8, 169 VGPR) across all avg>=25
+    // (RX 6800 rocprofv3: 2K all_i8 -37.2 ms / 1.133x, 4K all_i8 -58.2 ms / 1.133x; bitwise identical).
+    if (tm <= 0) {
+        if (b_types && avg >= 112 && !strata::kernels::gfx_arch_is_discrete_rdna2(i8_device_gcn())) tm = 8;
+        else if (b_types && avg >= 25) tm = 6;
+        else tm = (int) std::max<int64_t>(2, std::min<int64_t>(4, (avg + 8) / 16));
+    }
+#else
     if (tm <= 0) tm = (avg >= 96 && b_ok) ? 8 : (int) std::max<int64_t>(2, std::min<int64_t>(4, (avg + 8) / 16));
+#endif
     const I8Volta vo = i8_volta();
     // tile 5: the Volta tensor-core form (i8h_volta.cuh; bit-identical output), on a compute capability 7.0 card for the formats it covers
 #if defined(__HIPCC__)
@@ -6493,7 +6597,8 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
     const bool h_ok = vo.on && i8h_type(L.gu_type) && i8h_type(L.d_type) && L.n_ff % 32 == 0 && L.n_embd % 64 == 0;
 #endif
     if (tm == 5 && !h_ok) tm = 4;
-    if (tm != 5) tm = tm <= 2 ? 2 : tm == 3 ? 3 : tm >= 8 && b_ok && i8_tile8_type(L.gu_type) && i8_tile8_type(L.d_type) ? 8 : 4;   // (the K-quants and Q5_1 have no tile 8)
+    if (tm == 6 && !b_types) tm = 4;
+    if (tm != 5 && tm != 6) tm = tm <= 2 ? 2 : tm == 3 ? 3 : tm >= 8 && b_types ? 8 : 4;   // (the K-quants and Q5_1 have no tile 6/8)
     // Volta (i8_expert_rule.hpp, i8_tile_two_blocks): the big-grid formats read their grid from global memory, and the pick is lowered to the largest tile that keeps two blocks
     // per multiprocessor (a tile set by STRATA_I8_TM is kept; STRATA_I8_SM70=0 turns both off)
     const bool gg = vo.on && i8_gg_type(L.gu_type);
@@ -6501,8 +6606,8 @@ void native_expert_i8(const NativeExpertLayout& L, const unsigned long long* grp
                                                                   i8_smem_bytes(L.gu_type, L.d_type, 4, gg), vo.smem_sm, vo.reserved);
     if (vo.on && !tm_set) tm = strata::kernels::i8_tile_volta(tm, avg, h_ok);   // the tensor-core form from kI8hMinAvg entries an expert (i8_expert_rule.hpp)
     const size_t smem_limit = i8_smem_limit();   // a tile that does not fit the device's shared memory per block falls to the next smaller one
-    while (tm > 2 && i8_smem_bytes(L.gu_type, L.d_type, tm, gg) > smem_limit) tm = tm == 8 || tm == 5 ? 4 : tm - 1;
-    const int bm = tm == 8 ? 128 : tm == 5 ? 64 : 16 * tm;
+    while (tm > 2 && i8_smem_bytes(L.gu_type, L.d_type, tm, gg) > smem_limit) tm = (tm == 8 || tm == 5 || tm == 6) ? 4 : tm - 1;
+    const int bm = tm == 8 ? 128 : (tm == 5 || tm == 6) ? 64 : 16 * tm;
     i8_tiles_kernel<<<1, 256, 0, s>>>(grp_start, n_groups, bm, tile_off);
     I8Args a{grp_ptr, grp_start, n_groups, tile_off, ent_tok, ent_dst, (const block_q8_1*) x_q8_1, hq, out, L,
              cap_entries / bm + cap_groups, i8_env_int("STRATA_I8_BISECT", 0), i8_n8_takes(i8_switch_parse(std::getenv("STRATA_I8_N8")), tm), gg};   // 8-entry slices: tile 2 by default, 2-4 with STRATA_I8_N8=1, none with 0
@@ -6575,6 +6680,11 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
+    if (L.gu_type == kNativeTypeRadTrellis && L.d_type == kNativeTypeRadTrellis) {
+        rad_native_expert_grouped(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok,
+                                  cap_groups, cap_entries, x_q8_1, scratch, out, stream);
+        return;
+    }
     strata::dispatch::kernel(strata::dispatch::kExpert, 0, L.gu_type, (int) L.n_embd, (int) L.n_ff, L.d_type);   // BW-MEASURE: one grouped expert call
     if (L.n_ff % 32 != 0) { std::fprintf(stderr, "native_expert_grouped: n_ff %lld\n", (long long) L.n_ff); std::exit(1); }
     // Blackwell sm_120/sm_121 Tensor Core NVFP4 grouped verify (T >= 2, cap_entries > 10):

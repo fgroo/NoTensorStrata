@@ -316,7 +316,7 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
         cudaDeviceProp p{};
         if (cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
             const std::string g = p.gcnArchName;
-            if (g.rfind("gfx1030", 0) == 0) return 2;
+            if (g.rfind("gfx1030", 0) == 0) return 3;
         }
         return 0;
     }();
@@ -485,14 +485,14 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
                 b_c = gs.wl + 6 * stride;
                 k_group_pairs_bucket_hip<<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, b_e, b_s, b_c, stride, gs.ng);
                 k_expert_r2_sdot4_km2<4096, 768, 128, 16, 32, 4, 2, false, false><<<dim3(4096 / 128, g0), 128, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
-                if (np > 16) k_expert_r2_sdot4_km2<4096, 768, 128, 32, 16, 8, 2, false, false><<<dim3(4096 / 128, g1), 128, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
-                if (np > 32) k_expert_r2_sdot4_km2<4096, 768, 128, 64, 32, 8, 1, false, false><<<dim3(4096 / 128, g2), 256, 0, st>>>(tab, gs.order, b_e + 2 * stride, b_s + 2 * stride, b_c + 2 * stride, gs.ng + 2, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
+                if (np > 16) k_expert_r2_sdot4_km2<4096, 768, 128, 32, 32, 8, 2, false, false><<<dim3(4096 / 128, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
+                if (np > 32) k_expert_r2_sdot4_km2<4096, 768, 128, 64, 32, 8, 2, false, false><<<dim3(4096 / 128, g2), 256, 0, st>>>(tab, gs.order, b_e + 2 * stride, b_s + 2 * stride, b_c + 2 * stride, gs.ng + 2, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
                 if (g_probe) g_probe("x_w1");
                 k_expert_act_q8_hip<<<dim3(4096 / 1024, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.h, clamp_scale, sc.aq, sc.as);
                 if (g_probe) g_probe("x_act");
                 k_expert_r2_sdot4_km2<768, 4096, 128, 16, 32, 4, 2, true, false><<<dim3(768 / 128, g0), 128, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, sc.aq, sc.as, nullptr, nullptr, e8p, K10, sc.y);
-                if (np > 16) k_expert_r2_sdot4_km2<768, 4096, 128, 32, 16, 8, 2, true, false><<<dim3(768 / 128, g1), 128, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, sc.aq, sc.as, nullptr, nullptr, e8p, K10, sc.y);
-                if (np > 32) k_expert_r2_sdot4_km2<768, 4096, 128, 64, 32, 8, 1, true, false><<<dim3(768 / 128, g2), 256, 0, st>>>(tab, gs.order, b_e + 2 * stride, b_s + 2 * stride, b_c + 2 * stride, gs.ng + 2, sc.aq, sc.as, nullptr, nullptr, e8p, K10, sc.y);
+                if (np > 16) k_expert_r2_sdot4_km2<768, 4096, 128, 32, 32, 8, 2, true, false><<<dim3(768 / 128, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, sc.aq, sc.as, nullptr, nullptr, e8p, K10, sc.y);
+                if (np > 32) k_expert_r2_sdot4_km2<768, 4096, 128, 64, 32, 8, 2, true, false><<<dim3(768 / 128, g2), 256, 0, st>>>(tab, gs.order, b_e + 2 * stride, b_s + 2 * stride, b_c + 2 * stride, gs.ng + 2, sc.aq, sc.as, nullptr, nullptr, e8p, K10, sc.y);
             }
             if (g_probe) g_probe("x_w2");
             return true;
@@ -507,13 +507,23 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
                 k_group_pairs_r2_2b<<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, b_e, b_s, b_c, stride, gs.ng);
                 const int g0 = std::min(512, np);
                 const int g1 = np / 17 + 1;
-                k_expert_w1_r2_sdot4_km<16><<<dim3(4096 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
-                if (np > 16) k_expert_w1_r2_sdot4_km<32><<<dim3(4096 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
+                if (gguf) {
+                    k_expert_w1_r2_gguf_km<16><<<dim3(4096 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, z_q8, z_sc, zh_q8, zh_sc, K10, sc.h);
+                    if (np > 16) k_expert_w1_r2_gguf_km<32><<<dim3(4096 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, z_q8, z_sc, zh_q8, zh_sc, K10, sc.h);
+                } else {
+                    k_expert_w1_r2_sdot4_km<16><<<dim3(4096 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
+                    if (np > 16) k_expert_w1_r2_sdot4_km<32><<<dim3(4096 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, z_q8, z_sc, zh_q8, zh_sc, e8p, K10, sc.h);
+                }
                 if (g_probe) g_probe("x_w1");
                 k_expert_act_q8_hip<<<dim3(4096 / 1024, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.h, clamp_scale, sc.aq, sc.as);
                 if (g_probe) g_probe("x_act");
-                k_expert_w2_r2_sdot4_km<16><<<dim3(768 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, sc.aq, sc.as, e8p, sc.y);
-                if (np > 16) k_expert_w2_r2_sdot4_km<32><<<dim3(768 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, sc.aq, sc.as, e8p, sc.y);
+                if (gguf) {
+                    k_expert_w2_r2_gguf_km<16><<<dim3(768 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, sc.aq, sc.as, sc.y);
+                    if (np > 16) k_expert_w2_r2_gguf_km<32><<<dim3(768 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, sc.aq, sc.as, sc.y);
+                } else {
+                    k_expert_w2_r2_sdot4_km<16><<<dim3(768 / 64, g0), 256, 0, st>>>(tab, gs.order, b_e, b_s, b_c, gs.ng + 0, sc.aq, sc.as, e8p, sc.y);
+                    if (np > 16) k_expert_w2_r2_sdot4_km<32><<<dim3(768 / 64, g1), 256, 0, st>>>(tab, gs.order, b_e + stride, b_s + stride, b_c + stride, gs.ng + 1, sc.aq, sc.as, e8p, sc.y);
+                }
                 if (g_probe) g_probe("x_w2");
                 return true;
             }

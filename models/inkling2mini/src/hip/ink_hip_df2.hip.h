@@ -616,6 +616,94 @@ __device__ __forceinline__ bool hd_strict(float a, int ia, int ja, float b, int 
 
 // Raw logits (no softcap) of n (<= 7) hidden rows against the target's unembed [V][D=2304] in its own format. A persistent grid of waves; each wave takes vocabulary
 // rows v = blockIdx.x * 8 + wave, + gridDim.x * 8, ... Writes logits[t * V + v].
+
+// Fast RDNA1.1/RDNA2+ DFlash2 head logits for row-quantized INT8 unembed (fmt==100, 460 MiB):
+// Quantizes hid[0..6] once into 16 KB LDS (7 * 2304 int8 -> 4 WGs/CU vs 2) and streams unemb_raw
+// with 16-byte non-temporal uint4 loads + v_dot4_i32_i8 (sdot4), cutting 5.30 ms -> ~1.2 ms.
+__global__ void __launch_bounds__(256, 2) k_hdf2_head_logits_q8row_sdot4(
+    const uint8_t* __restrict__ unemb_raw, int vocab_rows, const float* __restrict__ hid,
+    float* __restrict__ logits, int n, int D, int V) {
+    const int tid = threadIdx.x;
+    const int wave = tid >> 5;
+    const int lane = tid & 31;
+    __shared__ alignas(16) int8_t s_q[7 * 2304];
+    __shared__ float s_xsc[7];
+    __shared__ float s_rmax[8];
+
+    // Quantize each of the n (<=7) hidden rows into int8 in LDS (per-row absmax -> 127.0f)
+    for (int t = 0; t < n; ++t) {
+        const float* hr = hid + (size_t)t * D;
+        float mx = 0.0f;
+        for (int k = tid; k < D; k += 256) mx = fmaxf(mx, fabsf(hr[k]));
+        // Wave max
+        for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_xor(mx, off, 32));
+        if (lane == 0) s_rmax[wave] = mx;
+        __syncthreads();
+        float gmax = 0.0f;
+        if (tid < 8) gmax = s_rmax[tid];
+        if (wave == 0) {
+            for (int off = 4; off > 0; off >>= 1) gmax = fmaxf(gmax, __shfl_xor(gmax, off, 32));
+            if (lane == 0) s_xsc[t] = (gmax > 0.0f) ? (gmax / 127.0f) : 0.0f;
+        }
+        __syncthreads();
+        const float inv = (s_xsc[t] > 0.0f) ? (1.0f / s_xsc[t]) : 0.0f;
+        int8_t* dst = s_q + t * 2304;
+        for (int k = tid; k < D; k += 256) {
+            const float qv = rintf(hr[k] * inv);
+            dst[k] = static_cast<int8_t>(fmaxf(-127.0f, fminf(127.0f, qv)));
+        }
+    }
+    __syncthreads();
+
+    const float* row_scales = reinterpret_cast<const float*>(unemb_raw);
+    const uint8_t* wbase = unemb_raw + (size_t)vocab_rows * 4;
+    const int n_vec16 = D >> 4; // 2304 / 16 = 144
+
+    using u32x4 = uint32_t __attribute__((ext_vector_type(4)));
+    for (int v = blockIdx.x * 8 + wave; v < V; v += gridDim.x * 8) {
+        const float wsc = __builtin_nontemporal_load(row_scales + v);
+        const u32x4* wr16 = reinterpret_cast<const u32x4*>(wbase + (size_t)v * D);
+        int32_t acc[7] = {0, 0, 0, 0, 0, 0, 0};
+        for (int iv = lane; iv < n_vec16; iv += 32) {
+            const u32x4 w16 = __builtin_nontemporal_load(wr16 + iv);
+            const int k4 = iv << 2;
+#pragma unroll
+            for (int t = 0; t < 7; ++t) {
+                if (t < n) {
+                    const uint4 x16 = reinterpret_cast<const uint4*>(s_q + t * 2304)[iv];
+                    int32_t a = acc[t];
+#if defined(__gfx1011__) || defined(__gfx1012__) || defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)
+                    a = __builtin_amdgcn_sdot4(static_cast<int>(w16[0]), static_cast<int>(x16.x), a, false);
+                    a = __builtin_amdgcn_sdot4(static_cast<int>(w16[1]), static_cast<int>(x16.y), a, false);
+                    a = __builtin_amdgcn_sdot4(static_cast<int>(w16[2]), static_cast<int>(x16.z), a, false);
+                    a = __builtin_amdgcn_sdot4(static_cast<int>(w16[3]), static_cast<int>(x16.w), a, false);
+#elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__) || defined(__gfx1200__) || defined(__gfx1201__)
+                    a = __builtin_amdgcn_sudot4(true, static_cast<int>(w16[0]), true, static_cast<int>(x16.x), a, false);
+                    a = __builtin_amdgcn_sudot4(true, static_cast<int>(w16[1]), true, static_cast<int>(x16.y), a, false);
+                    a = __builtin_amdgcn_sudot4(true, static_cast<int>(w16[2]), true, static_cast<int>(x16.z), a, false);
+                    a = __builtin_amdgcn_sudot4(true, static_cast<int>(w16[3]), true, static_cast<int>(x16.w), a, false);
+#else
+                    const int8_t* wb = reinterpret_cast<const int8_t*>(&w16);
+                    const int8_t* xb = reinterpret_cast<const int8_t*>(&x16);
+#pragma unroll
+                    for (int b = 0; b < 16; ++b) a += static_cast<int32_t>(wb[b]) * static_cast<int32_t>(xb[b]);
+#endif
+                    acc[t] = a;
+                }
+            }
+            (void)k4;
+        }
+#pragma unroll
+        for (int t = 0; t < 7; ++t) {
+            if (t < n) {
+                int32_t s = acc[t];
+                for (int off = 16; off > 0; off >>= 1) s += __shfl_xor(s, off, 32);
+                if (lane == 0) logits[(size_t)t * V + v] = static_cast<float>(s) * (wsc * s_xsc[t]);
+            }
+        }
+    }
+}
+
 __global__ void __launch_bounds__(256) k_hdf2_head_logits(const uint8_t* __restrict__ unemb_raw, int fmt, int vocab_rows, const float* __restrict__ hid, float* __restrict__ logits,
                                                           int n, int D, int V) {
     const int tid = threadIdx.x;
@@ -1541,7 +1629,15 @@ struct InkHipDFlash2 {
         k_hdf2_rms_norm<<<R, 256, 0, st>>>(d_x, norm, d_hd, R);
         h.gemm(sel_h, d_hd, d_gsel, R, kRank, kHidden);
         const int head_blocks = head_blocks_n;
-        k_hdf2_head_logits<<<head_blocks, 256, 0, st>>>(h.unemb, h.unemb_fmt, h.unemb_rows, d_hd + kHidden, d_logits, R7, kHidden, V);
+        static const bool head_sdot4_on = [] {
+            const char* e = INKLING2MINI_GETENV("STRATA_INKLING2MINI_DFLASH2_HEAD_SDOT4", "STRATA_INK_DFLASH2_HEAD_SDOT4");
+            return e == nullptr || e[0] == '\0' || e[0] != '0';
+        }();
+        if (h.unemb_fmt == 100 && head_sdot4_on && (kHidden & 15) == 0) {
+            k_hdf2_head_logits_q8row_sdot4<<<head_blocks, 256, 0, st>>>(h.unemb, h.unemb_rows, d_hd + kHidden, d_logits, R7, kHidden, V);
+        } else {
+            k_hdf2_head_logits<<<head_blocks, 256, 0, st>>>(h.unemb, h.unemb_fmt, h.unemb_rows, d_hd + kHidden, d_logits, R7, kHidden, V);
+        }
         mark(4, st);
         const int nchunk = (V + kTopChunk - 1) / kTopChunk;
         k_hdf2_tile_part<<<dim3(nchunk, R7), 256, 0, st>>>(d_logits, V, cap, d_part, d_part_lse);

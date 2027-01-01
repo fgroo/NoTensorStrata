@@ -151,6 +151,7 @@ public:
 
 private:
     friend class NativeDense;
+    friend class RadDenseRuntime;
     std::map<std::string, WeightRef> table_;
     LoadReport report_;
     std::string pack_dir_;

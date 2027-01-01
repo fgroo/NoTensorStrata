@@ -1,6 +1,7 @@
 // src/prefill/gemm.cu - see include/strata/prefill/gemm.hpp.
 #include "strata/prefill/gemm.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
+#include "strata/kernels/rad_native_kernels.hpp"
 #include "strata/core/arch_defaults.hpp"   // prompt_f16_resolve (inline)
 #include "strata/core/emulate.hpp"
 #if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
@@ -12,6 +13,7 @@
 #include "wmma_gemm.h"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/rdna2_sdot4_dense.hpp"
+#include "strata/kernels/rdna2_fdot2_gemm.cuh"
 #endif
 
 #include <cublas_v2.h>
@@ -1434,6 +1436,18 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     }
 #endif
 #if defined(__HIPCC__)
+    if (want_raw && f16_io_ && beta == 0.0f &&
+        std::getenv("STRATA_DBG_NAN") == nullptr && !g_f16_range_host &&
+        strata::kernels::rdna2_fdot2::launch<uint16_t>(
+            X, W, reinterpret_cast<uint16_t*>(Y), T, N, K, 2 * ldy, 0.0f, (hipStream_t) stream_)) {
+        last_raw_f16_ = true;
+        return;
+    }
+    if (!want_raw && (beta == 0.0f || beta == 1.0f) &&
+        strata::kernels::rdna2_fdot2::launch<float>(
+            X, W, Y, T, N, K, ldy, beta, (hipStream_t) stream_)) {
+        return;
+    }
     if (f16_io_ && beta == 0.0f) { f16_inplace(X, W, Y, T, N, K, ldy, want_raw); return; }
 #endif
     const float alpha = 1.0f;
@@ -1578,6 +1592,21 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
 void Gemm::f16_inplace(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                        bool raw_f16) {
 #if defined(__HIPCC__)
+    static const bool dbg_nan_fdot2 = std::getenv("STRATA_DBG_NAN") != nullptr;
+    if (!dbg_nan_fdot2 && !g_f16_range_host) {
+        if (raw_f16) {
+            if (strata::kernels::rdna2_fdot2::launch<uint16_t>(
+                    X, W, reinterpret_cast<uint16_t*>(Y), T, N, K, 2 * ldy, 0.0f, (hipStream_t) stream_)) {
+                last_raw_f16_ = true;
+                return;
+            }
+        } else {
+            if (strata::kernels::rdna2_fdot2::launch<float>(
+                    X, W, Y, T, N, K, ldy, 0.0f, (hipStream_t) stream_)) {
+                return;
+            }
+        }
+    }
     const float one = 1.0f, zero = 0.0f;
     bool done = false;
 #if defined(STRATA_ROCBLAS_AVAILABLE)
@@ -1620,6 +1649,10 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     const bool want_raw = arm_raw_f16_;
     arm_raw_f16_ = false;
     last_raw_f16_ = false;
+    if (ggml_type == strata::kernels::kNativeTypeRadTrellis || ggml_type == strata::kernels::kNativeTypeRadIq8r) {
+        strata::kernels::rad_native_gemm_f16(ggml_type, W_blocks, X, Y, T, N, K, ldy, beta, ldx, stream_);
+        return;
+    }
 #ifdef STRATA_USE_HIP
     // S23 (opt-in STRATA_PF_PAD=1, with STRATA_PF_GEMM=1 on chunks of STRATA_PF_SWITCH_MIN_T+ tokens): the weight
     // dequantized into the scratch with row stride K + 64 halves, so no 4 KB-multiple stride camps on the memory

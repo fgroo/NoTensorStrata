@@ -1807,11 +1807,26 @@ __global__ void copy_i32_unless_kernel(int32_t* __restrict__ dst, const volatile
     if (*skip == value) return;
     for (int i = threadIdx.x; i < n; i += blockDim.x) dst[i] = src[i];
 }
+__device__ __forceinline__ float4 load_mapped_f4_vk(const volatile float4* p) {
+#if defined(__HIP_DEVICE_COMPILE__) && __has_builtin(__scoped_atomic_load_n)
+    const uint64_t* u = const_cast<const uint64_t*>(reinterpret_cast<const volatile uint64_t*>(p));
+    const uint64_t lo = __scoped_atomic_load_n(u, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    const uint64_t hi = __scoped_atomic_load_n(u + 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    float4 v;
+    __builtin_memcpy(&v, &lo, 8);
+    __builtin_memcpy(reinterpret_cast<char*>(&v) + 8, &hi, 8);
+    return v;
+#else
+    const volatile float* f = reinterpret_cast<const volatile float*>(p);
+    return make_float4(f[0], f[1], f[2], f[3]);
+#endif
+}
+
 __global__ void copy_or_zero_kernel(float4* __restrict__ dst, const volatile float4* src, long long n4,
                                     const uint32_t* skip, uint32_t value) {
     const bool zero = *skip == value;
     for (long long i = (long long) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (long long) gridDim.x * blockDim.x)
-        dst[i] = zero ? make_float4(0.f, 0.f, 0.f, 0.f) : const_cast<const float4*>(src)[i];
+        dst[i] = zero ? make_float4(0.f, 0.f, 0.f, 0.f) : load_mapped_f4_vk(src + i);
 }
 }  // namespace
 

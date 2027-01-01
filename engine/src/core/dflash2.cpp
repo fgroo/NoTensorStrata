@@ -488,7 +488,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     const void* hw = head->weights();
     const int64_t row_bytes = (int64_t) head->row_bytes();
     int64_t head_rows = row_bytes > 0 ? (int64_t) (head->weight_bytes() / (uint64_t) row_bytes) : 0;
-    if (head_rows != vocab_ || kernels::native_mmvq_weight_bytes(head->type(), N_, 1) != head->row_bytes()) {
+    if (head_rows != vocab_ || (head->type() != 201 && kernels::native_mmvq_weight_bytes(head->type(), N_, 1) != head->row_bytes())) {
         err = "dflash2: the target head and drafter have different hidden or vocabulary sizes";
         return false;
     }

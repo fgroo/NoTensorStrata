@@ -59,27 +59,33 @@ if(STRATA_HERMETIC_ROCM)
   if(NOT STRATA_HERMETIC_ROCM_DIR)
     set(STRATA_HERMETIC_ROCM_DIR "${_nc_therock_root}")
   endif()
-  if(STRATA_HERMETIC_BUNDLE_RPATH)
-    # 23.12.: the absolute runtime path (an operator-absolute path) shipped in the ncx binary's RUNPATH and
-    # cannot be a release's (abrel F8); the engine's own form (hip_backend.cmake) is relocatable and a DT_RPATH
-    set(_nc_rpaths "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps" "$ORIGIN/rocm/lib/llvm/lib")
-    message(STATUS "strata-nemochonk: hermetic ROCm RPATH = relocatable \$ORIGIN/rocm/lib (bundle layout)")
-  else()
-    set(_nc_rpaths
-      "${_nc_therock_root}/lib"
-      "${_nc_therock_root}/lib/rocm_sysdeps/lib"
-      "${_nc_therock_root}/lib/rocm_sysdeps"
-      "${_nc_therock_root}/lib/llvm/lib")
-    message(STATUS "strata-nemochonk: hermetic ROCm RPATH = ${_nc_therock_root}/lib")
+  if(UNIX AND NOT APPLE)
+    if(STRATA_HERMETIC_BUNDLE_RPATH)
+      # 23.12.: the absolute runtime path (an operator-absolute path) shipped in the ncx binary's RUNPATH and
+      # cannot be a release's (abrel F8); the engine's own form (hip_backend.cmake) is relocatable and a DT_RPATH
+      set(_nc_rpaths
+        "$ORIGIN/rocm/lib" "$ORIGIN/rocm/lib/rocm_sysdeps/lib" "$ORIGIN/rocm/lib/rocm_sysdeps" "$ORIGIN/rocm/lib/llvm/lib"
+        "$ORIGIN/../rocm/lib" "$ORIGIN/../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../rocm/lib/rocm_sysdeps" "$ORIGIN/../rocm/lib/llvm/lib"
+        "$ORIGIN/../../rocm/lib" "$ORIGIN/../../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../../rocm/lib/rocm_sysdeps" "$ORIGIN/../../rocm/lib/llvm/lib"
+        "$ORIGIN/../../../rocm/lib" "$ORIGIN/../../../rocm/lib/rocm_sysdeps/lib" "$ORIGIN/../../../rocm/lib/rocm_sysdeps" "$ORIGIN/../../../rocm/lib/llvm/lib")
+      message(STATUS "strata-nemochonk: hermetic ROCm RPATH = relocatable \$ORIGIN/rocm/lib (bundle layout)")
+    else()
+      set(_nc_rpaths
+        "${_nc_therock_root}/lib"
+        "${_nc_therock_root}/lib/rocm_sysdeps/lib"
+        "${_nc_therock_root}/lib/rocm_sysdeps"
+        "${_nc_therock_root}/lib/llvm/lib")
+      message(STATUS "strata-nemochonk: hermetic ROCm RPATH = ${_nc_therock_root}/lib")
+    endif()
+    set(CMAKE_BUILD_RPATH "${_nc_rpaths}")
+    set(CMAKE_INSTALL_RPATH "${_nc_rpaths}")
+    set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+    # DT_RPATH, not DT_RUNPATH: beats ld.so.conf and a stray LD_LIBRARY_PATH (the engine's own form, hip_backend.cmake)
+    add_link_options(
+      "$<$<OR:$<LINK_LANG_AND_ID:CXX,Clang>,$<LINK_LANG_AND_ID:HIP,Clang>>:--no-default-config>"
+      "LINKER:--disable-new-dtags"
+    )
   endif()
-  set(CMAKE_BUILD_RPATH "${_nc_rpaths}")
-  set(CMAKE_INSTALL_RPATH "${_nc_rpaths}")
-  set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
-  # DT_RPATH, not DT_RUNPATH: beats ld.so.conf and a stray LD_LIBRARY_PATH (the engine's own form, hip_backend.cmake)
-  add_link_options(
-    "$<$<OR:$<LINK_LANG_AND_ID:CXX,Clang>,$<LINK_LANG_AND_ID:HIP,Clang>>:--no-default-config>"
-    "LINKER:--disable-new-dtags"
-  )
 else()
   message(WARNING "strata-nemochonk: [FALLBACK] STRATA_HERMETIC_ROCM=OFF — building against non-hermetic system ROCm")
 endif()

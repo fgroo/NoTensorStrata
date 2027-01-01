@@ -347,8 +347,9 @@ inline ArchConfig arch_table(ArchClass c) {
             k.grouped_prefill = true;  // selects zero-spill RDNA2 fdot2 64x16 grouped prefill (4K PP 152 -> 318 tok/s w/ pp4096)
             k.grouped_i8 = 0;          // RDNA2 has no INT8 WMMA
             k.hip_lds_tb = false;
-            k.default_tmax = 1024;     // RDNA2 12 GB A/B: tmax 1024 + borrowed pp-pool 4096 -> 318 PP / 22.3 decode (+55% PP vs tmax 2048)
-            k.cpu_on_pool_frac = 0.40; // RDNA2 12 GB pool (<40% experts): CPU misses lift decode 12.8 -> 22.3 tok/s (+75%)
+            k.default_tmax = 256;      // RDNA2 pool: pp-pool borrows 4096 for prefill; Tmax=256 frees ~530 MiB for +165 permanent hot experts
+            k.scratch_max = 48;        // RDNA2 pool: pp-pool borrows +64 staging slots for prefill; 32 decode scratch frees ~248 MiB (+115 hot experts)
+            k.cpu_on_pool_frac = 0.40; // RDNA2 pool (<40% experts): CPU misses lift decode
             k.shortcut_overlap = false;
             k.direct_pin = false;
             k.measured = true;
